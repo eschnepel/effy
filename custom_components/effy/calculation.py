@@ -1369,6 +1369,25 @@ def drain_state_from_restore(data: Mapping[str, Any]) -> DrainState | None:
     )
 
 
+def drain_keep_estimate(rebuilt: DrainState, previous: DrainState | None) -> DrainState:
+    """``rebuilt``, with the estimate of ``previous`` when the replay counted nothing.
+
+    A window that holds no confirmed interval says nothing about the standby power, so the
+    estimate learned before stays (ADR-018 Amendment 2026-11-29); it still adapts at 5 % per
+    interval counted from here on.
+    """
+    if rebuilt.estimate is not None or previous is None or previous.estimate is None:
+        return rebuilt
+    return replace(
+        rebuilt,
+        estimate=previous.estimate,
+        count=previous.count,
+        last_value=previous.last_value,
+        last_end=previous.last_end,
+        last_source=previous.last_source,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Charge and discharge efficiency (ADR-023 decisions 3, 4, 5 and 7)
 # ---------------------------------------------------------------------------
@@ -1494,6 +1513,21 @@ class RunState:
     # counters' own jumps. A slot whose input is not larger than the step is not a
     # measurement: it is one tick of the counter, or less, spread over a gap.
     resolution: Mapping[str, float] = field(default_factory=dict)
+
+
+def run_keep_estimates(rebuilt: RunState, previous: RunState | None) -> RunState:
+    """``rebuilt``, with the charge or discharge estimate of ``previous`` where the replay
+    counted nothing for it (ADR-023 Amendment 2026-11-29)."""
+    if previous is None:
+        return rebuilt
+    charge, discharge = rebuilt.charge, rebuilt.discharge
+    if charge.value is None and previous.charge.value is not None:
+        charge = previous.charge
+    if discharge.value is None and previous.discharge.value is not None:
+        discharge = previous.discharge
+    if charge is rebuilt.charge and discharge is rebuilt.discharge:
+        return rebuilt
+    return replace(rebuilt, charge=charge, discharge=discharge)
 
 
 def run_learn_resolution(state: RunState, steps: Mapping[str, float]) -> RunState:
@@ -1915,6 +1949,14 @@ class ValleyState:
     # Spans that could not be measured, and why the last one could not.
     dropped_spans: int = 0
     last_drop: SpanDrop | None = None
+
+
+def valley_keep_estimate(rebuilt: ValleyState, previous: ValleyState | None) -> ValleyState:
+    """``rebuilt``, with the estimate of ``previous`` when the replay measured no span
+    (ADR-023 Amendment 2026-11-29)."""
+    if rebuilt.estimate.value is not None or previous is None or previous.estimate.value is None:
+        return rebuilt
+    return replace(rebuilt, estimate=previous.estimate)
 
 
 def _valid_capacity(capacity: float | None) -> float | None:

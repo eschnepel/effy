@@ -287,3 +287,18 @@ efficiency sensors, which wait for a standby value, with it. The efficiency
 rebuild already behaves like this.
 
 **Decided by:** human (2026-11-01)
+
+## Amendment — 2026-11-29
+
+**Reason:** The human reported that the charge and discharge efficiency sensors
+were filled until the history button was pressed. A debug export showed the
+cause: the standby replay over the 28-day window confirmed no interval (the
+system is rarely quiet), so the fresh machine had no estimate and the sensor,
+and with it the efficiency sensors, became unavailable, although the efficiency
+replay had counted 56 charge and 37 discharge runs.
+
+**Decision:** a standby rebuild that counted nothing keeps the estimate the
+machine held before (its count and last-value attributes too); the rest of the
+state is the replay's. A rebuild that counted an interval replaces the estimate
+as before. This settles the "consequence to confirm" of 2026-11-01 for the empty
+window only.

@@ -1084,7 +1084,9 @@ CONFIGURED_ROWS = {
 
 def _adr_029_rows() -> dict[str, list[str]]:
     """The rows of the table 'Published entries' of ADR-029: name → the eight cells."""
-    text = (_ROOT / "adr" / "029-household-consumption-and-contract-types.md").read_text(encoding="utf-8")
+    text = (_ROOT / "adr" / "029-household-consumption-and-contract-types.md").read_text(
+        encoding="utf-8"
+    )
     table = text.split("### Published entries", 1)[1].split("## Alternatives considered", 1)[0]
     rows = {}
     for line in table.splitlines():

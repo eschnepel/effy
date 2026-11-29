@@ -130,10 +130,13 @@ from .calculation import (
     LossDistribution,
     RunState,
     ValleyState,
+    drain_keep_estimate,
     drain_state_from_restore,
     next_local_midnight,
     rebuild_summary,
+    run_keep_estimates,
     run_state_from_restore,
+    valley_keep_estimate,
     valley_state_from_restore,
 )
 from .const import (
@@ -1410,7 +1413,9 @@ class EffyCoordinator:
         Called by the history recalculation's caller with the recalculation lock held, so
         the statistics it just rewrote are what is replayed. Does nothing without a BMS
         input or before the sensor restored. A failure is logged and the old state stays:
-        it never fails the history recalculation (ADR-000 §8).
+        it never fails the history recalculation (ADR-000 §8). A replay that counted nothing
+        keeps the old estimate (ADR-018 Amendment 2026-11-29): the efficiency sensors wait
+        for a standby value.
         """
         if self._standby_state is None or not self._bms_input_ids:
             return
@@ -1423,8 +1428,9 @@ class EffyCoordinator:
         except Exception:
             _LOGGER.exception("Effy: rebuilding the standby power estimate failed")
             return
-        self._standby_state = rebuilt
         self._note_rebuild("standby", rebuilt)
+        rebuilt = drain_keep_estimate(rebuilt, self._standby_state)
+        self._standby_state = rebuilt
         for cb in list(self._standby_subscribers):
             cb(rebuilt)
 
@@ -1447,8 +1453,9 @@ class EffyCoordinator:
         except Exception:
             _LOGGER.exception("Effy: rebuilding the charge and discharge efficiency failed")
             return
-        self._efficiency_state = rebuilt
         self._note_rebuild("efficiency", rebuilt)
+        rebuilt = run_keep_estimates(rebuilt, self._efficiency_state)
+        self._efficiency_state = rebuilt
         for cb in list(self._efficiency_subscribers):
             cb(rebuilt)
 
@@ -1471,8 +1478,9 @@ class EffyCoordinator:
         except Exception:
             _LOGGER.exception("Effy: rebuilding the battery efficiency failed")
             return
-        self._battery_state = rebuilt
         self._note_rebuild("battery", rebuilt)
+        rebuilt = valley_keep_estimate(rebuilt, self._battery_state)
+        self._battery_state = rebuilt
         for cb in list(self._battery_subscribers):
             cb(rebuilt)
 

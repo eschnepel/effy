@@ -352,6 +352,7 @@ async def _fake_async_rebuild_efficiency(
 # (options, now, lock_held) per call.
 _rebuild_standby_calls: list[tuple[Any, datetime, bool]] = []
 _rebuild_standby_raise_next: list[bool] = [False]
+_rebuild_standby_empty_next: list[bool] = [False]  # the next replay counts nothing
 
 
 async def _fake_async_rebuild_standby(
@@ -365,6 +366,9 @@ async def _fake_async_rebuild_standby(
     if _rebuild_standby_raise_next[0]:
         _rebuild_standby_raise_next[0] = False
         raise RuntimeError("standby rebuild exploded")
+    if _rebuild_standby_empty_next[0]:
+        _rebuild_standby_empty_next[0] = False
+        return _calc_mod.DrainState(last_slot=_ts(1, 0))
     return _calc_mod.DrainState(estimate=7.0, count=99, last_slot=_ts(1, 0))
 
 
@@ -1058,6 +1062,7 @@ def _reset_slot_job_fakes() -> None:
     _rebuild_calls.clear()
     _rebuild_standby_calls.clear()
     _rebuild_standby_raise_next[0] = False
+    _rebuild_standby_empty_next[0] = False
     _rebuild_raise_next[0] = False
     _battery_calls.clear()
     _battery_raise_next[0] = False
@@ -3033,6 +3038,36 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         assert coord.standby_state is not old
         assert coord.standby_state is not None and coord.standby_state.count == 99
         assert seen == [coord.standby_state]
+
+    @pytest.mark.asyncio
+    async def test_a_replay_that_counts_nothing_keeps_the_estimate_and_the_efficiency_sensors(
+        self,
+    ) -> None:
+        coord = self._battery_coordinator()
+        coord._standby_state = _calc_mod.DrainState(
+            estimate=12.5, count=40, last_value=11.0, last_source="sensor.grid_import"
+        )
+        seen: list[Any] = []
+        coord.subscribe_standby(seen.append)
+        _rebuild_standby_empty_next[0] = True
+        self._full_result()
+        await coord.async_recalculate_history_and_report()
+        state = coord.standby_state
+        assert state is not None and state.estimate == 12.5 and state.count == 40
+        assert state.last_value == 11.0 and state.last_source == "sensor.grid_import"
+        assert state.last_slot == _ts(1, 0)  # the replay's own progress
+        assert seen == [state]
+
+    @pytest.mark.asyncio
+    async def test_a_replay_that_counts_nothing_leaves_no_estimate_without_an_earlier_one(
+        self,
+    ) -> None:
+        coord = self._battery_coordinator()
+        coord._standby_state = _calc_mod.DrainState()
+        _rebuild_standby_empty_next[0] = True
+        self._full_result()
+        await coord.async_recalculate_history_and_report()
+        assert coord.standby_state is not None and coord.standby_state.estimate is None
 
     @pytest.mark.asyncio
     async def test_without_a_bms_input_or_before_a_restore_nothing_is_rebuilt(self) -> None:

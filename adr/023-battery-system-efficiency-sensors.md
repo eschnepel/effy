@@ -411,3 +411,18 @@ means for validation and for pure slots.
    not change and EPS energy is never subtracted from the BMS side.
 
 **Decided by:** human (chat 2026-11-06: "EPS flow disqualifies the slot")
+
+---
+
+## Amendment — 2026-11-29
+
+**Reason:** The history button's rebuild (Amendment 2026-11-01) replaced the
+sensors' estimates with what its window counted, so a window with nothing to
+count left them unavailable (ADR-018 Amendment 2026-11-29).
+
+**Decision (human):** the value held before the button stays until something new
+counts: a rebuild keeps the charge, the discharge and the battery estimate that
+it did not count itself. The estimates are saved with the sensors' restore data,
+so they also survive a restart or a long outage.
+
+**Decided by:** human (chat 2026-11-29)
