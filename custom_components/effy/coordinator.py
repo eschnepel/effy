@@ -131,12 +131,15 @@ from .calculation import (
     RunState,
     ValleyState,
     drain_keep_estimate,
+    drain_seed_estimate,
     drain_state_from_restore,
     next_local_midnight,
     rebuild_summary,
     run_keep_estimates,
+    run_seed_estimates,
     run_state_from_restore,
     valley_keep_estimate,
+    valley_seed_estimate,
     valley_state_from_restore,
 )
 from .const import (
@@ -177,6 +180,7 @@ from .history import (
     async_derive_pv_delta_integrals,
     async_probe_last_slot_ready,
     async_read_delta_bases,
+    async_read_last_recorded_means,
     async_recalculate_history,
     async_recalculate_recent,
     async_rebuild_battery,
@@ -374,6 +378,8 @@ class EffyCoordinator:
         self._battery_hysteresis: float = battery_hysteresis(entry.options)
         self._battery_state: ValleyState | None = None
         self._battery_subscribers: list[BatteryCallback] = []
+        # Whether the estimates that were missing have been looked for in the recorder.
+        self._estimates_recovered = False
         # The PV delta integrals (ADR-027 decisions 3 to 5, TASK-0045d): the live states the
         # sensors show, the booking of every run's deltas and the reset at local midnight.
         self._delta_integrals = DeltaIntegrals()
@@ -1146,6 +1152,7 @@ class EffyCoordinator:
                 self.notify_updated(touched, last_values)
             if slot is not None and (slot + timedelta(minutes=SLOT_MINUTES)).minute == 0:
                 await self._async_rewrite_hour(slot, last_values)
+            await self._async_recover_estimates(now)
             await self._async_update_standby(now)
             await self._async_update_efficiency(now)
             await self._async_update_battery(now)
@@ -1156,6 +1163,62 @@ class EffyCoordinator:
             # and cannot skip it.
             if earliest is not None:
                 self.set_recalculated_from(earliest)
+
+    async def _async_recover_estimates(self, now: datetime) -> None:
+        """Seed the estimates that are missing with the sensors' last recorded values.
+
+        An estimate that a restore did not bring back (its state was lost to an empty
+        rebuild, ADR-018 and ADR-023 Amendments 2026-11-29) is still in the recorder, because
+        the sensors are recorded. Looked for once per start and after a history rebuild, with
+        the recalculation lock held; a recorder that has nothing leaves the sensors as they
+        are, and a failure is logged and tried again at the next job.
+        """
+        if self._estimates_recovered:
+            return
+        standby, efficiency, battery = (
+            self._standby_state,
+            self._efficiency_state,
+            self._battery_state,
+        )
+        missing = (
+            (standby is not None and standby.estimate is None)
+            or (
+                efficiency is not None
+                and (efficiency.charge.value is None or efficiency.discharge.value is None)
+            )
+            or (battery is not None and battery.estimate.value is None)
+        )
+        if not missing:
+            self._estimates_recovered = True
+            return
+        try:
+            means = await async_read_last_recorded_means(self._hass, now, storage=self._storage)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: reading the last recorded estimates failed")
+            return
+        self._estimates_recovered = True
+        if standby is not None:
+            seeded_standby = drain_seed_estimate(standby, means.get("standby"))
+            if seeded_standby is not standby:
+                self._standby_state = seeded_standby
+                for cb in list(self._standby_subscribers):
+                    cb(seeded_standby)
+        if efficiency is not None:
+            seeded_run = run_seed_estimates(
+                efficiency, means.get("charging"), means.get("discharging")
+            )
+            if seeded_run is not efficiency:
+                self._efficiency_state = seeded_run
+                for cb in list(self._efficiency_subscribers):
+                    cb(seeded_run)
+        if battery is not None:
+            seeded_valley = valley_seed_estimate(battery, means.get("battery"))
+            if seeded_valley is not battery:
+                self._battery_state = seeded_valley
+                for cb in list(self._battery_subscribers):
+                    cb(seeded_valley)
 
     async def _async_update_standby(self, now: datetime) -> None:
         """Feed the standby machine and tell its sensor (ADR-018).
@@ -1321,6 +1384,8 @@ class EffyCoordinator:
         await self._async_rebuild_standby()
         await self._async_rebuild_efficiency()
         await self._async_rebuild_battery()
+        self._estimates_recovered = False
+        await self._async_recover_estimates(self._now())
         # The export is written after the rebuilds: their reads (SoC, capacity, the
         # standby statistic) are in the cache only now, and their outcome is in the file.
         await self._async_write_pending_export()

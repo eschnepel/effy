@@ -242,7 +242,12 @@ from .const import (
 )
 from .cache import Cache
 from .debug_export import ExportOutcome, ExportRecord
-from .effy_exports import EFFY_STANDBY_POWER_ENTITY_ID
+from .effy_exports import (
+    EFFY_BATTERY_EFFICIENCY_ENTITY_ID,
+    EFFY_CHARGE_EFFICIENCY_ENTITY_ID,
+    EFFY_DISCHARGE_EFFICIENCY_ENTITY_ID,
+    EFFY_STANDBY_POWER_ENTITY_ID,
+)
 from .recorder_storage import RecorderStorage
 from .storage import IntegralStat, Storage
 from .inputs import (
@@ -3509,6 +3514,37 @@ async def async_rebuild_battery(
     return await async_update_battery(
         hass, entry_options, ValleyState(), now, window=window, storage=storage
     )
+
+
+RECOVERABLE_ENTITY_IDS = {
+    "standby": EFFY_STANDBY_POWER_ENTITY_ID,
+    "charging": EFFY_CHARGE_EFFICIENCY_ENTITY_ID,
+    "discharging": EFFY_DISCHARGE_EFFICIENCY_ENTITY_ID,
+    "battery": EFFY_BATTERY_EFFICIENCY_ENTITY_ID,
+}
+
+
+async def async_read_last_recorded_means(
+    hass: HomeAssistant,
+    now: datetime,
+    storage: Storage | None = None,
+) -> dict[str, float]:
+    """The last recorded 5-minute ``mean`` of each of Effy's estimate sensors, by role
+    (``standby``, ``charging``, ``discharging``, ``battery``).
+
+    The sensors are recorded (ADR-020), so the recorder still holds the value that a lost
+    restore state or an empty rebuild took from the sensor itself. Reads the recorder's
+    retention window; a sensor without a row is absent.
+    """
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    start = now - timedelta(days=storage.retention_days())
+    rows = await storage.statistics(list(RECOVERABLE_ENTITY_IDS.values()), start, now)
+    last: dict[str, float] = {}
+    for role, entity_id in RECOVERABLE_ENTITY_IDS.items():
+        means = [r for r in rows.get(entity_id, []) if r.get("mean") is not None]
+        if means:
+            last[role] = float(max(means, key=lambda r: r["start"])["mean"])
+    return last
 
 
 def _fetch_statistics(

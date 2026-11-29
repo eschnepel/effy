@@ -1951,6 +1951,40 @@ class ValleyState:
     last_drop: SpanDrop | None = None
 
 
+def _seed_ratio(fraction: float) -> DecayedRatio:
+    """A ratio worth about the steady-state weight of a running estimate: 1 / (1 - 0.95) kWh."""
+    weight = 1.0 / (1.0 - EFF_DECAY_PER_KWH)
+    return DecayedRatio(num=fraction * weight, den=weight)
+
+
+def drain_seed_estimate(state: DrainState, watts: float | None) -> DrainState:
+    """``state`` with the last recorded standby power as its estimate, if it has none."""
+    if state.estimate is not None or watts is None or watts <= 0.0:
+        return state
+    return replace(state, estimate=watts)
+
+
+def run_seed_estimates(
+    state: RunState, charge_percent: float | None, discharge_percent: float | None
+) -> RunState:
+    """``state`` with the last recorded efficiencies (%) for the estimates it has none of."""
+    charge, discharge = state.charge, state.discharge
+    if charge.value is None and charge_percent is not None and charge_percent > 0.0:
+        charge = replace(charge, ratio=_seed_ratio(charge_percent / 100.0))
+    if discharge.value is None and discharge_percent is not None and discharge_percent > 0.0:
+        discharge = replace(discharge, ratio=_seed_ratio(discharge_percent / 100.0))
+    if charge is state.charge and discharge is state.discharge:
+        return state
+    return replace(state, charge=charge, discharge=discharge)
+
+
+def valley_seed_estimate(state: ValleyState, percent: float | None) -> ValleyState:
+    """``state`` with the last recorded battery efficiency (%) as its estimate, if it has none."""
+    if state.estimate.value is not None or percent is None or percent <= 0.0:
+        return state
+    return replace(state, estimate=replace(state.estimate, ratio=_seed_ratio(percent / 100.0)))
+
+
 def valley_keep_estimate(rebuilt: ValleyState, previous: ValleyState | None) -> ValleyState:
     """``rebuilt``, with the estimate of ``previous`` when the replay measured no span
     (ADR-023 Amendment 2026-11-29)."""

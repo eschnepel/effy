@@ -423,6 +423,10 @@ count left them unavailable (ADR-018 Amendment 2026-11-29).
 **Decision (human):** the value held before the button stays until something new
 counts: a rebuild keeps the charge, the discharge and the battery estimate that
 it did not count itself. The estimates are saved with the sensors' restore data,
-so they also survive a restart or a long outage.
+so they also survive a restart or a long outage. A machine that still has no
+estimate (it was lost before this amendment, or nothing was restored) is seeded
+with the last 5-minute `mean` the recorder holds of the sensor itself, worth the
+steady-state weight of an estimate (20 kWh), once per start and after each
+rebuild.
 
 **Decided by:** human (chat 2026-11-29)

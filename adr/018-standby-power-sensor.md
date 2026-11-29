@@ -302,3 +302,12 @@ machine held before (its count and last-value attributes too); the rest of the
 state is the replay's. A rebuild that counted an interval replaces the estimate
 as before. This settles the "consequence to confirm" of 2026-11-01 for the empty
 window only.
+
+**Addition (human, same day):** the human restarted and pressed the button again
+and the value did not come back: it had already been lost by the first press,
+and a restart restores nothing from an estimate that was empty. The sensors are
+recorded, so a machine that has no estimate (after a restart or a rebuild) is
+seeded with the last 5-minute `mean` of its own statistics, once per start and
+after each rebuild (`async_read_last_recorded_means`); the standby seed counts
+no interval and adapts at 5 % per interval counted from there. The same holds
+for the efficiency sensors (ADR-023 Amendment 2026-11-29).

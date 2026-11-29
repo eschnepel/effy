@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 _path = Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
 _spec = importlib.util.spec_from_file_location("effy_calculation_keep_estimates", _path)
 assert _spec is not None and _spec.loader is not None
@@ -55,7 +57,25 @@ def test_efficiency_without_an_earlier_state_or_estimate_stays_empty() -> None:
     assert calc.run_keep_estimates(rebuilt, calc.RunState()) is rebuilt
 
 
-def test_battery_keeps_the_old_estimate_only_when_the_replay_has_none() -> None:
+def test_the_last_recorded_values_seed_only_what_is_missing() -> None:
+    seeded = calc.drain_seed_estimate(calc.DrainState(), 1.7)
+    assert seeded.estimate == 1.7
+    assert calc.drain_seed_estimate(calc.DrainState(estimate=5.0), 1.7).estimate == 5.0
+    assert calc.drain_seed_estimate(calc.DrainState(), None).estimate is None
+
+    run = calc.run_seed_estimates(
+        calc.RunState(discharge=_estimate(0.97), last_slot=SLOT), 93.0, 98.3
+    )
+    assert run.charge.value == pytest.approx(0.93) and run.discharge.value == 0.97
+    assert calc.run_seed_estimates(calc.RunState(), None, 0.0) == calc.RunState()
+
+    valley = calc.valley_seed_estimate(calc.ValleyState(), 89.2)
+    assert valley.estimate.value == pytest.approx(0.892)
+    restored = calc.run_state_from_restore(calc.run_restore_data(run))
+    assert restored is not None and restored.charge.value == pytest.approx(0.93)
+
+
+def test_the_battery_keeps_the_old_estimate_only_when_the_replay_has_none() -> None:
     old = calc.ValleyState(
         estimate=calc.ValleyEstimate(ratio=calc.DecayedRatio(num=0.9, den=1.0), counted_spans=2)
     )

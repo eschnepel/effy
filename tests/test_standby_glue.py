@@ -277,6 +277,45 @@ class TestReplay:
         assert world.raw_calls == []
 
 
+class TestTheLastRecordedMeans:
+    """``async_read_last_recorded_means``: what the recorder still holds of the estimate sensors."""
+
+    class _Storage:
+        def __init__(self, rows: dict[str, list[dict[str, Any]]]) -> None:
+            self.rows, self.asked = rows, []
+
+        def retention_days(self) -> int:
+            return 60
+
+        async def statistics(self, ids: list[str], start: datetime, end: datetime) -> Any:
+            self.asked.append((ids, start, end))
+            return {i: self.rows[i] for i in ids if i in self.rows}
+
+    async def test_the_latest_row_with_a_mean_of_each_sensor_by_role(self) -> None:
+        now = T0 + timedelta(days=30)
+        rows = {
+            "sensor.effy_standby_power": [
+                {"start": now - 3 * SLOT, "mean": 1.8},
+                {"start": now - SLOT, "mean": 1.7},
+                {"start": now - 2 * SLOT, "mean": 1.9},
+            ],
+            "sensor.effy_charge_efficiency": [
+                {"start": now - SLOT, "mean": None},
+                {"start": now - 2 * SLOT, "mean": 93.0},
+            ],
+        }
+        storage = self._Storage(rows)
+        found = await _history.async_read_last_recorded_means(object(), now, storage=storage)
+        assert found == {"standby": 1.7, "charging": 93.0}
+        assert storage.asked[0][1] == now - timedelta(days=60)
+
+    async def test_nothing_recorded_is_nothing_found(self) -> None:
+        found = await _history.async_read_last_recorded_means(
+            object(), T0, storage=self._Storage({})
+        )
+        assert found == {}
+
+
 class TestTheButtonRebuild:
     """``async_rebuild_standby``: a fresh machine over the history window (ADR-018, 2026-11-01)."""
 

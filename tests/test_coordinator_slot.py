@@ -494,7 +494,24 @@ async def _fake_async_rederive_pv_combined(
     return _rederive_return[0]
 
 
+# The last recorded values of the estimate sensors (what the recorder still holds of them).
+_recorded_means: list[dict[str, float]] = [{}]
+_recorded_means_calls: list[datetime] = []
+_recorded_means_raise_next: list[bool] = [False]
+
+
+async def _fake_async_read_last_recorded_means(
+    hass: Any, now: datetime, storage: Any = None
+) -> dict[str, float]:
+    _recorded_means_calls.append(now)
+    if _recorded_means_raise_next[0]:
+        _recorded_means_raise_next[0] = False
+        raise RuntimeError("recorder exploded")
+    return dict(_recorded_means[0])
+
+
 _history_stub = ModuleType("effy.history")
+_history_stub.async_read_last_recorded_means = _fake_async_read_last_recorded_means  # type: ignore[attr-defined]
 _history_stub.async_read_delta_bases = _fake_async_read_delta_bases  # type: ignore[attr-defined]
 _history_stub.async_derive_pv_delta_integrals = _fake_async_derive_pv_delta_integrals  # type: ignore[attr-defined]
 _history_stub.async_rederive_pv_combined = _fake_async_rederive_pv_combined  # type: ignore[attr-defined]
@@ -1064,6 +1081,9 @@ def _reset_slot_job_fakes() -> None:
     _rebuild_standby_raise_next[0] = False
     _rebuild_standby_empty_next[0] = False
     _rebuild_raise_next[0] = False
+    _recorded_means[0] = {}
+    _recorded_means_calls.clear()
+    _recorded_means_raise_next[0] = False
     _battery_calls.clear()
     _battery_raise_next[0] = False
     _battery_drop_next[0] = False
@@ -2994,6 +3014,84 @@ class TestWhatTheHistoryButtonRebuilds(_BatteryBase):
             len(_rebuild_standby_calls) == len(_rebuild_calls) == len(_rebuild_battery_calls) == 1
         )
         assert _standby_calls == []  # a rebuild is not a feed
+
+
+class TestRecoveryOfLostEstimates(_BatteryBase):
+    """An estimate that was lost (an empty rebuild took it, or a restart found nothing) comes
+    back from what the recorder holds of the sensors (ADR-018, ADR-023 Amendments 2026-11-29)."""
+
+    _MEANS = {"standby": 1.7, "charging": 93.0, "discharging": 98.3, "battery": 89.2}
+
+    @pytest.mark.asyncio
+    async def test_the_missing_estimates_are_seeded_and_the_sensors_told(self) -> None:
+        coord = self._battery_coordinator()
+        told: list[str] = []
+        coord.subscribe_standby(lambda _s: told.append("standby"))
+        coord.subscribe_efficiency(lambda _s: told.append("efficiency"))
+        coord.subscribe_battery(lambda _s: told.append("battery"))
+        _recorded_means[0] = dict(self._MEANS)
+        await coord._async_recover_estimates(_ts(9, 0))
+        assert coord.standby_state is not None and coord.standby_state.estimate == 1.7
+        assert coord.efficiency_state is not None
+        assert coord.efficiency_state.charge.value == pytest.approx(0.93)
+        assert coord.efficiency_state.discharge.value == pytest.approx(0.983)
+        assert coord.battery_state is not None
+        assert coord.battery_state.estimate.value == pytest.approx(0.892)
+        assert told == ["standby", "efficiency", "battery"]
+
+    @pytest.mark.asyncio
+    async def test_an_estimate_that_is_there_is_never_replaced(self) -> None:
+        coord = self._battery_coordinator()
+        coord._standby_state = _calc_mod.DrainState(estimate=5.0, count=3)
+        _recorded_means[0] = dict(self._MEANS)
+        await coord._async_recover_estimates(_ts(9, 0))
+        assert coord.standby_state is not None and coord.standby_state.estimate == 5.0
+        assert coord.efficiency_state is not None and coord.efficiency_state.charge.value
+
+    @pytest.mark.asyncio
+    async def test_it_looks_once_and_again_after_the_history_button(self) -> None:
+        coord = self._battery_coordinator()
+        await coord._async_recover_estimates(_ts(9, 0))
+        await coord._async_recover_estimates(_ts(9, 5))
+        assert len(_recorded_means_calls) == 1  # the recorder had nothing: not asked every job
+        _recorded_means[0] = dict(self._MEANS)
+        _history_full_return_value[0] = (
+            3,
+            _ts(9, 0),
+            {"sensor.effy_x"},
+            {"sensor.effy_x": (1.0, "W")},
+        )
+        _rebuild_standby_empty_next[0] = True
+        await coord.async_recalculate_history_and_report()
+        assert len(_recorded_means_calls) == 2
+        assert coord.standby_state is not None and coord.standby_state.estimate == 1.7
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_read_when_nothing_is_missing(self) -> None:
+        coord = self._battery_coordinator()
+        coord._standby_state = _calc_mod.DrainState(estimate=5.0)
+        coord._efficiency_state = _calc_mod.RunState(
+            charge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
+            discharge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
+        )
+        coord._battery_state = _calc_mod.ValleyState(
+            estimate=_calc_mod.ValleyEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0))
+        )
+        await coord._async_recover_estimates(_ts(9, 0))
+        assert _recorded_means_calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_failure_is_logged_and_tried_again_at_the_next_job(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        coord = self._battery_coordinator()
+        _recorded_means_raise_next[0] = True
+        with caplog.at_level(logging.ERROR):
+            await coord._async_recover_estimates(_ts(9, 0))
+        assert "reading the last recorded estimates failed" in caplog.text
+        _recorded_means[0] = dict(self._MEANS)
+        await coord._async_recover_estimates(_ts(9, 5))
+        assert coord.standby_state is not None and coord.standby_state.estimate == 1.7
 
 
 class TestStandbyRebuildAfterHistory(_BatteryBase):
