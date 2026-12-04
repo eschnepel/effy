@@ -1026,6 +1026,22 @@ class TestEfficiencyPerBand:
         restored = valley_state_from_restore(data, H)
         assert restored is not None and restored.bands == ValleyState().bands
 
+    def test_a_band_that_is_unusable_in_the_saved_data_starts_empty(self) -> None:
+        state = feed(series([50.0, 50.0, 20.0, 20.0], start=0))
+        data = json.loads(json.dumps(valley_restore_data(state, H)))
+        data["bands"][2] = "broken"
+        data["bands"][5]["num"] = None
+        restored = valley_state_from_restore(data, H)
+        assert restored is not None
+        assert restored.bands[2] == restored.bands[5] == _calculation.BandEstimate()
+        assert restored.bands[0] == state.bands[0]
+
+    def test_a_saved_previous_slot_that_is_not_the_last_one_is_dropped(self) -> None:
+        data = json.loads(json.dumps(valley_restore_data(feed(series([50.0, 50.0])), H)))
+        data["previous"]["start"] = when(0).isoformat()
+        restored = valley_state_from_restore(data, H)
+        assert restored is not None and restored.previous is None
+
     def test_a_replay_keeps_the_bands_it_measured_nothing_in(self) -> None:
         old = feed(series([50.0, 50.0]))
         rebuilt = feed(series([20.0, 20.0]))
