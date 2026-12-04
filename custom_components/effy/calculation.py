@@ -1408,6 +1408,9 @@ EFF_DECAY_PER_KWH = 0.95
 # A counter whose energy in a slot is below this share of the slot's largest counter does not
 # count as flowing in it.
 EFF_SIGNIFICANT_SHARE = 0.05
+# How many quiet slots in a row (see ``_quiet_slot``) a run bridges: a charge that stops and
+# starts again within 15 minutes is one run (ADR-023 Amendment 2026-12-02).
+EFF_BRIDGE_MAX_SLOTS = 3
 
 # The process of a pure slot. Not the published ``function`` of a source (ADR-021): that is
 # a property of a counter, this is what the whole slot is doing.
@@ -1513,6 +1516,10 @@ class RunState:
     # counters' own jumps. A slot whose input is not larger than the step is not a
     # measurement: it is one tick of the counter, or less, spread over a gap.
     resolution: Mapping[str, float] = field(default_factory=dict)
+    # How many slots in a row, up to the last one, the run has bridged as quiet, and the
+    # energy each counter moved in them (at most one resolution step, see ``_quiet_slot``).
+    bridged: int = 0
+    bridge_kwh: Mapping[str, float] = field(default_factory=dict)
 
 
 def run_keep_estimates(rebuilt: RunState, previous: RunState | None) -> RunState:
@@ -1600,6 +1607,41 @@ def _eff_count(
     )
 
 
+def _quiet_slot(
+    slot: EffSlot,
+    flow: frozenset[str],
+    roles: EffRoles,
+    resolution: Mapping[str, float],
+    spent: Mapping[str, float],
+) -> Mapping[str, float] | None:
+    """The energy each counter has moved in the bridge once ``slot`` is in it, or ``None``
+    when the slot cannot be bridged (ADR-023 Amendment 2026-12-02).
+
+    A bridged slot is one in which a counter moved and nothing else flows, and all of the
+    bridge (this slot and the ones bridged before it, ``spent``) holds at most one
+    resolution step of each counter: the end or the start of a burst, as the counters
+    only tick, not a charge. A counter whose resolution is unknown must not have moved at
+    all, so without it nothing is bridged; a slot in which nothing moves is idle and ends
+    the run.
+    """
+    counters = {
+        eid: energy
+        for eid, energy in (
+            (roles.grid_import, slot.grid_import_kwh),
+            (roles.discharge, slot.discharge_kwh),
+            (roles.charge, slot.charge_kwh),
+            (roles.grid_export, slot.grid_export_kwh),
+        )
+        if eid is not None
+    }
+    if not flow or any(eid not in counters for eid in flow):
+        return None  # nothing moves at all, or a PV input or an EPS sensor flows
+    total = {eid: spent.get(eid, 0.0) + energy for eid, energy in counters.items()}
+    if any(energy > resolution.get(eid, 0.0) for eid, energy in total.items()):
+        return None
+    return total
+
+
 def run_step(state: RunState, slot: EffSlot, roles: EffRoles) -> RunState:
     """The one transition of the machine: a slot that has settled enters.
 
@@ -1607,15 +1649,34 @@ def run_step(state: RunState, slot: EffSlot, roles: EffRoles) -> RunState:
     ignored (each slot counts once). A slot that does not directly follow the last one
     ends the run (an offline gap or a slot without statistics). The slot *before* the
     new one is counted when it and both its neighbours are of one kind, which is what
-    leaves the first and the last slot of a run out (decision 4).
+    leaves the first and the last slot of a run out (decision 4). A quiet slot inside a
+    run (at most ``EFF_BRIDGE_MAX_SLOTS`` in a row, see ``_quiet_slot``) takes the kind of
+    the run, so a charge that stops and starts again within minutes stays one run; it
+    counts nothing itself.
     """
     if state.last_slot is not None and slot.start <= state.last_slot:
         return state
     prev1, prev2, run_counted = state.prev1, state.prev2, state.run_counted
+    bridged, bridge_kwh = state.bridged, state.bridge_kwh
     if state.last_slot is None or slot.start != state.last_slot + _DRAIN_SLOT:
         prev1 = prev2 = None
         run_counted = False
-    kind = classify_slot(_significant_flow(slot, roles), roles)
+        bridged, bridge_kwh = 0, {}
+    flow = _significant_flow(slot, roles)
+    kind = classify_slot(flow, roles)
+    spent = (
+        _quiet_slot(slot, flow, roles, state.resolution, bridge_kwh)
+        if kind is None
+        and prev1 is not None
+        and prev1.kind is not None
+        and bridged < EFF_BRIDGE_MAX_SLOTS
+        else None
+    )
+    if spent is not None and prev1 is not None:
+        kind = prev1.kind
+        bridged, bridge_kwh = bridged + 1, spent
+    else:
+        bridged, bridge_kwh = 0, {}
     charge, discharge = state.charge, state.discharge
     if kind is None or prev1 is None or prev1.kind != kind:
         run_counted = False  # no run, or a new one begins
@@ -1644,6 +1705,8 @@ def run_step(state: RunState, slot: EffSlot, roles: EffRoles) -> RunState:
         last_slot=slot.start,
         first_slot=state.first_slot if state.first_slot is not None else slot.start,
         resolution=state.resolution,
+        bridged=bridged,
+        bridge_kwh=bridge_kwh,
     )
 
 
@@ -1702,6 +1765,8 @@ def run_restore_data(state: RunState) -> dict[str, Any]:
         "last_slot": state.last_slot.isoformat() if state.last_slot else None,
         "first_slot": state.first_slot.isoformat() if state.first_slot else None,
         "resolution": dict(state.resolution),
+        "bridged": state.bridged,
+        "bridge_kwh": dict(state.bridge_kwh),
     }
 
 
@@ -1777,6 +1842,16 @@ def run_state_from_restore(data: Mapping[str, Any]) -> RunState | None:
             number = _restore_number(step)
             if isinstance(source, str) and number is not None and number > 0.0:
                 resolution[source] = number
+    # Absent in data saved before ADR-023 Amendment 2026-12-02; unusable data is no bridge.
+    raw_bridged, raw_spent = data.get("bridged", 0), data.get("bridge_kwh")
+    bridged, bridge_kwh = 0, {}
+    if isinstance(raw_bridged, int) and not isinstance(raw_bridged, bool) and raw_bridged > 0:
+        spent = {
+            source: number
+            for source, value in (raw_spent.items() if isinstance(raw_spent, Mapping) else ())
+            if isinstance(source, str) and (number := _restore_number(value)) is not None
+        }
+        bridged, bridge_kwh = min(raw_bridged, EFF_BRIDGE_MAX_SLOTS), spent
     return RunState(
         resolution=resolution,
         charge=charge,
@@ -1786,6 +1861,8 @@ def run_state_from_restore(data: Mapping[str, Any]) -> RunState | None:
         run_counted=run_counted,
         last_slot=last_slot,
         first_slot=_restore_time(data.get("first_slot")),
+        bridged=bridged,
+        bridge_kwh=bridge_kwh,
     )
 
 

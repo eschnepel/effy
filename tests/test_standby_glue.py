@@ -282,7 +282,8 @@ class TestTheLastRecordedMeans:
 
     class _Storage:
         def __init__(self, rows: dict[str, list[dict[str, Any]]]) -> None:
-            self.rows, self.asked = rows, []
+            self.rows = rows
+            self.asked: list[tuple[list[str], datetime, datetime]] = []
 
         def retention_days(self) -> int:
             return 60
@@ -293,7 +294,7 @@ class TestTheLastRecordedMeans:
 
     async def test_the_latest_row_with_a_mean_of_each_sensor_by_role(self) -> None:
         now = T0 + timedelta(days=30)
-        rows = {
+        rows: dict[str, list[dict[str, Any]]] = {
             "sensor.effy_standby_power": [
                 {"start": now - 3 * SLOT, "mean": 1.8},
                 {"start": now - SLOT, "mean": 1.7},

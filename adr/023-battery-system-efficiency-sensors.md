@@ -1,4 +1,4 @@
-# ADR-023 – Efficiency Sensors for the Battery System
+﻿# ADR-023 – Efficiency Sensors for the Battery System
 
 **Date:** 2026-10-23 **Status:** Accepted 2026-10-27 — by the human's
 instruction in chat to implement TASK-0017 to TASK-0027 (the ADR's Gate 2).
@@ -430,3 +430,36 @@ steady-state weight of an estimate (20 kWh), once per start and after each
 rebuild.
 
 **Decided by:** human (chat 2026-11-29)
+
+---
+
+## Amendment — 2026-12-02
+
+**Reason:** A charger that works in bursts of under 15 minutes and starts the
+next one shortly after never produced a pure run of 3 slots, so the charge
+efficiency did not update. In the debug export of 2026-11-29 the slots between
+two bursts are not idle: every counter ticks a little (a trickle of the
+discharge counter among them), which is not pure under decision 4. The first
+rule tried, a limit of one resolution step per slot, was too loose: 0.01 kWh in
+5 minutes is 120 W. Replayed over that export, the rule below gives a charge
+efficiency of 92.86 % over 33.1 kWh in 56 runs, against 92.97 % over 31.1 kWh
+before; discharge 98.30 % against 98.34 %.
+
+**Decision (human, 2026-12-02):** a slot in which a counter changes counts as
+part of the charge (or discharge) run even if the burst ends or starts in it, as
+long as the whole bridge holds at most **one resolution step** (Amendment
+2026-11-04) of each counter. A run bridges up to 3 such slots in a row
+(`EFF_BRIDGE_MAX_SLOTS`) in which some counter moved and no other sensor (PV,
+EPS) flows: they take the kind of the run, so it goes on and counts once, and
+they count nothing themselves. The first slot that would take the bridge over
+one step of any counter, a slot in which nothing moves (idle), or a counter with
+an unknown resolution ends the run as before. The bridge (`bridged`,
+`bridge_kwh`) is part of the restored state; older data without it means no
+bridge. Decision 4's rule that the first and the last slot of a run do not count
+is otherwise unchanged; the last slot before a bridged pause counts, as the run
+may go on.
+
+**Decided by:** human (chat 2026-12-02: "a slot counts as charging if there is a
+counter change in the slot at all. even if the burst ends in the slot and the
+next slot starts to charge again, the run continues"; "allow at most one
+resolution step in the bridge")

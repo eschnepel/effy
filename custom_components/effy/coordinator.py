@@ -1203,22 +1203,22 @@ class EffyCoordinator:
             seeded_standby = drain_seed_estimate(standby, means.get("standby"))
             if seeded_standby is not standby:
                 self._standby_state = seeded_standby
-                for cb in list(self._standby_subscribers):
-                    cb(seeded_standby)
+                for standby_cb in list(self._standby_subscribers):
+                    standby_cb(seeded_standby)
         if efficiency is not None:
             seeded_run = run_seed_estimates(
                 efficiency, means.get("charging"), means.get("discharging")
             )
             if seeded_run is not efficiency:
                 self._efficiency_state = seeded_run
-                for cb in list(self._efficiency_subscribers):
-                    cb(seeded_run)
+                for efficiency_cb in list(self._efficiency_subscribers):
+                    efficiency_cb(seeded_run)
         if battery is not None:
             seeded_valley = valley_seed_estimate(battery, means.get("battery"))
             if seeded_valley is not battery:
                 self._battery_state = seeded_valley
-                for cb in list(self._battery_subscribers):
-                    cb(seeded_valley)
+                for battery_cb in list(self._battery_subscribers):
+                    battery_cb(seeded_valley)
 
     async def _async_update_standby(self, now: datetime) -> None:
         """Feed the standby machine and tell its sensor (ADR-018).

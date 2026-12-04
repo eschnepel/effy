@@ -120,7 +120,7 @@ class TestTheRunner:
             document["result"]["rebuilds"]["efficiency"]["charging_percent"] = 156.2
 
         path = self._copy(tmp_path, tamper)
-        with pytest.raises(pytest.fail.Exception, match=r"charging_percent: 156\.2 != 93\.4"):
+        with pytest.raises(pytest.fail.Exception, match=r"charging_percent: 156\.2 != 93\.3"):
             await check_fixture(path, monkeypatch, tmp_path / "gen")
         regenerated = debug_export.loads((tmp_path / "gen" / "curated" / path.name).read_bytes())
         assert regenerated["result"]["rebuilds"]["efficiency"]["charging_percent"] == pytest.approx(

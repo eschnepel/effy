@@ -40,6 +40,7 @@ run_feed = _calculation.run_feed
 run_restore_data = _calculation.run_restore_data
 run_state_from_restore = _calculation.run_state_from_restore
 EFF_DECAY_PER_KWH: float = _calculation.EFF_DECAY_PER_KWH
+EFF_BRIDGE_MAX_SLOTS: int = _calculation.EFF_BRIDGE_MAX_SLOTS
 EFF_VALIDATION_DELAY: timedelta = _calculation.EFF_VALIDATION_DELAY
 
 UTC = timezone.utc
@@ -202,6 +203,70 @@ class TestRuns:
         # slot 2 must not count with 4 as its neighbour: only 1 and 5 count
         assert state.charge.counted_kwh == pytest.approx((1.0 + 1) + (1.0 + 5))
         assert state.charge.counted_runs == 2
+
+    @staticmethod
+    def _quiet_slot(i: int, scale: float = 1.0) -> Any:
+        # the burst has stopped: every counter only ticks, a fraction of one 10 Wh step
+        return EffSlot(
+            when(i),
+            frozenset({GI, CH, DIS}),
+            grid_import_kwh=0.002 * scale,
+            charge_kwh=0.003 * scale,
+            discharge_kwh=0.0002 * scale,
+            standby_kwh=STANDBY,
+        )
+
+    def test_a_charge_that_stops_and_starts_within_15_minutes_is_one_run(self) -> None:
+        known = RunState(resolution={GI: 0.01, CH: 0.01, DIS: 0.01, GE: 0.01})
+        slots = [charge_slot(0), charge_slot(1), self._quiet_slot(2), self._quiet_slot(3)]
+        slots += [charge_slot(4), charge_slot(5), idle_slot(6)]
+        state = feed(slots, known)
+        assert state.charge.counted_runs == 1
+        # slots 1 and 4 have a bridged slot on one side and a charge slot on the other
+        assert state.charge.counted_kwh == pytest.approx(0.30 * 2)
+        assert feed(slots).charge.counted_runs == 0  # without a resolution nothing is bridged
+
+    def test_a_pause_longer_than_the_bridge_ends_the_run(self) -> None:
+        known = RunState(resolution={GI: 0.01, CH: 0.01, DIS: 0.01, GE: 0.01})
+        pause = [self._quiet_slot(2 + n, 0.1) for n in range(EFF_BRIDGE_MAX_SLOTS + 1)]
+        slots = [charge_slot(0), charge_slot(1), *pause]
+        slots += [charge_slot(2 + len(pause)), charge_slot(3 + len(pause))]
+        state = feed(slots, known)
+        # only slot 1 counts, the bridged slots after it having taken the run's kind; the
+        # slots after the pause are a run of 2 and count nothing
+        assert state.charge.counted_kwh == pytest.approx(0.30)
+        assert state.charge.counted_runs == 1
+
+    def test_the_whole_bridge_holds_at_most_one_resolution_step_of_a_counter(self) -> None:
+        known = RunState(resolution={GI: 0.01, CH: 0.01, DIS: 0.01, GE: 0.01})
+        # 3 x 0.003 kWh of charge is within one step of 0.01, 4 x 0.003 is not
+        for quiet, counted, runs in ((3, 0.90, 1), (4, 0.60, 2)):
+            pause = [self._quiet_slot(2 + n) for n in range(quiet)]
+            slots = [charge_slot(0), charge_slot(1), *pause]
+            slots += [charge_slot(2 + quiet), charge_slot(3 + quiet), charge_slot(4 + quiet)]
+            state = feed(slots, known)
+            assert state.charge.counted_kwh == pytest.approx(counted), quiet
+            assert state.charge.counted_runs == runs, quiet
+
+    def test_a_quiet_slot_with_pv_or_a_moving_counter_is_not_bridged(self) -> None:
+        known = RunState(resolution={GI: 0.01, CH: 0.01, DIS: 0.01, GE: 0.01})
+        pv = EffSlot(when(2), frozenset({GI, CH, PV}), 0.004, 0.0, 0.006, 0.0, STANDBY)
+        moving = EffSlot(when(2), frozenset({GI, CH, DIS}), 0.004, 0.05, 0.006, 0.0, STANDBY)
+        for between in (pv, moving):
+            slots = [charge_slot(0), charge_slot(1), between, charge_slot(3), charge_slot(4)]
+            assert feed(slots, known).charge.counted_kwh == 0.0
+
+    def test_the_bridge_survives_a_restore(self) -> None:
+        known = RunState(resolution={GI: 0.01, CH: 0.01, DIS: 0.01, GE: 0.01})
+        state = feed([charge_slot(0), charge_slot(1), self._quiet_slot(2)], known)
+        assert state.bridged == 1 and state.bridge_kwh[CH] == pytest.approx(0.003)
+        restored = run_state_from_restore(run_restore_data(state))
+        assert restored is not None and restored.bridged == 1
+        assert restored.bridge_kwh[CH] == pytest.approx(0.003)
+        data = run_restore_data(state)
+        del data["bridged"], data["bridge_kwh"]  # saved before the bridge existed
+        older = run_state_from_restore(data)
+        assert older is not None and older.bridged == 0 and not older.bridge_kwh
 
     def test_a_run_counts_once_however_many_slots_it_contributes(self) -> None:
         state = feed([charge_slot(i) for i in range(12)])
