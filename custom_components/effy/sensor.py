@@ -60,6 +60,7 @@ from .calculation import (
     LossDistribution,
     RunState,
     ValleyState,
+    band_label,
     drain_restore_data,
     effective_in_original_unit,
     run_restore_data,
@@ -2085,6 +2086,13 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
             "last_valley_span_end": estimate.last_span_end.isoformat()
             if estimate.last_span_end
             else None,
+            "efficiency_per_band": {
+                band_label(i): round(b.value * 100.0, 1) if b.value is not None else None
+                for i, b in enumerate(self._machine.bands)
+            },
+            "counted_kwh_per_band": {
+                band_label(i): round(b.counted_kwh, 3) for i, b in enumerate(self._machine.bands)
+            },
         }
 
     @property

@@ -955,3 +955,79 @@ class TestFirstSlot:
         restored = valley_state_from_restore(data, H)
         assert restored is not None and restored.first_slot is None
         assert valley_step(restored, bat(9, 50.0), H).first_slot == when(9)
+
+
+class TestEfficiencyPerBand:
+    """The efficiency per 10-point band of the state of charge, measured slot to slot."""
+
+    @staticmethod
+    def values(state: Any) -> dict[int, float]:
+        return {i: b.value for i, b in enumerate(state.bands) if b.value is not None}
+
+    def test_an_interval_goes_to_the_band_of_the_mean_soc(self) -> None:
+        slots = [bat(0, 44.0, charge=1.0, discharge=0.9), bat(1, 46.0, charge=1.0, discharge=0.9)]
+        state = feed(slots)
+        # gross = 1.0 - (46 - 44) * 1.0 / 100
+        assert self.values(state) == {4: pytest.approx(0.9 / 0.98)}
+        assert state.bands[4].counted_kwh == pytest.approx(0.98)
+
+    def test_the_bands_are_ten_points_wide_and_100_is_in_the_last(self) -> None:
+        low = feed(series([0.0, 0.0]))
+        edge = feed(series([49.0, 51.0]))
+        top = feed(series([100.0, 100.0]))
+        assert list(self.values(low)) == [0]
+        assert list(self.values(edge)) == [5]
+        assert list(self.values(top)) == [9]
+
+    def test_the_energy_of_the_two_slots_is_halved_at_the_boundaries(self) -> None:
+        state = feed(
+            [bat(0, 50.0, charge=2.0, discharge=0.0), bat(1, 50.0, charge=0.0, discharge=0.5)]
+        )
+        assert state.bands[5].counted_kwh == pytest.approx(1.0)
+        assert state.bands[5].ratio.num == pytest.approx(0.25)
+
+    def test_a_gap_or_a_missing_soc_ends_the_interval_but_keeps_the_bands(self) -> None:
+        assert self.values(feed([bat(0, 50.0), bat(2, 50.0)])) == {}
+        assert self.values(feed([bat(0, 50.0), bat(1, None), bat(2, 50.0)])) == {}
+        state = feed(series([50.0, 50.0]) + series([20.0], start=9))
+        assert list(self.values(state)) == [5]
+
+    @pytest.mark.parametrize(
+        "slots",
+        [
+            [bat(0, 50.0), bat(1, 50.0, charge=None)],
+            [bat(0, 50.0, discharge=None), bat(1, 50.0)],
+            [bat(0, 50.0), bat(1, 50.0, capacity=None)],
+            [bat(0, 50.0), bat(1, 50.0, capacity=CAP * (1 + 2 * CAPACITY_TOLERANCE))],
+        ],
+    )
+    def test_an_interval_with_a_problem_is_skipped(self, slots: list[Any]) -> None:
+        state = feed(slots)
+        assert self.values(state) == {}
+        assert state.bands == ValleyState().bands
+
+    def test_it_does_not_depend_on_the_spans(self) -> None:
+        state = feed(series(S1))
+        assert state.estimate.counted_spans == 1
+        assert sum(b.counted_kwh for b in state.bands) > state.estimate.counted_kwh
+
+    def test_it_is_saved_restored_and_continues_like_the_live_state(self) -> None:
+        slots = series(S4)
+        half = feed(slots[:12])
+        restored = valley_state_from_restore(
+            json.loads(json.dumps(valley_restore_data(half, H))), H
+        )
+        assert restored == half
+        assert feed(slots[12:], restored) == feed(slots)
+
+    def test_data_saved_before_the_bands_existed_restores_with_empty_bands(self) -> None:
+        data = json.loads(json.dumps(valley_restore_data(feed(series(S1)), H)))
+        del data["bands"], data["previous"]
+        restored = valley_state_from_restore(data, H)
+        assert restored is not None and restored.bands == ValleyState().bands
+
+    def test_a_replay_keeps_the_bands_it_measured_nothing_in(self) -> None:
+        old = feed(series([50.0, 50.0]))
+        rebuilt = feed(series([20.0, 20.0]))
+        kept = _calculation.valley_keep_estimate(rebuilt, old)
+        assert list(self.values(kept)) == [2, 5]

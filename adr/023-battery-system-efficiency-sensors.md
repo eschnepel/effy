@@ -463,3 +463,33 @@ may go on.
 counter change in the slot at all. even if the burst ends in the slot and the
 next slot starts to charge again, the run continues"; "allow at most one
 resolution step in the bridge")
+
+---
+
+## Amendment — 2026-12-04 (battery efficiency per band of the state of charge)
+
+**Reason:** The human asked for an attribute of the battery efficiency that
+shows the efficiency per 10-percent band; the valley span measures one value
+over a whole swing of the state of charge and cannot say where in the range the
+losses lie.
+
+**Decision (human, 2026-12-04):** the battery efficiency sensor shows
+`efficiency_per_band` (%, `null` before a band's first measurement) and
+`counted_kwh_per_band`, keyed `"0-10"` to `"90-100"`. They are measured slot to
+slot, independent of the valley spans (◇): the interval from the middle of one
+slot to the middle of the next (half of each slot's counters, as in decision 6)
+goes to the band of the mean of its two states of charge (100 is in the last
+band); its gross input is charge − Δstored and its output the discharge, and a
+band is the decayed ratio of decision 7 over its intervals. An interval with a
+gap, a missing SoC, a missing statistic, an unavailable capacity or a capacity
+change of more than 1 % is skipped. A gross input that is not positive stays in
+the sums (dropping it would bias the band), weighs nothing in the decay, and a
+band whose denominator is not positive shows `null`. The bands and the previous
+slot are part of the restored state; older data without them starts with empty
+bands. A history recalculation replays them; a band the replay measured nothing
+in keeps its previous value (as the estimate does, Amendment 2026-11-29). The
+roundtrip efficiency does not use them.
+
+**Decided by:** human (chat 2026-12-04: "provide an attribute where the
+efficiency is calculated per 10-percent band"; per-slot attribution and the
+battery efficiency sensor only, chosen in chat)

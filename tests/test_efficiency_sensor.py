@@ -23,6 +23,7 @@ import pytest
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _PKG = "effy_efficiency_sensor_under_test"
 UTC = UTC_TZ
+_BAND_LABELS = [f"{low}-{low + 10}" for low in range(0, 100, 10)]
 
 
 class _Stub:
@@ -537,6 +538,8 @@ class TestBatteryAndRoundtripSensors:
             "last_processed_slot": "2026-01-11T05:00:00+00:00",
             "last_valley_span_begin": "2026-01-11T01:00:00+00:00",
             "last_valley_span_end": "2026-01-11T03:00:00+00:00",
+            "efficiency_per_band": dict.fromkeys(_BAND_LABELS),
+            "counted_kwh_per_band": dict.fromkeys(_BAND_LABELS, 0.0),
         }
 
     def test_roundtrip_is_the_product_of_the_three_published_percent_values(self) -> None:

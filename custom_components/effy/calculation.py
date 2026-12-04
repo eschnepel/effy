@@ -1925,6 +1925,9 @@ def rebuild_summary(state: DrainState | RunState | ValleyState) -> dict[str, Any
 
 # The band of a valley: the slots within this many points of its lowest point (a constant).
 VALLEY_BAND = 10.0
+# The efficiency per band of the state of charge: ten bands of 10 points (the last one holds 100).
+EFFICIENCY_BAND_WIDTH = 10.0
+EFFICIENCY_BAND_COUNT = 10
 # A span is dropped when its capacity differs from the one at its start by more than this.
 CAPACITY_TOLERANCE = 0.01
 
@@ -2005,6 +2008,29 @@ class ValleyEstimate:
 
 
 @dataclass(frozen=True)
+class BandEstimate:
+    """The battery efficiency within one band of the state of charge: the decayed sums and the
+    gross energy (Σ charge − Δstored) they stand for."""
+
+    ratio: DecayedRatio = field(default_factory=DecayedRatio)
+    counted_kwh: float = 0.0
+
+    @property
+    def value(self) -> float | None:
+        return ratio_value(self.ratio)
+
+
+def _empty_bands() -> tuple[BandEstimate, ...]:
+    return (BandEstimate(),) * EFFICIENCY_BAND_COUNT
+
+
+def band_label(index: int) -> str:
+    """The name of the state-of-charge band ``index``, e.g. ``"20-30"``."""
+    low = int(index * EFFICIENCY_BAND_WIDTH)
+    return f"{low}-{low + int(EFFICIENCY_BAND_WIDTH)}"
+
+
+@dataclass(frozen=True)
 class ValleyState:
     """The whole state of the valley machine; every field is plain data (ADR-023 decision 9).
 
@@ -2026,6 +2052,10 @@ class ValleyState:
     # Spans that could not be measured, and why the last one could not.
     dropped_spans: int = 0
     last_drop: SpanDrop | None = None
+    # The efficiency per band of the state of charge, measured slot to slot (independent of the
+    # spans), and the last slot for the next interval; ``None`` after a gap.
+    bands: tuple[BandEstimate, ...] = field(default_factory=_empty_bands)
+    previous: SpanPoint | None = None
 
 
 def _seed_ratio(fraction: float) -> DecayedRatio:
@@ -2064,7 +2094,14 @@ def valley_seed_estimate(state: ValleyState, percent: float | None) -> ValleySta
 
 def valley_keep_estimate(rebuilt: ValleyState, previous: ValleyState | None) -> ValleyState:
     """``rebuilt``, with the estimate of ``previous`` when the replay measured no span
-    (ADR-023 Amendment 2026-11-29)."""
+    (ADR-023 Amendment 2026-11-29), and likewise each band the replay measured nothing in."""
+    if previous is not None:
+        bands = tuple(
+            old if new.value is None and old.value is not None else new
+            for new, old in zip(rebuilt.bands, previous.bands, strict=True)
+        )
+        if bands != rebuilt.bands:
+            rebuilt = replace(rebuilt, bands=bands)
     if rebuilt.estimate.value is not None or previous is None or previous.estimate.value is None:
         return rebuilt
     return replace(rebuilt, estimate=previous.estimate)
@@ -2171,12 +2208,56 @@ def valley_step(state: ValleyState, slot: BatSlot, hysteresis: float) -> ValleyS
             first_slot=state.first_slot,
             dropped_spans=state.dropped_spans,
             last_drop=state.last_drop,
+            bands=state.bands,
         )
     if slot.soc is None:
         return replace(state, last_slot=slot.start)
+    state = _band_step(state, slot, slot.soc)
     if state.span is None:
         return _seek_step(state, slot, slot.soc, hysteresis)
     return _span_step(state, slot, slot.soc, hysteresis)
+
+
+def _band_step(state: ValleyState, slot: BatSlot, soc: float) -> ValleyState:
+    """Measure the interval from the middle of the previous slot to the middle of ``slot`` in
+    the band of the state of charge it lies in (the mean of the two), as a span is measured:
+    Σ discharge ÷ (Σ charge − Δstored). An interval with a problem (as for a span) is skipped.
+    A gross input that is not positive stays in the sums: dropping it would bias the band."""
+    capacity = _valid_capacity(slot.capacity_kwh)
+    point = SpanPoint(
+        start=slot.start,
+        soc=soc,
+        capacity=capacity,
+        charge=slot.charge_kwh or 0.0,
+        discharge=slot.discharge_kwh or 0.0,
+        problem=_slot_problem(slot, capacity),
+    )
+    before = state.previous
+    state = replace(state, previous=point)
+    if before is None:
+        return state
+    problem = before.problem or point.problem
+    if (
+        problem is None
+        and capacity is not None
+        and before.capacity is not None
+        and abs(capacity - before.capacity) > CAPACITY_TOLERANCE * before.capacity
+    ):
+        problem = SPAN_DROP_CAPACITY_CHANGED
+    if problem is not None or capacity is None or before.capacity is None:
+        return state
+    charge = 0.5 * (before.charge + point.charge)
+    discharge = 0.5 * (before.discharge + point.discharge)
+    gross = charge - (soc * capacity - before.soc * before.capacity) / 100
+    index = int((before.soc + soc) / 2 // EFFICIENCY_BAND_WIDTH)
+    index = min(max(index, 0), EFFICIENCY_BAND_COUNT - 1)
+    band = state.bands[index]
+    updated = BandEstimate(
+        ratio=decay_add(band.ratio, max(gross, 0.0), discharge, gross),
+        counted_kwh=band.counted_kwh + gross,
+    )
+    bands = state.bands[:index] + (updated,) + state.bands[index + 1 :]
+    return replace(state, bands=bands)
 
 
 def _seek_step(state: ValleyState, slot: BatSlot, soc: float, hysteresis: float) -> ValleyState:
@@ -2308,7 +2389,29 @@ def valley_restore_data(state: ValleyState, hysteresis: float) -> dict[str, Any]
         "first_slot": state.first_slot.isoformat() if state.first_slot else None,
         "dropped_spans": state.dropped_spans,
         "last_drop": state.last_drop,
+        "bands": [
+            {"num": b.ratio.num, "den": b.ratio.den, "counted_kwh": b.counted_kwh}
+            for b in state.bands
+        ],
+        "previous": _sums_data(state.previous),
     }
+
+
+def _bands_from_data(data: Any) -> tuple[BandEstimate, ...]:
+    """The stored bands; any that is unusable (or all of them, for data from before they
+    existed) starts empty, which a replay of the last days fills again."""
+    bands = list(_empty_bands())
+    if not isinstance(data, list) or len(data) != EFFICIENCY_BAND_COUNT:
+        return tuple(bands)
+    for index, item in enumerate(data):
+        if not isinstance(item, Mapping):
+            continue
+        num = _restore_number(item.get("num"), minimum=-float("inf"))
+        den = _restore_number(item.get("den"), minimum=-float("inf"))
+        kwh = _restore_number(item.get("counted_kwh"), minimum=-float("inf"))
+        if num is not None and den is not None and kwh is not None:
+            bands[index] = BandEstimate(ratio=DecayedRatio(num, den), counted_kwh=kwh)
+    return tuple(bands)
 
 
 def _sums_fields(
@@ -2417,6 +2520,9 @@ def valley_state_from_restore(data: Mapping[str, Any], hysteresis: float) -> Val
         or any(a.soc <= b.soc for a, b in zip(points, points[1:], strict=False))
     ):
         return None
+    previous = _point_from_data(data.get("previous"))
+    if previous is not None and previous.start != last_slot:
+        previous = None
     return ValleyState(
         estimate=estimate,
         low=low,
@@ -2428,6 +2534,8 @@ def valley_state_from_restore(data: Mapping[str, Any], hysteresis: float) -> Val
         first_slot=_restore_time(data.get("first_slot")),
         dropped_spans=dropped,
         last_drop=last_drop,
+        bands=_bands_from_data(data.get("bands")),
+        previous=previous,
     )
 
 

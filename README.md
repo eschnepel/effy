@@ -670,8 +670,16 @@ With charge and discharge counters, a SoC sensor and a capacity entity
 configured, Effy creates `sensor.effy_battery_efficiency`; it is unavailable
 until its first valley span and does not wait for standby. Its attributes use
 `counted_runs` for counted spans and include `first_processed_slot`,
-`last_valley_span_begin` and `last_valley_span_end`. When charge, battery and
-discharge efficiencies all exist, Effy also creates
+`last_valley_span_begin` and `last_valley_span_end`. It also shows the
+efficiency per 10-point band of the state of charge: `efficiency_per_band` (in
+%, `null` until a band has a measurement) and `counted_kwh_per_band`, keyed
+`"0-10"` to `"90-100"` (100 is in the last band). Unlike the main value, a band
+is not measured over a valley span but slot to slot: each interval from the
+middle of one slot to the middle of the next goes to the band of the mean of its
+two states of charge, and a band is Σ discharge ÷ (Σ charge − Δstored) of its
+intervals, faded at 5 % per kWh like the main value. An interval with a gap, a
+missing statistic or a capacity change of more than 1 % is skipped. When charge,
+battery and discharge efficiencies all exist, Effy also creates
 `sensor.effy_roundtrip_efficiency`, the product of those three published values;
 it is unavailable whenever any component is unavailable, and its
 `first_processed_slot` is the later of the first slots of the run and battery
