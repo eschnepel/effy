@@ -81,7 +81,7 @@ def _install_rig(
 ) -> _Rig:
     """What the recorder would hold for ``slots`` (objects with ``start``, ``soc``,
     ``charge_kwh``, ``discharge_kwh`` and ``capacity_kwh``), minus the indexes left out."""
-    world = _energy_world(**{CH: [], DIS: []})
+    world = _energy_world(**{CH: [], DIS: [], SOC: []})
     arrays: dict[str, tuple[list[datetime], list[float | None]]] = {
         CH_POWER: ([], []),
         DIS_POWER: ([], []),
@@ -100,6 +100,9 @@ def _install_rig(
             arrays[SOC][0].append(slot.start)
             # a row the recorder compiled without a mean (a sensor that was unavailable)
             arrays[SOC][1].append(None if i in empty_soc else float(slot.soc))
+        # the raw states: the level of the slot from its start on, or ``unavailable``
+        missing = slot.soc is None or i in without_soc or i in empty_soc
+        world.energy[SOC].append((slot.start, "unavailable" if missing else repr(float(slot.soc))))
     if capacity_rows is None:
         capacity_rows = [
             (s.start, repr(s.capacity_kwh), "kWh")
@@ -347,6 +350,23 @@ class TestTheSlotsTheMachineGets:
         # the span from slot 5 to 13: 8 slots between the halves of its ends: 8 kWh charged,
         # 4 kWh discharged, the SoC 3 points lower (-0.03 kWh at 1 kWh)
         assert state.estimate.last_value == pytest.approx(4.0 / (8.0 + 0.03))
+
+    @pytest.mark.asyncio
+    async def test_the_raw_soc_steps_reach_the_bands_by_their_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slots = [bat(i, 50.0, charge=1.0, discharge=0.5, capacity=1.0) for i in range(40)]
+        rig = _install_rig(monkeypatch, slots)
+        first, second = when(5) + timedelta(minutes=2), when(9) + timedelta(minutes=1)
+        rig.world.energy[SOC] = [(when(0), "50.0"), (first, "51.0"), (second, "52.0")]
+        state = await _update(ValleyState(), _now_of(39))
+        # the level 51 was held for 19 minutes: 3.8 slots of 1 kWh charged and 0.5 kWh discharged,
+        # and the step to 52 stored 0.01 kWh; the step is in the band from 50 up
+        assert [i for i, b in enumerate(state.bands) if b.value is not None] == [5]
+        assert state.bands[5].counted_kwh == pytest.approx(3.8 - 0.01)
+        assert state.bands[5].ratio.num == pytest.approx(1.9)
+        assert state.band_open is not None and state.band_open.soc == 52.0
+        assert state.band_open.start == second
 
     @pytest.mark.asyncio
     async def test_a_missing_soc_slot_reaches_the_machine_as_missing(

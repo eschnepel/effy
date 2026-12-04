@@ -1951,6 +1951,10 @@ class BatSlot:
     ``None`` when the slot has none; ``charge_kwh`` and ``discharge_kwh`` are the energies of
     the charge and discharge counters, ``None`` when the slot has no statistic of one;
     ``capacity_kwh`` is the battery capacity in effect in the slot, ``None`` when unavailable.
+    ``soc_level`` is the state of charge in effect at the start of the slot and ``soc_events``
+    the changes of it inside the slot (after its start, before its end), as the raw states of
+    the SoC sensor show them: ``(time, points)``, ``None`` for a state that is not a number.
+    The efficiency per band follows these steps; the valley machine itself uses ``soc``.
     """
 
     start: datetime
@@ -1958,6 +1962,8 @@ class BatSlot:
     charge_kwh: float | None
     discharge_kwh: float | None
     capacity_kwh: float | None
+    soc_level: float | None = None
+    soc_events: tuple[tuple[datetime, float | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2052,10 +2058,10 @@ class ValleyState:
     # Spans that could not be measured, and why the last one could not.
     dropped_spans: int = 0
     last_drop: SpanDrop | None = None
-    # The efficiency per band of the state of charge, measured slot to slot (independent of the
-    # spans), and the last slot for the next interval; ``None`` after a gap.
+    # The efficiency per band of the state of charge, measured step to step (independent of the
+    # spans), and the interval since the last step that is still open; ``None`` after a gap.
     bands: tuple[BandEstimate, ...] = field(default_factory=_empty_bands)
-    previous: SpanPoint | None = None
+    band_open: SpanSums | None = None
 
 
 def _seed_ratio(fraction: float) -> DecayedRatio:
@@ -2212,52 +2218,110 @@ def valley_step(state: ValleyState, slot: BatSlot, hysteresis: float) -> ValleyS
         )
     if slot.soc is None:
         return replace(state, last_slot=slot.start)
-    state = _band_step(state, slot, slot.soc)
+    state = _band_step(state, slot)
     if state.span is None:
         return _seek_step(state, slot, slot.soc, hysteresis)
     return _span_step(state, slot, slot.soc, hysteresis)
 
 
-def _band_step(state: ValleyState, slot: BatSlot, soc: float) -> ValleyState:
-    """Measure the interval from the middle of the previous slot to the middle of ``slot`` in
-    the band of the state of charge it lies in (the mean of the two), as a span is measured:
-    Σ discharge ÷ (Σ charge − Δstored). An interval with a problem (as for a span) is skipped.
+def _band_step(state: ValleyState, slot: BatSlot) -> ValleyState:
+    """Measure the intervals between the steps of the state of charge for the bands, as a span
+    is measured: Σ discharge ÷ (Σ charge − Δstored).
+
+    The state of charge holds a level until the sensor steps to the next one; the interval
+    from one step to the next is one measurement. Its Δstored is that step, its charge and
+    discharge are the slots' energy over the time of the interval (even within a slot), and
+    it goes to the band the step lies in, split at the band borders in proportion to the
+    points travelled when it crosses one. The interval since the last step stays open in the
+    state until the next step. An interval with a problem (as for a span), or whose beginning
+    is not seen (the first level of a sensor that was unavailable or is new), is not measured.
     A gross input that is not positive stays in the sums: dropping it would bias the band."""
+    interval = state.band_open
+    if interval is not None and slot.soc_level != interval.soc:
+        interval = None  # the level is not the one the interval began at: something was missed
+    bands = state.bands
     capacity = _valid_capacity(slot.capacity_kwh)
-    point = SpanPoint(
-        start=slot.start,
-        soc=soc,
-        capacity=capacity,
-        charge=slot.charge_kwh or 0.0,
-        discharge=slot.discharge_kwh or 0.0,
-        problem=_slot_problem(slot, capacity),
+    cursor = slot.start
+    for at, value in slot.soc_events:
+        if interval is not None:
+            interval = _sums_part(interval, slot, (at - cursor) / _DRAIN_SLOT)
+        cursor = at
+        if value is None:
+            interval = None
+        elif interval is None or value != interval.soc:
+            if interval is not None:
+                bands = _measure_band(bands, interval, value, capacity)
+            interval = SpanSums(start=at, soc=value, capacity=capacity, charge=0.0, discharge=0.0)
+    if interval is not None:
+        interval = _sums_part(interval, slot, (slot.start + _DRAIN_SLOT - cursor) / _DRAIN_SLOT)
+    return replace(state, bands=bands, band_open=interval)
+
+
+def _sums_part(sums: SpanSums, slot: BatSlot, fraction: float) -> SpanSums:
+    """``sums`` with ``fraction`` of ``slot``'s energy added, the energy being even over it."""
+    if fraction <= 0.0:
+        return sums
+    return SpanSums(
+        start=sums.start,
+        soc=sums.soc,
+        capacity=sums.capacity,
+        charge=sums.charge + fraction * (slot.charge_kwh or 0.0),
+        discharge=sums.discharge + fraction * (slot.discharge_kwh or 0.0),
+        problem=sums.problem or _slot_problem(slot, sums.capacity),
     )
-    before = state.previous
-    state = replace(state, previous=point)
-    if before is None:
-        return state
-    problem = before.problem or point.problem
+
+
+def _measure_band(
+    bands: tuple[BandEstimate, ...], begin: SpanSums, soc: float, capacity: float | None
+) -> tuple[BandEstimate, ...]:
+    """``bands`` with the interval ``begin`` to the step to ``soc`` (at ``capacity``) counted."""
     if (
-        problem is None
-        and capacity is not None
-        and before.capacity is not None
-        and abs(capacity - before.capacity) > CAPACITY_TOLERANCE * before.capacity
+        begin.problem is not None
+        or capacity is None
+        or begin.capacity is None
+        or abs(capacity - begin.capacity) > CAPACITY_TOLERANCE * begin.capacity
     ):
-        problem = SPAN_DROP_CAPACITY_CHANGED
-    if problem is not None or capacity is None or before.capacity is None:
-        return state
-    charge = 0.5 * (before.charge + point.charge)
-    discharge = 0.5 * (before.discharge + point.discharge)
-    gross = charge - (soc * capacity - before.soc * before.capacity) / 100
-    index = int((before.soc + soc) / 2 // EFFICIENCY_BAND_WIDTH)
-    index = min(max(index, 0), EFFICIENCY_BAND_COUNT - 1)
-    band = state.bands[index]
-    updated = BandEstimate(
-        ratio=decay_add(band.ratio, max(gross, 0.0), discharge, gross),
-        counted_kwh=band.counted_kwh + gross,
-    )
-    bands = state.bands[:index] + (updated,) + state.bands[index + 1 :]
-    return replace(state, bands=bands)
+        return bands
+    gross = begin.charge - (soc * capacity - begin.soc * begin.capacity) / 100
+    updated = list(bands)
+    for index, share in _band_portions(begin.soc, soc):
+        band = updated[index]
+        # The decay weight is the portion's own gross input, so the portions together fade the
+        # band as the whole interval would have.
+        updated[index] = BandEstimate(
+            ratio=decay_add(
+                band.ratio, max(share * gross, 0.0), share * begin.discharge, share * gross
+            ),
+            counted_kwh=band.counted_kwh + share * gross,
+        )
+    return tuple(updated)
+
+
+def _band_of(soc: float) -> int:
+    return min(max(int(soc // EFFICIENCY_BAND_WIDTH), 0), EFFICIENCY_BAND_COUNT - 1)
+
+
+def _band_portions(start: float, end: float) -> list[tuple[int, float]]:
+    """The bands that a step of the state of charge from ``start`` to ``end`` passes through,
+    in time order, each with its share of the step. The shares add up to 1. The state of
+    charge runs straight during the step, so the share of time, of energy and of Δstored is the
+    share of the points travelled (it matters for a step of more than a point that crosses a
+    border). A border belongs to the band above it; a share of 0 is left out."""
+    first, last = _band_of(start), _band_of(end)
+    if first == last or start == end:
+        return [(first, 1.0)]
+    direction = 1 if last > first else -1
+    distance = abs(end - start)
+    portions: list[tuple[int, float]] = []
+    position = start
+    for band in range(first, last, direction):
+        border = (
+            (band + 1) * EFFICIENCY_BAND_WIDTH if direction > 0 else band * EFFICIENCY_BAND_WIDTH
+        )
+        portions.append((band, abs(border - position) / distance))
+        position = border
+    portions.append((last, abs(end - position) / distance))
+    return [(band, share) for band, share in portions if share > 0.0]
 
 
 def _seek_step(state: ValleyState, slot: BatSlot, soc: float, hysteresis: float) -> ValleyState:
@@ -2393,7 +2457,7 @@ def valley_restore_data(state: ValleyState, hysteresis: float) -> dict[str, Any]
             {"num": b.ratio.num, "den": b.ratio.den, "counted_kwh": b.counted_kwh}
             for b in state.bands
         ],
-        "previous": _sums_data(state.previous),
+        "band_open": _sums_data(state.band_open),
     }
 
 
@@ -2520,9 +2584,9 @@ def valley_state_from_restore(data: Mapping[str, Any], hysteresis: float) -> Val
         or any(a.soc <= b.soc for a, b in zip(points, points[1:], strict=False))
     ):
         return None
-    previous = _point_from_data(data.get("previous"))
-    if previous is not None and previous.start != last_slot:
-        previous = None
+    band_open = _sums_from_data(data.get("band_open"))
+    if band_open is not None and band_open.start >= last_slot + _DRAIN_SLOT:
+        band_open = None  # it began after the slots the state has seen: not one state
     return ValleyState(
         estimate=estimate,
         low=low,
@@ -2535,7 +2599,7 @@ def valley_state_from_restore(data: Mapping[str, Any], hysteresis: float) -> Val
         dropped_spans=dropped,
         last_drop=last_drop,
         bands=_bands_from_data(data.get("bands")),
-        previous=previous,
+        band_open=band_open,
     )
 
 
@@ -2588,3 +2652,42 @@ def capacity_by_slot(
             index += 1
         result[slot] = current
     return result
+
+
+def soc_steps_by_slot(
+    rows: Iterable[tuple[datetime, str]], slots: Iterable[datetime]
+) -> dict[datetime, tuple[float | None, tuple[tuple[datetime, float | None], ...]]]:
+    """The state-of-charge steps of each slot from the sensor's raw states ``(time, state)``.
+
+    For each slot start: the level in effect at it (the last state at or before it; ``None``
+    when there is none or it is not a number) and the changes after it and before the slot's
+    end, ``(time, points)``, ``None`` for a state that is not a number. A state that repeats
+    the level is no change and is left out.
+    """
+    values = [(at, _soc_points(state)) for at, state in sorted(rows, key=lambda r: r[0])]
+    result: dict[datetime, tuple[float | None, tuple[tuple[datetime, float | None], ...]]] = {}
+    index, level = 0, None
+    for slot in sorted(slots):
+        while index < len(values) and values[index][0] <= slot:
+            level = values[index][1]
+            index += 1
+        events: list[tuple[datetime, float | None]] = []
+        held = level
+        position = index
+        while position < len(values) and values[position][0] < slot + _DRAIN_SLOT:
+            at, value = values[position]
+            if value != held:
+                events.append((at, value))
+                held = value
+            position += 1
+        result[slot] = (level, tuple(events))
+    return result
+
+
+def _soc_points(state: str) -> float | None:
+    """A raw state of the SoC sensor in points, ``None`` when it is not a finite number."""
+    try:
+        value = float(state)
+    except ValueError:
+        return None
+    return value if value == value and abs(value) != float("inf") else None

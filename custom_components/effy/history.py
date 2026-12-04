@@ -202,6 +202,7 @@ from .calculation import (
     TRAPEZOID_MAX_MINUTES,
     _parse_energy_state,
     capacity_by_slot,
+    soc_steps_by_slot,
     combined_integral_rows,
     convert_unit,
     drain_activity_start,
@@ -3484,6 +3485,8 @@ async def async_update_battery(
         starts.append(cursor)
         cursor += slot_width
     capacity = capacity_by_slot(capacity_states, starts)
+    soc_raw: list[tuple[datetime, str]] = await storage.raw_states(soc_entity, first, end)
+    steps = soc_steps_by_slot(soc_raw, starts)
     slots = [
         BatSlot(
             start=slot,
@@ -3491,6 +3494,8 @@ async def async_update_battery(
             charge_kwh=energy.get(slot, {}).get(charge_entity),
             discharge_kwh=energy.get(slot, {}).get(discharge_entity),
             capacity_kwh=capacity[slot],
+            soc_level=steps[slot][0],
+            soc_events=steps[slot][1],
         )
         for slot in starts
     ]

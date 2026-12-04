@@ -21,6 +21,7 @@ rewritten.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,15 @@ from tests.fixture_support import (
     fixture_files,
     with_rebuilds,
 )
-from tests.replay import assert_same, debug_export, replay, replay_rebuilds
+from tests.replay import (
+    assert_same,
+    debug_export,
+    replay,
+    replay_rebuilds,
+    with_estimated_soc_states,
+)
+from tests.support import RaisingStorage
+from tests.test_history_recent_equivalence import _history
 
 
 async def evaluate_fixture(
@@ -81,3 +90,34 @@ async def check_fixture(
 @pytest.mark.asyncio
 async def test_the_fixture_replays_as_stored(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     await check_fixture(path, monkeypatch)
+
+
+@pytest.mark.parametrize("path", fixture_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
+@pytest.mark.asyncio
+async def test_the_battery_efficiency_per_band_of_the_fixture_is_plausible(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bands of the real battery, from the SoC steps of the fixture (estimated from the
+    SoC means when the export holds no raw states, see ``with_estimated_soc_states``).
+
+    A band the battery spent kWh in, in the range its efficiency is not dominated by the
+    idle draw of the lowest and the highest charge, comes out near the efficiency of a
+    valley span; the sum of what the bands counted is the gross input of all of it."""
+    document = debug_export.loads(path.read_bytes())
+    if not _history.battery_enabled(document["config"]):
+        pytest.skip("no battery in this fixture")
+    ran_at = datetime.fromisoformat(document["inputs"]["ran_at"])
+    document = with_estimated_soc_states(document)
+    cache = _history.Cache.from_snapshot(
+        document["cache"], RaisingStorage(), clock=lambda: ran_at, settle=_history.RECORDER_SETTLE
+    )
+    state = await _history.async_rebuild_battery(
+        object(), document["config"], ran_at, storage=cache
+    )
+    measured = [(i, b) for i, b in enumerate(state.bands) if b.counted_kwh > 0.0]
+    assert measured, "the bands counted nothing"
+    assert sum(b.counted_kwh for _i, b in measured) > state.estimate.counted_kwh
+    for index, band in measured:
+        assert band.value is not None and band.value > 0.0, index
+        if 2 <= index <= 7 and band.counted_kwh >= 1.0:
+            assert 0.8 < band.value < 1.0, (index, band.value)

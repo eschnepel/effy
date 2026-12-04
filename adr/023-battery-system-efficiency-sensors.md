@@ -475,21 +475,39 @@ losses lie.
 
 **Decision (human, 2026-12-04):** the battery efficiency sensor shows
 `efficiency_per_band` (%, `null` before a band's first measurement) and
-`counted_kwh_per_band`, keyed `"0-10"` to `"90-100"`. They are measured slot to
-slot, independent of the valley spans (◇): the interval from the middle of one
-slot to the middle of the next (half of each slot's counters, as in decision 6)
-goes to the band of the mean of its two states of charge (100 is in the last
-band); its gross input is charge − Δstored and its output the discharge, and a
-band is the decayed ratio of decision 7 over its intervals. An interval with a
-gap, a missing SoC, a missing statistic, an unavailable capacity or a capacity
-change of more than 1 % is skipped. A gross input that is not positive stays in
-the sums (dropping it would bias the band), weighs nothing in the decay, and a
-band whose denominator is not positive shows `null`. The bands and the previous
-slot are part of the restored state; older data without them starts with empty
-bands. A history recalculation replays them; a band the replay measured nothing
-in keeps its previous value (as the estimate does, Amendment 2026-11-29). The
-roundtrip efficiency does not use them.
+`counted_kwh_per_band`, keyed `"0-10"` to `"90-100"`. They are measured from
+step to step of the SoC sensor, independent of the valley spans (◇): the sensor
+holds a level until it steps to the next, and the time between two steps is one
+measurement. The steps come from the **raw states** of the SoC sensor (read like
+the capacity entity's history), not from its 5-minute `mean`. Its Δstored is the
+step (with the capacity at both of its ends), its charge and discharge are the
+counters' slot energy over the time of the interval, spread evenly within each
+slot, and it goes to the band the step lies in; a step of more than a point that
+crosses a band border is split at it in proportion to the points travelled (the
+SoC runs straight during a step, so the share of time, of energy and of Δstored
+is the same). A border belongs to the band above it and 100 is in the last band.
+The gross input of a part is its share of charge − Δstored and its output its
+share of the discharge, and a band is the decayed ratio of decision 7 over its
+parts. The time before the first step of a sensor that was unavailable (or whose
+history begins) is not measured, as its beginning is not seen. An interval with
+a gap, a missing SoC (a state that is not a number ends it), a missing
+statistic, an unavailable capacity or a capacity change of more than 1 % is
+skipped. A gross input that is not positive stays in the sums (dropping it would
+bias the band), weighs nothing in the decay, and a band whose denominator is not
+positive shows `null`. The bands and the interval since the last step are part
+of the restored state; older data without them starts with empty bands. A
+history recalculation replays them; a band the replay measured nothing in keeps
+its previous value (as the estimate does, Amendment 2026-11-29). The roundtrip
+efficiency does not use them.
+
+**Fixtures:** an export made before this amendment holds the SoC's 5-minute
+means and no raw states, so its replay estimates the raw states from the means
+(`tests/replay.py`: the SoC straight between slot middles, shown to a whole
+point); an export made by this version holds the raw states and needs no
+estimate. The valley estimate and the other rebuild results do not depend on it.
 
 **Decided by:** human (chat 2026-12-04: "provide an attribute where the
-efficiency is calculated per 10-percent band"; per-slot attribution and the
-battery efficiency sensor only, chosen in chat)
+efficiency is calculated per 10-percent band"; battery efficiency sensor only,
+chosen in chat; then "each SOC step can be integrated linear over the time it
+stayed", "use the SOC step itself", "Raw state history of the SoC sensor",
+"estimate the raw states from the soc means. then replay")

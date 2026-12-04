@@ -16,9 +16,11 @@ Used by ``tests/test_debug_export.py``; whoever has an export file can use it th
 from __future__ import annotations
 
 import importlib.util
+import itertools
+import math
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -30,6 +32,85 @@ from tests.test_history_recent_equivalence import _FrozenDatetime, _history
 from tests.test_history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
+_SLOT = timedelta(minutes=5)
+
+
+def estimate_soc_states(
+    rows: list[dict[str, Any]],
+) -> tuple[str | None, list[list[str]]]:
+    """Raw states of a state-of-charge sensor, estimated from its 5-minute ``mean`` rows.
+
+    Only for a fixture that was exported before Effy read the raw SoC states (the cache then
+    holds the means and nothing else). The state of charge is taken to run straight between
+    the middles of the slots and the sensor to show it rounded to a whole point, so a step
+    comes where the line crosses a half point; before the first middle and after the last one
+    of a run of slots it holds. A slot with no mean ends the run (``unavailable``).
+
+    Returns the state at the first row's start and the changes after it, ``[time, state]``.
+    A fixture exported by an Effy that reads the raw states needs none of this.
+    """
+    runs: list[list[tuple[datetime, float]]] = []
+    ended: list[bool] = []  # whether something (a slot without a mean, a gap) ended the run
+    current: list[tuple[datetime, float]] | None = None
+    expected_start: datetime | None = None
+    for row in rows:
+        start = datetime.fromisoformat(row["start"])
+        mean = row.get("mean")
+        if mean is None or (current is not None and start != expected_start):
+            if current is not None:
+                ended[-1] = True
+            current = None
+        if mean is None:
+            continue
+        if current is None:
+            current = []
+            runs.append(current)
+            ended.append(False)
+        current.append((start, float(mean)))
+        expected_start = start + _SLOT
+
+    def state_of(value: float) -> int:
+        return math.floor(value + 0.5)
+
+    base: str | None = None
+    events: list[list[str]] = []
+    first_row = datetime.fromisoformat(rows[0]["start"]) if rows else None
+    for run, is_ended in zip(runs, ended, strict=True):
+        level = state_of(run[0][1])
+        if base is None and not events and run[0][0] == first_row:
+            base = str(level)
+        else:
+            events.append([run[0][0].isoformat(), str(level)])
+        for (start_a, mean_a), (_start_b, mean_b) in itertools.pairwise(run):
+            target = state_of(mean_b)
+            direction = 1 if target > level else -1
+            while level != target:
+                border = level + 0.5 * direction
+                fraction = (border - mean_a) / (mean_b - mean_a)
+                level += direction
+                events.append([(start_a + _SLOT * (0.5 + fraction)).isoformat(), str(level)])
+        if is_ended:
+            events.append([(run[-1][0] + _SLOT).isoformat(), "unavailable"])
+    return base, events
+
+
+def with_estimated_soc_states(document: dict[str, Any]) -> dict[str, Any]:
+    """``document`` with the raw states of the SoC sensor estimated from its means, if its
+    cache holds none (an export from before the raw SoC states were read)."""
+    soc = document["config"].get("soc_sensor")
+    cache = document["cache"]
+    if not soc or soc in cache["raw"] or soc not in cache["stats"]:
+        return document
+    capacity = cache["capacity"][document["config"]["capacity_entity"]]
+    base, events = estimate_soc_states(cache["stats"][soc]["rows"])
+    raw = dict(cache["raw"])
+    raw[soc] = {
+        "lo": capacity["lo"],
+        "obtained": capacity["obtained"],
+        "base": [base] if base is not None else [],
+        "events": events,
+    }
+    return {**document, "cache": {**cache, "raw": raw}}
 
 
 def _load_pure(name: str) -> ModuleType:
@@ -137,6 +218,7 @@ async def replay_rebuilds(
     each, the shape of ``document["result"]["rebuilds"]``.
     """
     ran_at = datetime.fromisoformat(document["inputs"]["ran_at"])
+    document = with_estimated_soc_states(document)
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
     monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)

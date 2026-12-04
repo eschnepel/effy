@@ -674,18 +674,23 @@ until its first valley span and does not wait for standby. Its attributes use
 efficiency per 10-point band of the state of charge: `efficiency_per_band` (in
 %, `null` until a band has a measurement) and `counted_kwh_per_band`, keyed
 `"0-10"` to `"90-100"` (100 is in the last band). Unlike the main value, a band
-is not measured over a valley span but slot to slot: each interval from the
-middle of one slot to the middle of the next goes to the band of the mean of its
-two states of charge, and a band is Σ discharge ÷ (Σ charge − Δstored) of its
-intervals, faded at 5 % per kWh like the main value. An interval with a gap, a
-missing statistic or a capacity change of more than 1 % is skipped. When charge,
-battery and discharge efficiencies all exist, Effy also creates
-`sensor.effy_roundtrip_efficiency`, the product of those three published values;
-it is unavailable whenever any component is unavailable, and its
-`first_processed_slot` is the later of the first slots of the run and battery
-estimates, from where all three factors are covered. Both sensors are percent
-measurements recorded by Home Assistant with `mean`, `min` and `max`, and both
-restore their machine state after a restart.
+is not measured over a valley span but from one step of the SoC sensor to the
+next: the sensor holds a level until it steps to the next one, and the time
+between two steps (from the raw states of the SoC sensor, not its 5-minute
+means) is one measurement. Its Δstored is that step, its charge and discharge
+are the counters' energy over that time (spread evenly within each 5-minute
+slot), and it goes to the band the step lies in, split at the band borders in
+proportion to the points travelled when a step crosses one. A band is Σ
+discharge ÷ (Σ charge − Δstored) of its measurements, faded at 5 % per kWh like
+the main value. The time before the first step of a sensor that was unavailable
+is not measured, and neither is an interval with a gap, a missing statistic or a
+capacity change of more than 1 %. When charge, battery and discharge
+efficiencies all exist, Effy also creates `sensor.effy_roundtrip_efficiency`,
+the product of those three published values; it is unavailable whenever any
+component is unavailable, and its `first_processed_slot` is the later of the
+first slots of the run and battery estimates, from where all three factors are
+covered. Both sensors are percent measurements recorded by Home Assistant with
+`mean`, `min` and `max`, and both restore their machine state after a restart.
 
 The roundtrip estimate runs slightly high because battery-fed standby is counted
 as output by battery efficiency while discharge efficiency removes standby only

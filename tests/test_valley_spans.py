@@ -20,6 +20,7 @@ import random
 import sys
 import types
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -957,93 +958,238 @@ class TestFirstSlot:
         assert valley_step(restored, bat(9, 50.0), H).first_slot == when(9)
 
 
+def stepped(i: int, level: float | None, *steps: tuple[float, float | None], **kw: Any) -> Any:
+    """Slot ``i`` that begins at ``level`` of the raw SoC and steps to each ``(minutes into the
+    slot, points)`` after it; the slot's mean (all the valley machine reads) is the level."""
+    events = tuple((when(i) + timedelta(minutes=m), v) for m, v in steps)
+    return replace(bat(i, level, **kw), soc_level=level, soc_events=events)
+
+
 class TestEfficiencyPerBand:
-    """The efficiency per 10-point band of the state of charge, measured slot to slot."""
+    """The efficiency per 10-point band of the state of charge, measured from step to step."""
 
     @staticmethod
     def values(state: Any) -> dict[int, float]:
         return {i: b.value for i, b in enumerate(state.bands) if b.value is not None}
 
-    def test_an_interval_goes_to_the_band_of_the_mean_soc(self) -> None:
-        slots = [bat(0, 44.0, charge=1.0, discharge=0.9), bat(1, 46.0, charge=1.0, discharge=0.9)]
+    @staticmethod
+    def hold(begin: float, end: float, **kw: Any) -> Any:
+        """The sensor steps to ``begin`` 1 minute into slot 0 and to ``end`` 1 minute into
+        slot 1: the level ``begin`` is held for exactly one slot (5 minutes) of 1 kWh charged and
+        0.9 kWh discharged (unless ``kw`` says otherwise), at a capacity of 1 kWh."""
+        energy = {"charge": 1.0, "discharge": 0.9, **kw}
+        return feed([stepped(0, 0.0, (1, begin), **energy), stepped(1, begin, (1, end), **energy)])
+
+    def test_an_interval_is_measured_from_one_step_to_the_next_inside_a_band(self) -> None:
+        state = self.hold(45.0, 46.0)
+        # gross = 1.0 - (46 - 45) * 1.0 / 100
+        assert self.values(state) == {4: pytest.approx(0.9 / 0.99)}
+        assert state.bands[4].counted_kwh == pytest.approx(0.99)
+
+    def test_the_energy_is_the_time_share_of_each_slot_the_interval_holds(self) -> None:
+        # from 2 minutes into slot 1 to 3 minutes into slot 2: 3/5 of slot 1 and 3/5 of slot 2
+        slots = [
+            stepped(1, 44.0, (2, 45.0), charge=1.0, discharge=0.5),
+            stepped(2, 45.0, (3, 46.0), charge=0.0, discharge=0.5),
+        ]
         state = feed(slots)
-        # gross = 1.0 - (46 - 44) * 1.0 / 100
-        assert self.values(state) == {4: pytest.approx(0.9 / 0.98)}
-        assert state.bands[4].counted_kwh == pytest.approx(0.98)
+        assert state.bands[4].counted_kwh == pytest.approx(0.6 - 0.01)
+        assert state.bands[4].ratio.num == pytest.approx(0.6)
 
-    def test_the_bands_are_ten_points_wide_and_100_is_in_the_last(self) -> None:
-        low = feed(series([0.0, 0.0]))
-        edge = feed(series([49.0, 51.0]))
-        top = feed(series([100.0, 100.0]))
-        assert list(self.values(low)) == [0]
-        assert list(self.values(edge)) == [5]
-        assert list(self.values(top)) == [9]
+    def test_a_step_at_the_very_start_of_a_slot_ends_the_interval_with_the_slots_before(
+        self,
+    ) -> None:
+        state = feed([stepped(0, 0.0, (1, 45.0)), stepped(1, 45.0, (0, 46.0))])
+        assert state.bands[4].counted_kwh == pytest.approx(4 / 5 * charge_of(0) - 0.01)
 
-    def test_the_energy_of_the_two_slots_is_halved_at_the_boundaries(self) -> None:
-        state = feed(
-            [bat(0, 50.0, charge=2.0, discharge=0.0), bat(1, 50.0, charge=0.0, discharge=0.5)]
+    def test_a_level_before_the_first_step_is_not_measured(self) -> None:
+        # its beginning was never seen: only the step to 45 is one, and nothing ends 45 here
+        state = feed([stepped(0, 44.0, (1, 45.0)), stepped(1, 45.0)])
+        assert self.values(state) == {}
+        assert state.band_open is not None and state.band_open.soc == 45.0
+
+    def test_an_interval_stays_open_across_slots_until_the_next_step(self) -> None:
+        slots = [stepped(0, 44.0, (1, 45.0)), stepped(1, 45.0), stepped(2, 45.0, (2, 46.0))]
+        state = feed(slots)
+        # 4 minutes of slot 0, all of slot 1, 2 minutes of slot 2: 11 minutes of 1.0 + 0.02 charge
+        assert state.bands[4].counted_kwh == pytest.approx(
+            (4 / 5 * charge_of(0) + charge_of(1) + 2 / 5 * charge_of(2)) - 0.01
         )
-        assert state.bands[5].counted_kwh == pytest.approx(1.0)
-        assert state.bands[5].ratio.num == pytest.approx(0.25)
-
-    def test_a_gap_or_a_missing_soc_ends_the_interval_but_keeps_the_bands(self) -> None:
-        assert self.values(feed([bat(0, 50.0), bat(2, 50.0)])) == {}
-        assert self.values(feed([bat(0, 50.0), bat(1, None), bat(2, 50.0)])) == {}
-        state = feed(series([50.0, 50.0]) + series([20.0], start=9))
-        assert list(self.values(state)) == [5]
 
     @pytest.mark.parametrize(
-        "slots",
+        ("start", "end", "gross"),
+        [(45.0, 75.0, 0.7), (75.0, 45.0, 1.3)],
+        ids=["rising", "falling"],
+    )
+    def test_a_step_over_borders_is_split_by_the_points_travelled(
+        self, start: float, end: float, gross: float
+    ) -> None:
+        state = self.hold(start, end)
+        shares = {4: 5 / 30, 5: 10 / 30, 6: 10 / 30, 7: 5 / 30}
+        assert list(self.values(state)) == list(shares)
+        for index, share in shares.items():
+            assert state.bands[index].counted_kwh == pytest.approx(share * gross)
+            assert state.bands[index].ratio.num == pytest.approx(share * 0.9)
+        assert sum(b.counted_kwh for b in state.bands) == pytest.approx(gross)
+
+    @pytest.mark.parametrize(
+        ("start", "end", "bands"),
         [
-            [bat(0, 50.0), bat(1, 50.0, charge=None)],
-            [bat(0, 50.0, discharge=None), bat(1, 50.0)],
-            [bat(0, 50.0), bat(1, 50.0, capacity=None)],
-            [bat(0, 50.0), bat(1, 50.0, capacity=CAP * (1 + 2 * CAPACITY_TOLERANCE))],
+            (40.0, 50.0, [4]),
+            (50.0, 40.0, [4]),
+            (50.0, 51.0, [5]),
+            (51.0, 50.0, [5]),
+            (49.0, 51.0, [4, 5]),
+            (0.0, 5.0, [0]),
+            (95.0, 100.0, [9]),
+            (99.0, 100.0, [9]),
         ],
     )
-    def test_an_interval_with_a_problem_is_skipped(self, slots: list[Any]) -> None:
+    def test_a_border_belongs_to_the_band_above_and_leaves_no_empty_share(
+        self, start: float, end: float, bands: list[int]
+    ) -> None:
+        assert list(self.values(self.hold(start, end))) == bands
+
+    def test_a_missing_state_ends_the_interval_without_measuring_it(self) -> None:
+        slots = [stepped(0, 0.0, (1, 45.0), (2, None), (3, 46.0)), stepped(1, 46.0, (1, 47.0))]
+        state = feed(slots)
+        assert list(self.values(state)) == [4]  # only 46 -> 47; 45 was cut by the missing state
+        assert state.bands[4].counted_kwh == pytest.approx(
+            (2 / 5 * charge_of(0) + 1 / 5 * charge_of(1)) - 0.01
+        )
+
+    def test_a_level_that_is_not_the_one_the_interval_began_at_drops_it(self) -> None:
+        slots = [stepped(0, 0.0, (1, 45.0)), stepped(1, 50.0, (1, 51.0))]
+        assert self.values(feed(slots)) == {}
+
+    def test_a_gap_or_a_missing_soc_ends_the_interval_but_keeps_the_bands(self) -> None:
+        opened = [stepped(0, 0.0, (1, 45.0))]
+        assert feed([*opened, stepped(2, 45.0, (1, 46.0))]).band_open is not None
+        assert self.values(feed([*opened, stepped(2, 45.0, (1, 46.0))])) == {}
+        assert self.values(feed([*opened, bat(1, None), stepped(2, 45.0, (1, 46.0))])) == {}
+        state = feed([stepped(0, 0.0, (1, 45.0)), stepped(1, 45.0, (1, 46.0)), bat(3, None)])
+        assert list(self.values(state)) == [4] and state.band_open is None
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"charge": None},
+            {"discharge": None},
+            {"capacity": None},
+            {"capacity": CAP * (1 + 2 * CAPACITY_TOLERANCE)},
+        ],
+        ids=["no charge", "no discharge", "no capacity", "capacity changed"],
+    )
+    def test_an_interval_with_a_problem_is_skipped(self, changes: dict[str, Any]) -> None:
+        slots = [stepped(0, 0.0, (1, 45.0)), stepped(1, 45.0, (1, 46.0), **changes)]
         state = feed(slots)
         assert self.values(state) == {}
         assert state.bands == ValleyState().bands
 
     def test_it_does_not_depend_on_the_spans(self) -> None:
-        state = feed(series(S1))
+        # the sensor steps to each value of S1 two minutes into its slot
+        socs = [float(v) for v in S1]
+        slots = [
+            replace(
+                bat(i, socs[i]),
+                soc_level=socs[max(i - 1, 0)],
+                soc_events=((when(i) + timedelta(minutes=2), socs[i]),),
+            )
+            for i in range(len(socs))
+        ]
+        state = feed(slots)
         assert state.estimate.counted_spans == 1
-        assert sum(b.counted_kwh for b in state.bands) > state.estimate.counted_kwh
+        assert sum(b.counted_kwh for b in state.bands) > 0.0
+        assert state.band_open is not None and state.band_open.soc == socs[-1]
 
     def test_it_is_saved_restored_and_continues_like_the_live_state(self) -> None:
-        slots = series(S4)
+        slots = self.walk()
         half = feed(slots[:12])
+        assert half.band_open is not None  # cut inside an interval
         restored = valley_state_from_restore(
             json.loads(json.dumps(valley_restore_data(half, H))), H
         )
         assert restored == half
         assert feed(slots[12:], restored) == feed(slots)
 
+    @staticmethod
+    def walk() -> list[Any]:
+        """The sensor steps to each value of S4 a different time into its slot."""
+        socs = [float(v) for v in S4]
+        return [
+            replace(
+                bat(i, socs[i]),
+                soc_level=socs[max(i - 1, 0)],
+                soc_events=((when(i) + timedelta(seconds=40 + 23 * (i % 10)), socs[i]),),
+            )
+            for i in range(len(socs))
+        ]
+
     def test_data_saved_before_the_bands_existed_restores_with_empty_bands(self) -> None:
-        data = json.loads(json.dumps(valley_restore_data(feed(series(S1)), H)))
-        del data["bands"], data["previous"]
+        data = json.loads(json.dumps(valley_restore_data(feed(self.walk()), H)))
+        del data["bands"], data["band_open"]
         restored = valley_state_from_restore(data, H)
         assert restored is not None and restored.bands == ValleyState().bands
+        assert restored.band_open is None
 
     def test_a_band_that_is_unusable_in_the_saved_data_starts_empty(self) -> None:
-        state = feed(series([50.0, 50.0, 20.0, 20.0], start=0))
+        state = self.hold(45.0, 55.0)
         data = json.loads(json.dumps(valley_restore_data(state, H)))
-        data["bands"][2] = "broken"
+        data["bands"][4] = "broken"
         data["bands"][5]["num"] = None
         restored = valley_state_from_restore(data, H)
         assert restored is not None
-        assert restored.bands[2] == restored.bands[5] == _calculation.BandEstimate()
+        assert restored.bands[4] == restored.bands[5] == _calculation.BandEstimate()
         assert restored.bands[0] == state.bands[0]
 
-    def test_a_saved_previous_slot_that_is_not_the_last_one_is_dropped(self) -> None:
-        data = json.loads(json.dumps(valley_restore_data(feed(series([50.0, 50.0])), H)))
-        data["previous"]["start"] = when(0).isoformat()
+    def test_a_saved_open_interval_from_after_the_last_slot_is_dropped(self) -> None:
+        data = json.loads(json.dumps(valley_restore_data(self.hold(45.0, 55.0), H)))
+        assert data["band_open"] is not None
+        data["band_open"]["start"] = (when(1) + timedelta(minutes=5)).isoformat()
         restored = valley_state_from_restore(data, H)
-        assert restored is not None and restored.previous is None
+        assert restored is not None and restored.band_open is None
 
     def test_a_replay_keeps_the_bands_it_measured_nothing_in(self) -> None:
-        old = feed(series([50.0, 50.0]))
-        rebuilt = feed(series([20.0, 20.0]))
+        old = self.hold(55.0, 56.0)
+        rebuilt = self.hold(25.0, 26.0)
         kept = _calculation.valley_keep_estimate(rebuilt, old)
         assert list(self.values(kept)) == [2, 5]
+
+
+class TestSocStepsBySlot:
+    """The raw states of the SoC sensor as the steps each slot gets."""
+
+    @staticmethod
+    def steps(rows: list[tuple[int, float, str]], slots: list[int]) -> dict[int, Any]:
+        raw = [(when(i) + timedelta(minutes=m), state) for i, m, state in rows]
+        result = _calculation.soc_steps_by_slot(raw, [when(i) for i in slots])
+        return {i: result[when(i)] for i in slots}
+
+    def test_each_slot_gets_its_level_and_the_changes_inside_it(self) -> None:
+        got = self.steps([(0, 0, "50"), (1, 2, "51"), (1, 4, "52"), (3, 1, "53")], [0, 1, 2, 3])
+        assert got[0] == (50.0, ())
+        assert got[1] == (
+            50.0,
+            ((when(1) + timedelta(minutes=2), 51.0), (when(1) + timedelta(minutes=4), 52.0)),
+        )
+        assert got[2] == (52.0, ())
+        assert got[3] == (52.0, ((when(3) + timedelta(minutes=1), 53.0),))
+
+    def test_a_state_that_repeats_the_level_is_no_change(self) -> None:
+        got = self.steps([(0, 0, "50"), (0, 1, "50"), (0, 2, "50.0")], [0])
+        assert got[0] == (50.0, ())
+
+    def test_a_state_that_is_not_a_number_is_none_and_a_level_before_the_first_state_too(
+        self,
+    ) -> None:
+        got = self.steps(
+            [(1, 0, "50"), (1, 1, "unavailable"), (1, 2, "nan"), (2, 0, "unknown")], [0, 1, 2]
+        )
+        assert got[0] == (None, ())
+        assert got[1] == (50.0, ((when(1) + timedelta(minutes=1), None),))
+        assert got[2] == (None, ())
+
+    def test_a_state_at_the_start_of_a_slot_is_its_level_not_a_change(self) -> None:
+        got = self.steps([(0, 0, "50"), (1, 0, "51")], [0, 1])
+        assert got[0] == (50.0, ())
+        assert got[1] == (51.0, ())
