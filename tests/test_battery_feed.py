@@ -16,25 +16,33 @@ import json
 import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from tests.support import role_options
-from tests.test_history_recent_equivalence import _energy_world, _history, _install, _World
+from tests.test_history_recent_equivalence import (
+    _energy_world,
+    _history,
+    _install,
+    _SensorStateClass,
+    _World,
+)
 from tests.test_valley_spans import (
     S1,
     S4,
     T0,
     _Battery,
     bat,
+    minute,
     series,
     when,
 )
 
 SLOT = timedelta(minutes=5)
+MINUTE = timedelta(minutes=1)
 CH, DIS = "sensor.charge", "sensor.discharge"
 SOC, CAP = "sensor.soc", "number.capacity"
 CH_POWER, DIS_POWER = "sensor.effy_charge_power", "sensor.effy_discharge_power"
@@ -80,13 +88,18 @@ def _install_rig(
     without_discharge: Collection[int] = (),
 ) -> _Rig:
     """What the recorder would hold for ``slots`` (objects with ``start``, ``soc``,
-    ``charge_kwh``, ``discharge_kwh`` and ``capacity_kwh``), minus the indexes left out."""
+    ``charge_kwh``, ``discharge_kwh`` and ``capacity_kwh``), minus the indexes left out.
+
+    The raw states are those of ``_expected``: the SoC steps to a slot's mean a minute into it
+    (``unavailable`` from its start when it has none), and each counter, cumulative, ticks half
+    of the slot's energy a minute into it and the rest four minutes into it."""
     world = _energy_world(**{CH: [], DIS: [], SOC: []})
     arrays: dict[str, tuple[list[datetime], list[float | None]]] = {
         CH_POWER: ([], []),
         DIS_POWER: ([], []),
         SOC: ([], []),
     }
+    charged = discharged = 0.0
     for i, slot in enumerate(slots):
         if slot.charge_kwh is not None and i not in without_charge:
             arrays[CH_POWER][0].append(slot.start)
@@ -100,9 +113,22 @@ def _install_rig(
             arrays[SOC][0].append(slot.start)
             # a row the recorder compiled without a mean (a sensor that was unavailable)
             arrays[SOC][1].append(None if i in empty_soc else float(slot.soc))
-        # the raw states: the level of the slot from its start on, or ``unavailable``
+        # the raw states: the level of the slot a minute into it, or ``unavailable`` from its start
         missing = slot.soc is None or i in without_soc or i in empty_soc
-        world.energy[SOC].append((slot.start, "unavailable" if missing else repr(float(slot.soc))))
+        if missing:
+            world.energy[SOC].append((slot.start, "unavailable"))
+        else:
+            world.energy[SOC].append((slot.start + MINUTE, repr(float(slot.soc))))
+        for counter, total, kwh in (
+            (CH, charged, slot.charge_kwh),
+            (DIS, discharged, slot.discharge_kwh),
+        ):
+            world.energy[counter] += [
+                (slot.start + MINUTE, repr(total + (kwh or 0.0) / 2)),
+                (slot.start + 4 * MINUTE, repr(total + (kwh or 0.0))),
+            ]
+        charged += slot.charge_kwh or 0.0
+        discharged += slot.discharge_kwh or 0.0
     if capacity_rows is None:
         capacity_rows = [
             (s.start, repr(s.capacity_kwh), "kWh")
@@ -165,11 +191,59 @@ def _close(a: Any, b: Any, path: str = "") -> None:
         assert a == b, path
 
 
+def _changes(level: float | None, states: list[tuple[datetime, float]]) -> Any:
+    """The steps of a slot that begins at ``level`` and meets ``states`` (what the raw read keeps:
+    a state that repeats the level is no change)."""
+    events = []
+    for at, value in states:
+        if value != level:
+            events.append((at, value))
+            level = value
+    return tuple(events)
+
+
+def _expected(slots: list[Any]) -> list[Any]:
+    """``slots`` as the machine gets them through the chain: with the steps of the raw states
+    that ``_install_rig`` holds for them (no outage the machine would bridge among them)."""
+    result = []
+    charged = discharged = 0.0
+    for i, s in enumerate(slots):
+        missing = s.soc is None
+        # the level in effect at the start of the slot: the previous slot's, if it had one
+        soc_level = None if missing or i == 0 or slots[i - 1].soc is None else slots[i - 1].soc
+        soc_events = () if missing else _changes(soc_level, [(s.start + MINUTE, float(s.soc))])
+        charge = [
+            (s.start + MINUTE, charged + (s.charge_kwh or 0.0) / 2),
+            (s.start + 4 * MINUTE, charged + (s.charge_kwh or 0.0)),
+        ]
+        discharge = [
+            (s.start + MINUTE, discharged + (s.discharge_kwh or 0.0) / 2),
+            (s.start + 4 * MINUTE, discharged + (s.discharge_kwh or 0.0)),
+        ]
+        first = i == 0  # nothing before the first slot's first state
+        charge_level = None if first else charged
+        discharge_level = None if first else discharged
+        result.append(
+            replace(
+                BatSlot(s.start, s.soc, s.charge_kwh, s.discharge_kwh, s.capacity_kwh),
+                soc_level=None if soc_level is None else float(soc_level),
+                soc_events=soc_events,
+                charge_level=charge_level,
+                charge_events=_changes(charge_level, charge),
+                discharge_level=discharge_level,
+                discharge_events=_changes(discharge_level, discharge),
+            )
+        )
+        charged += s.charge_kwh or 0.0
+        discharged += s.discharge_kwh or 0.0
+    return result
+
+
 def _direct(slots: list[Any], hysteresis: float = H) -> Any:
     """The pure machine fed the same slots directly: what the chain must give."""
     return valley_feed(
         ValleyState(),
-        [BatSlot(s.start, s.soc, s.charge_kwh, s.discharge_kwh, s.capacity_kwh) for s in slots],
+        _expected(slots),
         when(len(slots) - 1) + DELAY,
         hysteresis,
     )
@@ -220,7 +294,7 @@ class TestWhatIsRead:
         del options[missing]
         state = ValleyState()
         assert await _update(state, _now_of(39), options) is state
-        assert rig.stat_calls == [] and rig.capacity_calls == []
+        assert rig.stat_calls == [] and rig.capacity_calls == [] and rig.world.raw_calls == []
 
     @pytest.mark.asyncio
     async def test_it_reads_the_soc_the_two_derived_series_and_the_capacity_states(
@@ -232,6 +306,10 @@ class TestWhatIsRead:
         assert asked == {SOC, CH_POWER, DIS_POWER}  # no grid counter, no standby, no source
         assert [call[0] for call in rig.capacity_calls] == [CAP]
         assert len(rig.capacity_calls) == 1  # one read of the capacity's history per update
+        # the raw states of the SoC and of the two counters, once each, to five minutes beyond the
+        # last slot (an outage at its end may be one that is bridged)
+        assert sorted(eid for eid, _s, _e in rig.world.raw_calls) == sorted([SOC, CH, DIS])
+        assert {end for _eid, _s, end in rig.world.raw_calls} == {when(40) + SLOT}
 
     @pytest.mark.asyncio
     async def test_the_grid_counters_are_not_read_even_when_they_are_configured(
@@ -270,9 +348,10 @@ class TestWhatIsRead:
         state = await _update(ValleyState(), _now_of(30))
         rig.stat_calls.clear()
         rig.capacity_calls.clear()
+        rig.world.raw_calls.clear()
         again = await _update(state, _now_of(30) + timedelta(minutes=4))
         assert again is state
-        assert rig.stat_calls == [] and rig.capacity_calls == []
+        assert rig.stat_calls == [] and rig.capacity_calls == [] and rig.world.raw_calls == []
 
     @pytest.mark.asyncio
     async def test_the_next_job_reads_only_the_new_slots(
@@ -282,10 +361,14 @@ class TestWhatIsRead:
         state = await _update(ValleyState(), _now_of(30))
         rig.stat_calls.clear()
         rig.capacity_calls.clear()
+        rig.world.raw_calls.clear()
         state = await _update(state, _now_of(31))
         assert state.last_slot == when(31)
         assert {start for _ids, start, _end in rig.stat_calls} == {when(31)}
         assert {start for _eid, start, _end in rig.capacity_calls} == {when(31)}
+        # the raw states begin five minutes before it: where an outage that is open at its start
+        # began (a read stamps its first state with its own start)
+        assert {start for _eid, start, _end in rig.world.raw_calls} == {when(31) - SLOT}
 
     @pytest.mark.asyncio
     async def test_a_first_start_catches_up_three_days_at_most(
@@ -351,22 +434,100 @@ class TestTheSlotsTheMachineGets:
         # 4 kWh discharged, the SoC 3 points lower (-0.03 kWh at 1 kWh)
         assert state.estimate.last_value == pytest.approx(4.0 / (8.0 + 0.03))
 
+    @staticmethod
+    def _counter(
+        rate: float, scale: float = 1.0, outage: tuple[float, float] | None = None
+    ) -> list[tuple[datetime, str]]:
+        """A cumulative counter that is 100 at the start and ticks by ``rate`` every minute,
+        half a minute in; during ``outage`` (minutes) it is unavailable and does not tick."""
+        states = [(T0, repr(scale * 100.0))]
+        for k in range(200):
+            if not (outage and outage[0] < k + 0.5 < outage[1]):
+                states.append((minute(k + 0.5), repr(scale * (100.0 + rate * (k + 1)))))
+        if outage:
+            ticks = math.floor(outage[1] - 0.5) + 1
+            states.append((minute(outage[0]), "unavailable"))
+            states.append((minute(outage[1]), repr(scale * (100.0 + rate * ticks))))
+        return sorted(states, key=lambda state: state[0])
+
+    @staticmethod
+    def _soc(*changes: tuple[float, str]) -> list[tuple[datetime, str]]:
+        return [(T0, "45"), *((minute(m), state) for m, state in changes)]
+
+    def _rig(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        soc: list[tuple[datetime, str]],
+        charge: list[tuple[datetime, str]],
+        discharge: list[tuple[datetime, str]],
+    ) -> _Rig:
+        # the slots' means and statistics are of no matter here: the bands read the raw states
+        rig = _install_rig(monkeypatch, series([50.0] * 40, charge=1.0, discharge=0.5))
+        rig.world.energy[SOC], rig.world.energy[CH], rig.world.energy[DIS] = soc, charge, discharge
+        return rig
+
     @pytest.mark.asyncio
-    async def test_the_raw_soc_steps_reach_the_bands_by_their_time(
+    @pytest.mark.parametrize(("unit", "scale"), [("kWh", 1.0), ("Wh", 1000.0)])
+    async def test_the_raw_counter_and_soc_states_reach_the_bands_by_their_time(
+        self, monkeypatch: pytest.MonkeyPatch, unit: str, scale: float
+    ) -> None:
+        soc = self._soc((7, "55"), (27, "45"))
+        rig = self._rig(monkeypatch, soc, self._counter(0.2, scale), self._counter(0.18, scale))
+        rig.world.units[CH] = rig.world.units[DIS] = unit
+        state = await _update(ValleyState(), _now_of(39))
+        # the SoC is in band 5 from minute 7 to minute 27: 20 ticks of 0.2 kWh in, 0.18 out
+        assert [b.episodes for b in state.bands] == [0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+        assert state.bands[5].counted_kwh == pytest.approx(4.0)
+        assert state.bands[5].ratio.num == pytest.approx(3.6)
+        assert state.bands[5].value == pytest.approx(0.9)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sensor", ["soc", "charge", "discharge"])
+    @pytest.mark.parametrize(("minutes", "episodes"), [(2, 1), (6, 0)])
+    async def test_an_outage_of_up_to_five_minutes_is_bridged_and_a_longer_one_ends_the_episode(
+        self, monkeypatch: pytest.MonkeyPatch, sensor: str, minutes: int, episodes: int
+    ) -> None:
+        outage = (15.2, 15.2 + minutes)
+        soc = self._soc((7, "55"), (27, "45"))
+        if sensor == "soc":
+            soc = self._soc((7, "55"), (12, "unavailable"), (12 + minutes, "55"), (27, "45"))
+        counters = {
+            "charge": self._counter(0.2, outage=outage if sensor == "charge" else None),
+            "discharge": self._counter(0.18, outage=outage if sensor == "discharge" else None),
+        }
+        self._rig(monkeypatch, soc, counters["charge"], counters["discharge"])
+        state = await _update(ValleyState(), _now_of(39))
+        assert state.bands[5].episodes == episodes
+        if episodes:
+            assert state.bands[5].counted_kwh == pytest.approx(4.0)
+            assert state.bands[5].ratio.num == pytest.approx(3.6)
+
+    @pytest.mark.asyncio
+    async def test_an_outage_across_the_end_of_an_update_is_bridged_by_the_next_slot_job(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        slots = [bat(i, 50.0, charge=1.0, discharge=0.5, capacity=1.0) for i in range(40)]
-        rig = _install_rig(monkeypatch, slots)
-        first, second = when(5) + timedelta(minutes=2), when(9) + timedelta(minutes=1)
-        rig.world.energy[SOC] = [(when(0), "50.0"), (first, "51.0"), (second, "52.0")]
+        # unavailable from minute 13 to minute 16: the slot job of the slot 10-15 does not yet
+        # know where it ends, the machine would take its start for an outage that lasts
+        soc = self._soc((7, "55"), (13, "unavailable"), (16, "55"), (27, "45"))
+        self._rig(monkeypatch, soc, self._counter(0.2), self._counter(0.18))
+        live = await _live(ValleyState(), 0, 39)
+        assert live.bands[5].episodes == 1
+        assert live.bands[5].counted_kwh == pytest.approx(4.0)
+        once = await _update(ValleyState(), _now_of(39))
+        _close(valley_restore_data(live, H), valley_restore_data(once, H))
+
+    @pytest.mark.asyncio
+    async def test_a_charge_sensor_that_is_not_a_counter_has_no_episodes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rig = self._rig(
+            monkeypatch, self._soc((7, "55"), (27, "45")), self._counter(0.2), self._counter(0.18)
+        )
+        rig.world.units[CH] = "kW"
+        rig.world.state_classes[CH] = _SensorStateClass.MEASUREMENT
         state = await _update(ValleyState(), _now_of(39))
-        # the level 51 was held for 19 minutes: 3.8 slots of 1 kWh charged and 0.5 kWh discharged,
-        # and the step to 52 stored 0.01 kWh; the step is in the band from 50 up
-        assert [i for i, b in enumerate(state.bands) if b.value is not None] == [5]
-        assert state.bands[5].counted_kwh == pytest.approx(3.8 - 0.01)
-        assert state.bands[5].ratio.num == pytest.approx(1.9)
-        assert state.band_open is not None and state.band_open.soc == 52.0
-        assert state.band_open.start == second
+        assert sum(b.episodes for b in state.bands) == 0
+        assert {eid for eid, _s, _e in rig.world.raw_calls} == {SOC, DIS}
 
     @pytest.mark.asyncio
     async def test_a_missing_soc_slot_reaches_the_machine_as_missing(
@@ -615,16 +776,8 @@ class TestTheSimulatedBattery:
     ) -> None:
         slots, _whole = await _baseline(monkeypatch)
         fresh = await _update(ValleyState(), _now_of(len(slots) - 1))
-        window = slots[len(slots) - 1 - 3 * PER_DAY :]
-        expected = valley_feed(
-            ValleyState(),
-            [
-                BatSlot(s.start, s.soc, s.charge_kwh, s.discharge_kwh, s.capacity_kwh)
-                for s in window
-            ],
-            _now_of(len(slots) - 1),
-            H,
-        )
+        window = _expected(slots)[len(slots) - 1 - 3 * PER_DAY :]
+        expected = valley_feed(ValleyState(), window, _now_of(len(slots) - 1), H)
         _close(valley_restore_data(fresh, H), valley_restore_data(expected, H))
         assert fresh.estimate.counted_spans >= 2
 
@@ -676,16 +829,8 @@ class TestTheSimulatedBattery:
         now = _now_of(len(slots) - 1)
         for hysteresis in (20, 30, 45):
             state = await _update(ValleyState(), now, _opts(valley_hysteresis=hysteresis))
-            window = slots[len(slots) - 1 - 3 * PER_DAY :]
-            expected = valley_feed(
-                ValleyState(),
-                [
-                    BatSlot(s.start, s.soc, s.charge_kwh, s.discharge_kwh, s.capacity_kwh)
-                    for s in window
-                ],
-                now,
-                float(hysteresis),
-            )
+            window = _expected(slots)[len(slots) - 1 - 3 * PER_DAY :]
+            expected = valley_feed(ValleyState(), window, now, float(hysteresis))
             _close(
                 valley_restore_data(state, hysteresis), valley_restore_data(expected, hysteresis)
             )
@@ -713,16 +858,8 @@ class TestTheRebuild:
         # max_history_days is 5 and the recorder keeps 10: five days
         floor = now - DELAY - timedelta(days=5)
         assert min(start for _ids, start, _end in rig.stat_calls) >= floor - SLOT
-        window = slots[len(slots) - 1 - 5 * PER_DAY :]
-        expected = valley_feed(
-            ValleyState(),
-            [
-                BatSlot(s.start, s.soc, s.charge_kwh, s.discharge_kwh, s.capacity_kwh)
-                for s in window
-            ],
-            now,
-            H,
-        )
+        window = _expected(slots)[len(slots) - 1 - 5 * PER_DAY :]
+        expected = valley_feed(ValleyState(), window, now, H)
         _close(valley_restore_data(rebuilt, H), valley_restore_data(expected, H))
         assert rebuilt.estimate.counted_spans >= 4
 

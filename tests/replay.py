@@ -106,7 +106,8 @@ def with_estimated_soc_states(document: dict[str, Any]) -> dict[str, Any]:
     raw = dict(cache["raw"])
     raw[soc] = {
         "lo": capacity["lo"],
-        "obtained": capacity["obtained"],
+        # the means do not end the states: a read past the last mean sees no change
+        "obtained": document["inputs"]["ran_at"],
         "base": [base] if base is not None else [],
         "events": events,
     }

@@ -2093,6 +2093,9 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
             "counted_kwh_per_band": {
                 band_label(i): round(b.counted_kwh, 3) for i, b in enumerate(self._machine.bands)
             },
+            "episodes_per_band": {
+                band_label(i): b.episodes for i, b in enumerate(self._machine.bands)
+            },
         }
 
     @property

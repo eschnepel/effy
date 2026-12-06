@@ -471,43 +471,92 @@ resolution step in the bridge")
 **Reason:** The human asked for an attribute of the battery efficiency that
 shows the efficiency per 10-percent band; the valley span measures one value
 over a whole swing of the state of charge and cannot say where in the range the
-losses lie.
+losses lie. The first method (step to step of the SoC sensor, Σ discharge ÷ (Σ
+charge − Δstored)) depended on the declared capacity, which is wrong on the real
+battery (declared 6.33 kWh, measured about 4.3 kWh), and dropped its running
+measurement at every `unavailable` state of the SoC sensor, which flickers to
+`unavailable` about 80 times a month, nine in ten for less than 5 minutes. It is
+replaced by the one below.
 
-**Decision (human, 2026-12-04):** the battery efficiency sensor shows
-`efficiency_per_band` (%, `null` before a band's first measurement) and
-`counted_kwh_per_band`, keyed `"0-10"` to `"90-100"`. They are measured from
-step to step of the SoC sensor, independent of the valley spans (◇): the sensor
-holds a level until it steps to the next, and the time between two steps is one
-measurement. The steps come from the **raw states** of the SoC sensor (read like
-the capacity entity's history), not from its 5-minute `mean`. Its Δstored is the
-step (with the capacity at both of its ends), its charge and discharge are the
-counters' slot energy over the time of the interval, spread evenly within each
-slot, and it goes to the band the step lies in; a step of more than a point that
-crosses a band border is split at it in proportion to the points travelled (the
-SoC runs straight during a step, so the share of time, of energy and of Δstored
-is the same). A border belongs to the band above it and 100 is in the last band.
-The gross input of a part is its share of charge − Δstored and its output its
-share of the discharge, and a band is the decayed ratio of decision 7 over its
-parts. The time before the first step of a sensor that was unavailable (or whose
-history begins) is not measured, as its beginning is not seen. An interval with
-a gap, a missing SoC (a state that is not a number ends it), a missing
-statistic, an unavailable capacity or a capacity change of more than 1 % is
-skipped. A gross input that is not positive stays in the sums (dropping it would
-bias the band), weighs nothing in the decay, and a band whose denominator is not
-positive shows `null`. The bands and the interval since the last step are part
-of the restored state; older data without them starts with empty bands. A
-history recalculation replays them; a band the replay measured nothing in keeps
-its previous value (as the estimate does, Amendment 2026-11-29). The roundtrip
-efficiency does not use them.
+**Decision (human, 2026-12-05):** the battery efficiency sensor shows
+`efficiency_per_band` (%, `null` before a band's first measurement),
+`counted_kwh_per_band` (Σ kWh in of the counted episodes) and
+`episodes_per_band`, keyed `"0-10"` to `"90-100"` (100 is in the last band),
+independent of the valley spans (◇). Each band measures **episodes**, from the
+**raw states** of the SoC sensor and of the charge and discharge counters, not
+from the derived series or the 5-minute means: the kWh in and out are the rises
+of the two cumulative counters (in kWh; a counter that is not in kWh is read as
+Wh, as for the other energy counters), counted while the SoC is inside the band
+(`lo ≤ SoC < hi`, the last band has no upper limit) and the band's episode is
+open. No capacity and no Δstored enters: an episode starts and ends at the same
+bar, so the stored energy has changed by one point at most, whatever the battery
+holds.
 
-**Fixtures:** an export made before this amendment holds the SoC's 5-minute
-means and no raw states, so its replay estimates the raw states from the means
-(`tests/replay.py`: the SoC straight between slot middles, shown to a whole
-point); an export made by this version holds the raw states and needs no
-estimate. The valley estimate and the other rebuild results do not depend on it.
+- A band from 50 points on closes its episode, and recalculates its value, when
+  the SoC falls below its low bar (it was at or above, it is below); a band
+  below 50 when the SoC rises to or above its upper bar. So band 4 (40-50) is a
+  low band and band 5 (50-60) a high band.
+- An episode opens when the SoC comes back to the band's side of the bar (a high
+  band: from below the low bar to at or above it; a low band: from at or above
+  the upper bar to below it), but only if the band is **armed**: the SoC has
+  been on the far side of the bar once (a high band: below the low bar; a low
+  band: at or above the upper bar), since the data began or since the last
+  reset. So the first, partial episode of a band is never measured. An excursion
+  beyond the other bar keeps the episode open and counts nothing.
+- A step of the SoC applies the transition to every band (it can pass several
+  bars at once; in the real data of 2026-12-01 the sensor goes 41 → 2 → 5 → 42
+  within a second). The energy before the step is first added to the open bands
+  that count the previous level.
+- Closing: an open episode with energy in above zero that is not tainted is one
+  measurement of the band: the decayed ratio of decision 7 (`decay_add` with the
+  kWh in as the weight and as the denominator's addend, the kWh out as the
+  numerator's), `counted_kwh` grows by the kWh in and `episodes` by one. An
+  episode without energy in, and a tainted one, is discarded. Either way the
+  accumulators are reset and the band is armed. An episode still open at the end
+  of the data is not counted; it stays in the saved state and goes on.
+- **Tainted** is an episode with a piece of energy that cannot be told: a
+  counter without a numeric state at the piece's start or end (or without any
+  data in the slot), not numeric anywhere inside it (an outage), or lower at the
+  end than at the start (a counter reset). The energy of a piece is the counter
+  at its end less the counter at its start, the counter being its last numeric
+  state at or before that time.
+- **Reset:** a SoC that is not a number, a gap, a slot without a SoC mean (what
+  the valley machine already treats as a reset) and a level at the start of a
+  slot that is not the one last seen end every episode and arm each band anew
+  from the new level; never the estimates.
+- **Bridging:** a run of states that are not numbers (`unavailable`, `unknown`,
+  anything not a finite number) of the SoC sensor or of a counter that lasts at
+  most 5 minutes (`OUTAGE_BRIDGE`; from its first state to the next number) is
+  dropped, as if it had not happened: the value before it holds. A longer run,
+  one that is still open at the end of the data and one with no number before it
+  stays a state that is not a number. The feed reads the raw states from 5
+  minutes before the first slot it takes (when it continues a state: a read
+  stamps its first state with its own start, however long it has held) to 5
+  minutes after the last one, so that an outage at either edge is judged by its
+  real length.
+- A charge or discharge sensor that is not an energy counter (a power sensor)
+  has no states to read: its bands have no episodes.
+
+The episodes and the last SoC level they saw are part of the restored state;
+older data without them (or with the intervals of the first method) starts them
+again, and the estimates it has are kept. A history recalculation replays them;
+a band the replay measured nothing in keeps its previous value (as the estimate
+does, Amendment 2026-11-29). The roundtrip efficiency does not use them.
+
+**Fixtures:** the curated fixture holds the SoC's 5-minute means and no raw SoC
+states, so its replay estimates the raw SoC states from the means
+(`tests/replay.py::with_estimated_soc_states`: the SoC straight between slot
+middles, shown to a whole point); it does hold the raw states of the counters.
+An export made by a version that reads the raw states holds them all and needs
+no estimate. The valley estimate and the other rebuild results do not depend on
+it. Over the fixture the bands come to 8 to 10 episodes each, with 0.9 to 1.9
+kWh in, at 85 to 90 % except the lowest band (65 %); a run that bridges every
+outage and ignores the missing statistic at 2026-03-10 13:55 finds one episode
+more in each of the bands 50-90, which the gap rule above explains.
 
 **Decided by:** human (chat 2026-12-04: "provide an attribute where the
 efficiency is calculated per 10-percent band"; battery efficiency sensor only,
-chosen in chat; then "each SOC step can be integrated linear over the time it
-stayed", "use the SOC step itself", "Raw state history of the SoC sensor",
-"estimate the raw states from the soc means. then replay")
+chosen in chat; chat 2026-12-05: "for each band count every kwh in and out. for
+band >=50 whenever the soc falls below the low bar, recalc the kpi for the band.
+for the lower bands react if the soc raises above the upper bar" and "instead of
+the derived series, use the raw input states, same as for soc")

@@ -187,11 +187,13 @@ from .sensor_utils import (
 from .calculation import (
     DRAIN_LOOKBACK,
     EFF_VALIDATION_DELAY,
+    OUTAGE_BRIDGE,
     BatSlot,
     EffRoles,
     EffSlot,
     IntegralRow,
     IntegralStep,
+    LevelSteps,
     RunState,
     ValleyState,
     DrainBreak,
@@ -202,6 +204,7 @@ from .calculation import (
     TRAPEZOID_MAX_MINUTES,
     _parse_energy_state,
     capacity_by_slot,
+    counter_steps_by_slot,
     soc_steps_by_slot,
     combined_integral_rows,
     convert_unit,
@@ -3449,6 +3452,8 @@ async def async_update_battery(
     that is missing is a missing slot (a reset); a charge or discharge statistic that is
     missing is not zero but absent (a span that contains it is dropped); the capacity is
     that of the entity's state in the middle of the slot, in kWh (``capacity_by_slot``).
+    The raw states of the SoC sensor and of the two counters give the efficiency per band its
+    steps and energy (``soc_steps_by_slot``, ``counter_steps_by_slot``).
     """
     if not battery_enabled(entry_options):
         return state
@@ -3458,6 +3463,12 @@ async def async_update_battery(
     first, last = slot_range
     slot_width = timedelta(minutes=SLOT_MINUTES)
     end = last + slot_width
+    # The raw states are read from a little before the first slot and to a little beyond the last
+    # one, to see whether an outage at their edges is a short one that is bridged: the state
+    # that begins a read is stamped with its start, however long it has held. A first read has
+    # nothing before it that the machine could continue from.
+    raw_start = first if state.last_slot is None else first - OUTAGE_BRIDGE
+    raw_end = end + OUTAGE_BRIDGE
     soc_entity, capacity_entity = soc_id(entry_options), capacity_id(entry_options)
     charge_entity, discharge_entity = charge_id(entry_options), discharge_id(entry_options)
     assert soc_entity and capacity_entity and charge_entity and discharge_entity
@@ -3485,8 +3496,20 @@ async def async_update_battery(
         starts.append(cursor)
         cursor += slot_width
     capacity = capacity_by_slot(capacity_states, starts)
-    soc_raw: list[tuple[datetime, str]] = await storage.raw_states(soc_entity, first, end)
+    soc_raw: list[tuple[datetime, str]] = await storage.raw_states(soc_entity, raw_start, raw_end)
     steps = soc_steps_by_slot(soc_raw, starts)
+    classes = await _classify_sensors(
+        hass, get_recorder(hass), [charge_entity, discharge_entity], storage
+    )
+    counter_steps: dict[str, dict[datetime, LevelSteps]] = {}
+    for entity in (charge_entity, discharge_entity):
+        unit, is_energy = classes[entity]
+        # a power-family sensor has no counter: its slots have no counter states, so no
+        # episode of a band is counted
+        counter_raw: list[tuple[datetime, str]] = (
+            await storage.raw_states(entity, raw_start, raw_end) if is_energy else []
+        )
+        counter_steps[entity] = counter_steps_by_slot(counter_raw, starts, unit)
     slots = [
         BatSlot(
             start=slot,
@@ -3496,6 +3519,10 @@ async def async_update_battery(
             capacity_kwh=capacity[slot],
             soc_level=steps[slot][0],
             soc_events=steps[slot][1],
+            charge_level=counter_steps[charge_entity][slot][0],
+            charge_events=counter_steps[charge_entity][slot][1],
+            discharge_level=counter_steps[discharge_entity][slot][0],
+            discharge_events=counter_steps[discharge_entity][slot][1],
         )
         for slot in starts
     ]

@@ -92,17 +92,34 @@ async def test_the_fixture_replays_as_stored(path: Path, monkeypatch: pytest.Mon
     await check_fixture(path, monkeypatch)
 
 
+# What the bands of the curated fixture come to: episodes, kWh in and the published efficiency
+# (%). The battery was never below 10 %, so band 0-10 has none. A run over all of the data that
+# bridges every outage finds one episode more in each of the bands 50-90, the descent of
+# 2026-03-10 around 15:00: the slot at 13:55 has no statistics, a gap, and a gap ends every
+# episode that is open.
+_FIXTURE_BANDS = {
+    "charge_smear_tick.json.gz": [
+        (0, 0.0, None),
+        (10, 1.45, 64.9),
+        (8, 1.50, 84.8),
+        (8, 1.58, 89.2),
+        (8, 1.65, 89.7),
+        (9, 1.81, 88.5),
+        (9, 1.87, 89.4),
+        (9, 1.74, 88.6),
+        (8, 1.65, 86.7),
+        (9, 0.93, 88.3),
+    ]
+}
+
+
 @pytest.mark.parametrize("path", fixture_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
 @pytest.mark.asyncio
-async def test_the_battery_efficiency_per_band_of_the_fixture_is_plausible(
+async def test_the_battery_efficiency_per_band_of_the_fixture_is_what_the_episodes_come_to(
     path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bands of the real battery, from the SoC steps of the fixture (estimated from the
-    SoC means when the export holds no raw states, see ``with_estimated_soc_states``).
-
-    A band the battery spent kWh in, in the range its efficiency is not dominated by the
-    idle draw of the lowest and the highest charge, comes out near the efficiency of a
-    valley span; the sum of what the bands counted is the gross input of all of it."""
+    """The bands of the real battery from the raw states of the SoC (estimated from the SoC means
+    when the export holds no raw states, see ``with_estimated_soc_states``) and of the counters."""
     document = debug_export.loads(path.read_bytes())
     if not _history.battery_enabled(document["config"]):
         pytest.skip("no battery in this fixture")
@@ -114,10 +131,13 @@ async def test_the_battery_efficiency_per_band_of_the_fixture_is_plausible(
     state = await _history.async_rebuild_battery(
         object(), document["config"], ran_at, storage=cache
     )
-    measured = [(i, b) for i, b in enumerate(state.bands) if b.counted_kwh > 0.0]
-    assert measured, "the bands counted nothing"
-    assert sum(b.counted_kwh for _i, b in measured) > state.estimate.counted_kwh
-    for index, band in measured:
-        assert band.value is not None and band.value > 0.0, index
-        if 2 <= index <= 7 and band.counted_kwh >= 1.0:
-            assert 0.8 < band.value < 1.0, (index, band.value)
+    pinned = _FIXTURE_BANDS[path.name]  # a fixture added later needs its bands pinned here
+    for index, (band, (episodes, kwh, percent)) in enumerate(zip(state.bands, pinned, strict=True)):
+        assert band.episodes == episodes, index
+        assert band.counted_kwh == pytest.approx(kwh, abs=0.05), index
+        if percent is None:
+            assert band.value is None, index
+        else:
+            assert band.value is not None and 100.0 * band.value == pytest.approx(
+                percent, abs=0.5
+            ), index

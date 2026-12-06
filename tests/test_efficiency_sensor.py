@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC as UTC_TZ
 from datetime import datetime
 from pathlib import Path
@@ -540,7 +541,26 @@ class TestBatteryAndRoundtripSensors:
             "last_valley_span_end": "2026-01-11T03:00:00+00:00",
             "efficiency_per_band": dict.fromkeys(_BAND_LABELS),
             "counted_kwh_per_band": dict.fromkeys(_BAND_LABELS, 0.0),
+            "episodes_per_band": dict.fromkeys(_BAND_LABELS, 0),
         }
+
+    def test_battery_sensor_shows_the_bands_with_their_episodes(self) -> None:
+        entity = _sensor.EffyBatteryEfficiencySensor(object(), _Entry(), _FakeCoordinator())
+        bands = list(_calc.ValleyState().bands)
+        bands[5] = _calc.BandEstimate(
+            ratio=_calc.DecayedRatio(num=0.87654, den=1.0), counted_kwh=12.34567, episodes=7
+        )
+        entity._machine = replace(_valley(), bands=tuple(bands))
+        attributes = entity.extra_state_attributes
+        assert attributes["efficiency_per_band"] == {
+            **dict.fromkeys(_BAND_LABELS),
+            "50-60": 87.7,
+        }
+        assert attributes["counted_kwh_per_band"] == {
+            **dict.fromkeys(_BAND_LABELS, 0.0),
+            "50-60": 12.346,
+        }
+        assert attributes["episodes_per_band"] == {**dict.fromkeys(_BAND_LABELS, 0), "50-60": 7}
 
     def test_roundtrip_is_the_product_of_the_three_published_percent_values(self) -> None:
         coordinator = _FakeCoordinator()
