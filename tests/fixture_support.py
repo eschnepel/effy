@@ -77,6 +77,29 @@ def compare_values(
     return [] if stored == regenerated else [f"{here}: {stored!r} != {regenerated!r}"]
 
 
+_BATTERY_SLOT_KEYS = ("first_slot", "last_slot")
+
+
+def comparable_rebuilds(
+    stored: dict[str, Any] | None, regenerated: dict[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """``stored`` and ``regenerated`` rebuild summaries, restricted to what both can say.
+
+    A fixture exported before the battery summary became ``percent`` (the global efficiency)
+    and ``episodes`` holds the old keys, and its ``percent`` is the old, hysteresis-based
+    figure: only the slot range of its battery summary is comparable. A summary that has
+    ``episodes`` is compared whole.
+    """
+    old = (stored or {}).get("battery")
+    if old is None or "episodes" in old or "battery" not in regenerated:
+        return stored, regenerated
+    narrowed = {key: old[key] for key in _BATTERY_SLOT_KEYS if key in old}
+    return (
+        {**(stored or {}), "battery": narrowed},
+        {**regenerated, "battery": {key: regenerated["battery"][key] for key in narrowed}},
+    )
+
+
 def with_rebuilds(document: dict[str, Any], rebuilds: dict[str, Any]) -> dict[str, Any]:
     """A copy of ``document`` whose recorded rebuild results are ``rebuilds``."""
     copy: dict[str, Any] = json.loads(json.dumps(document))

@@ -3,7 +3,7 @@ The formula signature (TASK-0045e, CAP-13, ADR-027 decision 6).
 
 The signature is what decides whether Effy runs the full history recalculation by itself at
 setup: the configured PV inputs, grid import, discharge, charge, grid export and EPS sensor.
-Everything else in the options (history days, SoC, capacity, valley hysteresis, debug export)
+Everything else in the options (history days, SoC, its min/max limits, debug export)
 does not change it. ``inputs.py`` imports only ``const``: no Home Assistant, no fake.
 """
 
@@ -52,8 +52,8 @@ def _options(**changes: Any) -> dict[str, Any]:
         _const.CONF_EPS_SENSOR: "sensor.eps",
         _const.CONF_MAX_HISTORY_DAYS: 30,
         _const.CONF_SOC_SENSOR: "sensor.soc",
-        _const.CONF_CAPACITY_ENTITY: "sensor.capacity",
-        _const.CONF_VALLEY_HYSTERESIS: 30,
+        _const.CONF_MIN_SOC_SENSOR: "sensor.min_soc",
+        _const.CONF_MAX_SOC_SENSOR: "sensor.max_soc",
         _const.CONF_DEBUG_EXPORT: False,
     }
     options.update(changes)
@@ -113,8 +113,8 @@ class TestFormulaSignature:
             {_const.CONF_MAX_HISTORY_DAYS: 90},
             {_const.CONF_SOC_SENSOR: "sensor.other_soc"},
             {_const.CONF_SOC_SENSOR: None},
-            {_const.CONF_CAPACITY_ENTITY: "sensor.other_capacity"},
-            {_const.CONF_VALLEY_HYSTERESIS: 45},
+            {_const.CONF_MIN_SOC_SENSOR: "sensor.other_min_soc"},
+            {_const.CONF_MAX_SOC_SENSOR: None},
             {_const.CONF_DEBUG_EXPORT: True},
         ],
     )

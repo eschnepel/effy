@@ -29,6 +29,7 @@ import pytest
 
 from tests.fixture_support import (
     GENERATED_DIR,
+    comparable_rebuilds,
     compare_values,
     dumps,
     expected_outcome,
@@ -61,10 +62,8 @@ async def evaluate_fixture(
         except AssertionError as err:
             problems.append(f"history recalculation: {err}")
     rebuilds = await replay_rebuilds(document, monkeypatch)
-    problems += [
-        f"rebuilds{problem}"
-        for problem in compare_values(document["result"].get("rebuilds"), rebuilds)
-    ]
+    stored_rebuilds, comparable = comparable_rebuilds(document["result"].get("rebuilds"), rebuilds)
+    problems += [f"rebuilds{problem}" for problem in compare_values(stored_rebuilds, comparable)]
     return expected, problems, document, rebuilds
 
 
@@ -119,7 +118,11 @@ async def test_the_battery_efficiency_per_band_of_the_fixture_is_what_the_episod
     path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The bands of the real battery from the raw states of the SoC (estimated from the SoC means
-    when the export holds no raw states, see ``with_estimated_soc_states``) and of the counters."""
+    when the export holds no raw states, see ``with_estimated_soc_states``) and of the counters.
+    The pinned numbers are those of ten bands of 10 points, so the test runs with that geometry."""
+    calculation = _history.valley_feed.__globals__
+    monkeypatch.setitem(calculation, "EFFICIENCY_BAND_WIDTH", 10.0)
+    monkeypatch.setitem(calculation, "EFFICIENCY_BAND_COUNT", 10)
     document = debug_export.loads(path.read_bytes())
     if not _history.battery_enabled(document["config"]):
         pytest.skip("no battery in this fixture")

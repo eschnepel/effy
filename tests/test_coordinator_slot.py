@@ -37,7 +37,7 @@ import importlib.util
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -75,6 +75,7 @@ _stub(
     "homeassistant.helpers.event",
     async_call_later=MagicMock(),
     async_track_point_in_utc_time=MagicMock(),
+    async_track_state_change_event=MagicMock(),
 )
 _stub("homeassistant.components")
 
@@ -152,7 +153,7 @@ class _FakeStorage:
 
     def snapshot(self) -> dict[str, Any]:
         _storage_events.append("snapshot")
-        return {"version": 1, "raw": {}, "capacity": {}, "stats": {}, "anchors": [], "observed": {}}
+        return {"version": 1, "raw": {}, "stats": {}, "anchors": [], "observed": {}}
 
 
 def _fake_create_storage(hass: Any, *, clock: Any, warn: Any = None) -> _FakeStorage:
@@ -372,10 +373,19 @@ async def _fake_async_rebuild_standby(
     return _calc_mod.DrainState(estimate=7.0, count=99, last_slot=_ts(1, 0))
 
 
-# The valley machine's feed (TASK-0025): (options, state, now, lock_held) per call.
+# The battery machine's feed (TASK-0025): (options, state, now, lock_held) per call.
 _battery_calls: list[tuple[Any, Any, datetime, bool]] = []
 _battery_raise_next: list[bool] = [False]
-_battery_drop_next: list[bool] = [False]  # the next feed reports one more dropped span
+
+
+def _marked_battery(count: int, **fields: Any) -> Any:
+    """A battery state that carries a call counter in the episodes of its first band."""
+    bands = (_calc_mod.BandEstimate(episodes=count), *_calc_mod.ValleyState().bands[1:])
+    return _calc_mod.ValleyState(bands=bands, **fields)
+
+
+def _battery_marker(state: Any) -> int:
+    return int(state.bands[0].episodes)
 
 
 async def _fake_async_update_battery(
@@ -394,18 +404,10 @@ async def _fake_async_update_battery(
     if _battery_raise_next[0]:
         _battery_raise_next[0] = False
         raise RuntimeError("battery exploded")
-    calc = _calc_mod
-    dropped = _battery_drop_next[0]
-    _battery_drop_next[0] = False
-    return calc.ValleyState(
-        estimate=calc.ValleyEstimate(counted_spans=state.estimate.counted_spans + 1),
-        last_slot=now,
-        dropped_spans=state.dropped_spans + (1 if dropped else 0),
-        last_drop="capacity_changed" if dropped else state.last_drop,
-    )
+    return _marked_battery(_battery_marker(state) + 1, last_slot=now)
 
 
-# The rebuild of the valley machine after a history recalculation: (options, now, lock_held).
+# The rebuild of the battery machine after a history recalculation: (options, now, lock_held).
 _rebuild_battery_calls: list[tuple[Any, datetime, bool]] = []
 _rebuild_battery_raise_next: list[bool] = [False]
 
@@ -421,9 +423,7 @@ async def _fake_async_rebuild_battery(
     if _rebuild_battery_raise_next[0]:
         _rebuild_battery_raise_next[0] = False
         raise RuntimeError("battery rebuild exploded")
-    return _calc_mod.ValleyState(
-        estimate=_calc_mod.ValleyEstimate(counted_spans=77), last_slot=_ts(1, 0)
-    )
+    return _marked_battery(77, last_slot=_ts(1, 0))
 
 
 # The implicit full recalculation after a change of the formula (TASK-0045e): what the history
@@ -1086,7 +1086,6 @@ def _reset_slot_job_fakes() -> None:
     _recorded_means_raise_next[0] = False
     _battery_calls.clear()
     _battery_raise_next[0] = False
-    _battery_drop_next[0] = False
     _rebuild_battery_calls.clear()
     _rebuild_battery_raise_next[0] = False
     _lock_probe[0] = None
@@ -2117,7 +2116,6 @@ class _BatteryBase(_SlotCoordinatorBase):
             entry.options["charge_sensor"] = "sensor.charge"
             entry.options["discharge_sensor"] = "sensor.discharge"
         entry.options["soc_sensor"] = "sensor.soc"
-        entry.options["capacity_entity"] = "number.capacity"
         entry.options.update(options)
         coord = EffyCoordinator(_FakeHass(), entry)
         coord._probe_interval = timedelta(milliseconds=1)
@@ -2136,13 +2134,32 @@ class _BatteryBase(_SlotCoordinatorBase):
 
 
 class TestBatteryInTheSlotJob(_BatteryBase):
-    """TASK-0025 (ADR-023 decisions 6, 9): the valley machine is fed like the efficiency
+    """TASK-0025 (ADR-023 decisions 6, 9): the battery machine is fed like the efficiency
     machine, right after it."""
 
-    def test_the_machine_needs_charge_discharge_soc_and_capacity(self) -> None:
+    def test_the_global_efficiency_counts_the_bands_inside_the_bms_limits(self) -> None:
+        bands = [_calc_mod.BandEstimate()] * _calc_mod.EFFICIENCY_BAND_COUNT
+        bands[0] = _calc_mod.BandEstimate(ratio=_calc_mod.DecayedRatio(5.0, 10.0), episodes=1)
+        bands[4] = _calc_mod.BandEstimate(ratio=_calc_mod.DecayedRatio(8.0, 10.0), episodes=1)
+        state = _calc_mod.ValleyState(bands=tuple(bands))
+        coord = self._battery_coordinator(min_soc_sensor="sensor.min", max_soc_sensor="sensor.max")
+        limits = {"sensor.min": "unavailable", "sensor.max": "100"}
+        coord._hass.states = SimpleNamespace(
+            get=lambda eid: SimpleNamespace(state=limits[eid]) if eid in limits else None
+        )
+        assert coord.battery_efficiency(state) == pytest.approx(13 / 20)  # no usable minimum
+        limits["sensor.min"] = "5"  # the band 0-5 is below it
+        assert coord.battery_efficiency(state) == pytest.approx(0.8)
+        limits["sensor.min"] = "50"
+        assert coord.battery_efficiency(state) is None
+        # without limit sensors every band counts
+        assert self._battery_coordinator().battery_efficiency(state) == pytest.approx(13 / 20)
+        assert self._battery_coordinator().battery_efficiency(None) is None
+
+    def test_the_machine_needs_charge_discharge_and_soc(self) -> None:
         assert self._battery_coordinator().battery_enabled
         assert self._battery_coordinator(efficiency_pair=False).battery_enabled
-        for key in ("charge_sensor", "discharge_sensor", "soc_sensor", "capacity_entity"):
+        for key in ("charge_sensor", "discharge_sensor", "soc_sensor"):
             coord = self._battery_coordinator()
             del coord._entry.options[key]
             rebuilt = EffyCoordinator(_FakeHass(), coord._entry)
@@ -2225,7 +2242,7 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         coord = self._battery_coordinator()
         await self._job(coord, _ts(12, 0, 10))
         await self._job(coord, _ts(12, 5, 10))
-        assert [call[1].estimate.counted_spans for call in _battery_calls] == [0, 1]
+        assert [_battery_marker(call[1]) for call in _battery_calls] == [0, 1]
 
     @pytest.mark.asyncio
     async def test_subscribers_get_the_state_and_can_unsubscribe(self) -> None:
@@ -2233,7 +2250,7 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         seen: list[Any] = []
         unsubscribe = coord.subscribe_battery(seen.append)
         await self._job(coord, _ts(12, 0, 10))
-        assert [state.estimate.counted_spans for state in seen] == [1]
+        assert [_battery_marker(state) for state in seen] == [1]
         unsubscribe()
         unsubscribe()  # idempotent
         await self._job(coord, _ts(12, 5, 10))
@@ -2313,24 +2330,6 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         assert coord.battery_state.last_slot == _ts(12, 0, 10)
 
     @pytest.mark.asyncio
-    async def test_a_dropped_span_is_logged_with_its_reason_and_only_then(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        coord = self._battery_coordinator()
-        with caplog.at_level(logging.INFO):
-            await self._job(coord, _ts(12, 0, 10))
-        assert not [r for r in caplog.records if "valley span" in r.getMessage()]
-        _battery_drop_next[0] = True
-        with caplog.at_level(logging.INFO):
-            await self._job(coord, _ts(12, 5, 10))
-        dropped = [r for r in caplog.records if "valley span" in r.getMessage()]
-        assert len(dropped) == 1 and dropped[0].levelno == logging.INFO
-        assert "capacity_changed" in dropped[0].getMessage()
-        with caplog.at_level(logging.INFO):
-            await self._job(coord, _ts(12, 10, 10))
-        assert len([r for r in caplog.records if "valley span" in r.getMessage()]) == 1
-
-    @pytest.mark.asyncio
     async def test_the_standby_the_efficiency_and_the_recalculation_are_identical_with_the_machine(
         self,
     ) -> None:
@@ -2372,26 +2371,13 @@ class TestBatteryRestore(_BatteryBase):
         coord = self._battery_coordinator(restored=False)
         calc = _calc_mod
         state = calc.ValleyState(last_slot=_ts(11, 0))
-        restored = coord.restore_battery(calc.valley_restore_data(state, 30.0))
+        restored = coord.restore_battery(calc.valley_restore_data(state))
         assert restored == state and coord.battery_state is restored
 
     def test_unusable_data_starts_from_nothing(self) -> None:
-        for data in ({"estimate": "x"}, {}, None):
+        for data in ({"last_slot": "x"}, {}, None):
             coord = self._battery_coordinator(restored=False)
             assert coord.restore_battery(data) == _calc_mod.ValleyState()
-
-    def test_a_dump_made_with_another_hysteresis_starts_from_nothing(self) -> None:
-        calc = _calc_mod
-        state = calc.ValleyState(last_slot=_ts(11, 0))
-        coord = self._battery_coordinator(restored=False, valley_hysteresis=40)
-        assert coord.battery_hysteresis == 40.0
-        assert coord.restore_battery(calc.valley_restore_data(state, 30.0)) == calc.ValleyState()
-        other = self._battery_coordinator(restored=False, valley_hysteresis=40)
-        assert other.restore_battery(calc.valley_restore_data(state, 40.0)) == state
-
-    def test_the_hysteresis_is_the_configured_one_and_never_below_the_minimum(self) -> None:
-        assert self._battery_coordinator().battery_hysteresis == 30.0
-        assert self._battery_coordinator(valley_hysteresis=5).battery_hysteresis == 15.0
 
     def test_two_sensors_restoring_the_same_machine_keep_the_later_dump(self) -> None:
         calc = _calc_mod
@@ -2399,18 +2385,18 @@ class TestBatteryRestore(_BatteryBase):
         late = calc.ValleyState(last_slot=_ts(11, 0))
         for first, second in ((early, late), (late, early)):
             coord = self._battery_coordinator(restored=False)
-            coord.restore_battery(calc.valley_restore_data(first, 30.0))
-            coord.restore_battery(calc.valley_restore_data(second, 30.0))
+            coord.restore_battery(calc.valley_restore_data(first))
+            coord.restore_battery(calc.valley_restore_data(second))
             assert coord.battery_state == late
         # a sensor that restored nothing first does not keep a later one's dump out
         coord = self._battery_coordinator(restored=False)
         coord.restore_battery(None)
         assert coord.battery_state == calc.ValleyState()
-        coord.restore_battery(calc.valley_restore_data(late, 30.0))
+        coord.restore_battery(calc.valley_restore_data(late))
         assert coord.battery_state == late
         # a sensor with nothing to restore does not throw away what another restored
         coord = self._battery_coordinator(restored=False)
-        coord.restore_battery(calc.valley_restore_data(late, 30.0))
+        coord.restore_battery(calc.valley_restore_data(late))
         coord.restore_battery(None)
         assert coord.battery_state == late
 
@@ -2473,7 +2459,7 @@ class TestBatteryRebuildAfterHistory(_BatteryBase):
         self._full_result()
         await coord.async_recalculate_history_and_report()
         assert coord.battery_state is not old and coord.battery_state is not None
-        assert coord.battery_state.estimate.counted_spans == 77  # what the rebuild returned
+        assert _battery_marker(coord.battery_state) == 77  # what the rebuild returned
         assert seen == [coord.battery_state]
 
     @pytest.mark.asyncio
@@ -2526,7 +2512,7 @@ class TestBatteryRebuildAfterHistory(_BatteryBase):
         self._full_result()
         await coord.async_recalculate_history_and_report()
         assert len(_rebuild_battery_calls) == 1
-        assert coord.battery_state is not None and coord.battery_state.estimate.counted_spans == 77
+        assert coord.battery_state is not None and _battery_marker(coord.battery_state) == 77
 
 
 class TestClosingStep(_SlotCoordinatorBase):
@@ -3036,8 +3022,7 @@ class TestRecoveryOfLostEstimates(_BatteryBase):
         assert coord.efficiency_state.charge.value == pytest.approx(0.93)
         assert coord.efficiency_state.discharge.value == pytest.approx(0.983)
         assert coord.battery_state is not None
-        assert coord.battery_state.estimate.value == pytest.approx(0.892)
-        assert told == ["standby", "efficiency", "battery"]
+        assert told == ["standby", "efficiency"]  # the battery has no estimate to seed
 
     @pytest.mark.asyncio
     async def test_an_estimate_that_is_there_is_never_replaced(self) -> None:
@@ -3074,9 +3059,7 @@ class TestRecoveryOfLostEstimates(_BatteryBase):
             charge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
             discharge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
         )
-        coord._battery_state = _calc_mod.ValleyState(
-            estimate=_calc_mod.ValleyEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0))
-        )
+        coord._battery_state = _calc_mod.ValleyState()
         await coord._async_recover_estimates(_ts(9, 0))
         assert _recorded_means_calls == []
 

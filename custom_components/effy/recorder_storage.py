@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
-    from .storage import CapacityState, IntegralStat, RawState, StatRow
+    from .storage import IntegralStat, RawState, StatRow
 
 
 class RecorderStorage:
@@ -72,19 +72,6 @@ class RecorderStorage:
     ) -> dict[str, list[StatRow]]:
         result: dict[str, list[StatRow]] = await self._job(
             "_fetch_statistics", list(entity_ids), start, end, label="power statistics"
-        )
-        return result
-
-    async def capacity_states(
-        self, entity_id: str, start: datetime, end: datetime
-    ) -> list[CapacityState]:
-        result: list[CapacityState] = await self._job(
-            "_fetch_capacity_states",
-            entity_id,
-            start,
-            end,
-            label="capacity states",
-            source=entity_id,
         )
         return result
 

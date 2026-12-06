@@ -114,6 +114,7 @@ def _load_integration() -> dict[str, ModuleType]:
         "homeassistant.helpers.event",
         async_call_later=call_later,
         async_track_point_in_utc_time=track_point,
+        async_track_state_change_event=lambda *_args: lambda: None,
     )
     names = ("delta_integrals", "coordinator", "__init__")
     touched = [*stubs, _PKG, *(f"{_PKG}.{n}" for n in (*_MODULES, *names))]
@@ -716,7 +717,7 @@ class TestTheFormulaRecalculationRunsByItself:
         "change",
         [
             {_const.CONF_MAX_HISTORY_DAYS: 3},
-            {_const.CONF_VALLEY_HYSTERESIS: 45},
+            {_const.CONF_MIN_SOC_SENSOR: "sensor.min_soc"},
             {_const.CONF_DEBUG_EXPORT: True},
         ],
     )

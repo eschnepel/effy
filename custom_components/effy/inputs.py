@@ -19,7 +19,6 @@ from typing import Any
 
 from .const import (
     CONF_ADDITIONAL_SENSORS,
-    CONF_CAPACITY_ENTITY,
     CONF_CHARGE_SENSOR,
     CONF_DISCHARGE_SENSOR,
     CONF_EPS_SENSOR,
@@ -27,11 +26,10 @@ from .const import (
     CONF_GRID_IMPORT_SENSOR,
     CONF_HOUSEHOLD_EXPORT_SENSOR,
     CONF_HOUSEHOLD_IMPORT_SENSOR,
+    CONF_MAX_SOC_SENSOR,
+    CONF_MIN_SOC_SENSOR,
     CONF_PV_INPUT_SENSORS,
     CONF_SOC_SENSOR,
-    CONF_VALLEY_HYSTERESIS,
-    DEFAULT_VALLEY_HYSTERESIS,
-    MIN_VALLEY_HYSTERESIS,
 )
 
 # The single input list of every entry created before ADR-019. Read only by
@@ -75,9 +73,14 @@ def soc_id(options: Mapping[str, Any]) -> str | None:
     return _role_id(options, CONF_SOC_SENSOR)
 
 
-def capacity_id(options: Mapping[str, Any]) -> str | None:
-    """The battery-capacity entity of the battery efficiency (ADR-023), or ``None``."""
-    return _role_id(options, CONF_CAPACITY_ENTITY)
+def min_soc_id(options: Mapping[str, Any]) -> str | None:
+    """The BMS's minimum-state-of-charge sensor, or ``None``."""
+    return _role_id(options, CONF_MIN_SOC_SENSOR)
+
+
+def max_soc_id(options: Mapping[str, Any]) -> str | None:
+    """The BMS's maximum-state-of-charge sensor, or ``None``."""
+    return _role_id(options, CONF_MAX_SOC_SENSOR)
 
 
 def eps_id(options: Mapping[str, Any]) -> str | None:
@@ -91,12 +94,21 @@ def eps_id(options: Mapping[str, Any]) -> str | None:
 
 
 def _roles_other_than_household(options: Mapping[str, Any]) -> set[str]:
-    """Every sensor that has a role of its own: PV inputs, BMS counters, EPS, SoC, capacity."""
+    """Every sensor that has a role of its own: PV inputs, BMS counters, EPS, SoC, min/max SoC."""
     return {
         *pv_input_ids(options),
         *bms_input_ids(options),
         *output_ids(options),
-        *(i for i in (eps_id(options), soc_id(options), capacity_id(options)) if i),
+        *(
+            i
+            for i in (
+                eps_id(options),
+                soc_id(options),
+                min_soc_id(options),
+                max_soc_id(options),
+            )
+            if i
+        ),
     }
 
 
@@ -104,7 +116,7 @@ def household_import_id(options: Mapping[str, Any]) -> str | None:
     """The household import sensor (ADR-029), or ``None``.
 
     The household meter's import reading. A sensor that also has another role (a PV input, a BMS
-    counter, the EPS sensor, the state of charge or the capacity) is *not* a household sensor:
+    counter, the EPS sensor, the state of charge or its limits) is *not* a household sensor:
     the options flow refuses it, and a hand-edited entry must not give two Effy series one
     statistic ID (ADR-019 amendment 2026-11-13: a sensor has one role).
     """
@@ -156,7 +168,7 @@ def additional_ids(options: Mapping[str, Any]) -> list[str]:
 
     A sensor in the list gets the series of an input (a derived power or a smoothed series) and
     is in no formula. A sensor that also has a role (a PV input, a BMS counter, the EPS sensor,
-    the state of charge, the capacity or, since ADR-029, a household sensor) is *not* an
+    the state of charge, its limits or, since ADR-029, a household sensor) is *not* an
     additional one: the options flow refuses it, and a hand-edited entry must not give two Effy
     entities one unique ID (decision 3).
     """
@@ -175,30 +187,6 @@ def series_only_ids(options: Mapping[str, Any]) -> list[str]:
     smooths them with the inputs and keeps them out of the waterfall's slot union.
     """
     return [*additional_ids(options), *household_ids(options)]
-
-
-def valley_hysteresis(options: Mapping[str, Any]) -> float:
-    """The valley hysteresis in SoC points: the saved number, else the default (30).
-
-    The options flow keeps it at 15 or above (ADR-023 decision 1); this accessor does not
-    second-guess a stored number.
-    """
-    value = options.get(CONF_VALLEY_HYSTERESIS)
-    return float(DEFAULT_VALLEY_HYSTERESIS if value is None else value)
-
-
-def battery_hysteresis(options: Mapping[str, Any]) -> float:
-    """The valley hysteresis the battery machine runs with (ADR-023 decision 1).
-
-    The saved number, never below the minimum of 15: the options flow keeps it there, and a
-    value edited by hand (or one that is no number) must not make the slot job raise, for the
-    machine refuses a hysteresis of 10 or less. ``valley_hysteresis`` stays what is saved.
-    """
-    try:
-        configured = valley_hysteresis(options)
-    except (TypeError, ValueError):
-        return float(DEFAULT_VALLEY_HYSTERESIS)
-    return max(float(MIN_VALLEY_HYSTERESIS), configured)
 
 
 def bms_input_ids(options: Mapping[str, Any]) -> list[str]:
@@ -232,7 +220,7 @@ def formula_signature(options: Mapping[str, Any]) -> dict[str, Any]:
     (ADR-028, a sorted list, empty when there are none) and the household import and export
     (ADR-029 decision 6, ``None`` when unset); keyed by the option each comes from. A
     change of any of them changes what the history is, so Effy recalculates it by itself at
-    setup; a change of anything else (history days, SoC, capacity, valley hysteresis, debug
+    setup; a change of anything else (history days, SoC, its limits, debug
     export) does not. JSON-safe: it is kept in the entry's data and compared after a round trip
     through the store.
     """

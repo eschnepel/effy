@@ -139,8 +139,8 @@ CHARGE = _const.CONF_CHARGE_SENSOR
 GRID_EXPORT = _const.CONF_GRID_EXPORT_SENSOR
 COUNTERS = (GRID_IMPORT, DISCHARGE, CHARGE, GRID_EXPORT)
 SOC = _const.CONF_SOC_SENSOR
-CAPACITY = _const.CONF_CAPACITY_ENTITY
-HYSTERESIS = _const.CONF_VALLEY_HYSTERESIS
+MIN_SOC = _const.CONF_MIN_SOC_SENSOR
+MAX_SOC = _const.CONF_MAX_SOC_SENSOR
 EPS = _const.CONF_EPS_SENSOR
 
 
@@ -178,13 +178,6 @@ def _hass_with_outputs() -> _FakeHass:
             "sensor.soc": _FakeState("battery", state_class="measurement", unit_of_measurement="%"),
             "sensor.soc_total": _FakeState("battery", state_class="total_increasing"),
             "sensor.soc_no_class": _FakeState("battery", unit_of_measurement="%"),
-            "sensor.cap_kwh": _FakeState("energy_storage", unit_of_measurement="kWh"),
-            "sensor.cap_wh": _FakeState("energy_storage", unit_of_measurement="Wh"),
-            "number.cap": _FakeState(None, unit_of_measurement="kWh"),
-            "input_number.cap": _FakeState(None, unit_of_measurement="Wh"),
-            "sensor.cap_mwh": _FakeState("energy_storage", unit_of_measurement="MWh"),
-            "sensor.cap_percent": _FakeState(None, unit_of_measurement="%"),
-            "number.cap_no_unit": _FakeState(None),
             # TASK-0040: the EPS/UPS sensor
             "sensor.eps": _FakeState("power", state_class="measurement", unit_of_measurement="W"),
             "sensor.eps_kw": _FakeState(
@@ -471,7 +464,7 @@ class TestInputValidation:
 
 
 class TestBatteryOptionsInTheForm:
-    """TASK-0023: the SoC sensor, the capacity entity and the valley hysteresis (ADR-023 D1)."""
+    """TASK-0023: the SoC sensor and its min/max limit sensors (ADR-023 D1)."""
 
     def _form(self, step: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
         return TestSchemaHasTheFourCounterPickers()._form(step, options)
@@ -479,50 +472,42 @@ class TestBatteryOptionsInTheForm:
     def _by_key(self, form: dict[str, Any]) -> dict[str, Any]:
         return {marker.schema: cfg for marker, cfg in form["data_schema"].schema.items()}
 
-    def test_both_flows_offer_the_three_options_and_all_are_optional(self) -> None:
+    def test_both_flows_offer_the_three_pickers_and_all_are_optional(self) -> None:
         for step in ("user", "init"):
             keys = _keys(self._form(step))
-            for key in (SOC, CAPACITY, HYSTERESIS):
+            for key in (SOC, MIN_SOC, MAX_SOC):
                 assert key in keys, (step, key)
                 assert keys[key].required is False
 
-    def test_the_soc_picker_is_one_sensor_and_the_capacity_picker_takes_three_domains(self) -> None:
+    def test_the_capacity_and_hysteresis_fields_are_gone(self) -> None:
+        for step in ("user", "init"):
+            keys = _keys(self._form(step))
+            assert "capacity_entity" not in keys and "valley_hysteresis" not in keys
+
+    def test_each_picker_is_one_sensor(self) -> None:
         by_key = self._by_key(self._form("user"))
-        assert by_key[SOC]["entity"]["domain"] == ["sensor"]
-        assert "multiple" not in by_key[SOC]["entity"]
-        assert by_key[CAPACITY]["entity"]["domain"] == ["sensor", "number", "input_number"]
-        assert "multiple" not in by_key[CAPACITY]["entity"]
+        for key in (SOC, MIN_SOC, MAX_SOC):
+            assert by_key[key]["entity"]["domain"] == ["sensor"], key
+            assert "multiple" not in by_key[key]["entity"], key
 
-    def test_the_hysteresis_is_a_number_with_minimum_15_and_default_30(self) -> None:
-        form = self._form("user")
-        number = self._by_key(form)[HYSTERESIS]["number"]
-        assert number["min"] == 15
-        assert number["max"] == 100
-        assert _keys(form)[HYSTERESIS].default == 30
-
-    def test_the_options_flow_defaults_to_the_saved_hysteresis_and_suggests_the_pickers(
-        self,
-    ) -> None:
+    def test_the_options_flow_suggests_the_saved_sensors(self) -> None:
         options = {
             GRID_IMPORT: "sensor.g",
             CHARGE: "sensor.c",
             SOC: "sensor.soc",
-            CAPACITY: "number.cap",
-            HYSTERESIS: 45,
+            MIN_SOC: "sensor.min_soc",
+            MAX_SOC: "sensor.max_soc",
         }
         keys = _keys(self._form("init", options))
         assert keys[SOC].description == {"suggested_value": "sensor.soc"}
-        assert keys[CAPACITY].description == {"suggested_value": "number.cap"}
-        assert keys[HYSTERESIS].default == 45
+        assert keys[MIN_SOC].description == {"suggested_value": "sensor.min_soc"}
+        assert keys[MAX_SOC].description == {"suggested_value": "sensor.max_soc"}
 
-    def test_an_entry_without_the_options_gets_no_suggestion_and_the_default_hysteresis(
-        self,
-    ) -> None:
+    def test_an_entry_without_the_options_gets_no_suggestion_and_no_default(self) -> None:
         keys = _keys(self._form("init", {PV: ["sensor.pv"], CHARGE: "sensor.c"}))
-        for key in (SOC, CAPACITY):
+        for key in (SOC, MIN_SOC, MAX_SOC):
             assert keys[key].description is None
             assert keys[key].default is _MISSING  # a default would bring a cleared picker back
-        assert keys[HYSTERESIS].default == 30
 
 
 class TestBatteryOptionsValidation:
@@ -543,88 +528,82 @@ class TestBatteryOptionsValidation:
         result = self._submit(extra)
         return dict(result.get("errors", {})) if result["type"] == "form" else {}
 
-    def test_soc_without_capacity_is_rejected_on_the_missing_field(self) -> None:
-        assert self._errors({SOC: "sensor.soc"}) == {CAPACITY: "soc_and_capacity_together"}
-
-    def test_capacity_without_soc_is_rejected_on_the_missing_field(self) -> None:
-        assert self._errors({CAPACITY: "sensor.cap_kwh"}) == {SOC: "soc_and_capacity_together"}
-
-    def test_an_emptied_picker_counts_as_unset(self) -> None:
-        assert self._errors({SOC: "sensor.soc", CAPACITY: ""}) == {
-            CAPACITY: "soc_and_capacity_together"
-        }
-        assert self._errors({SOC: "", CAPACITY: ""}) == {}
-
-    def test_both_together_with_a_valid_pair_are_saved(self) -> None:
-        result = self._submit({SOC: "sensor.soc", CAPACITY: "sensor.cap_kwh"})
+    def test_a_soc_sensor_alone_is_saved(self) -> None:
+        result = self._submit({SOC: "sensor.soc"})
         assert result["type"] == "create_entry"
         assert result["options"][SOC] == "sensor.soc"
-        assert result["options"][CAPACITY] == "sensor.cap_kwh"
+
+    def test_an_emptied_picker_counts_as_unset(self) -> None:
+        assert self._errors({SOC: "", MIN_SOC: None, MAX_SOC: ""}) == {}
+
+    def test_the_limits_are_saved_with_the_soc_sensor(self) -> None:
+        result = self._submit({SOC: "sensor.soc", MIN_SOC: "sensor.min_soc"})
+        assert result["type"] == "create_entry"
+        assert result["options"][MIN_SOC] == "sensor.min_soc"
+        assert MAX_SOC not in result["options"]
+        both = self._submit({SOC: "sensor.soc", MIN_SOC: "sensor.min", MAX_SOC: "sensor.max"})
+        assert both["options"][MIN_SOC] == "sensor.min"
+        assert both["options"][MAX_SOC] == "sensor.max"
+
+    def test_a_limit_without_the_soc_sensor_is_rejected_on_the_limit_field(self) -> None:
+        assert self._errors({MIN_SOC: "sensor.min"}) == {MIN_SOC: "soc_limit_needs_soc"}
+        assert self._errors({MAX_SOC: "sensor.max"}) == {MAX_SOC: "soc_limit_needs_soc"}
+        assert self._errors({SOC: "", MAX_SOC: "sensor.max"}) == {MAX_SOC: "soc_limit_needs_soc"}
 
     def test_a_soc_sensor_must_have_state_class_measurement(self) -> None:
         for bad in ("sensor.soc_total", "sensor.soc_no_class"):
-            errors = self._errors({SOC: bad, CAPACITY: "sensor.cap_kwh"})
-            assert errors == {SOC: "soc_needs_measurement"}, bad
+            assert self._errors({SOC: bad}) == {SOC: "soc_needs_measurement"}, bad
 
     def test_a_soc_sensor_without_a_state_counts_as_without_state_class(self) -> None:
-        errors = self._errors({SOC: "sensor.unknown", CAPACITY: "sensor.cap_kwh"})
-        assert errors == {SOC: "soc_needs_measurement"}
+        assert self._errors({SOC: "sensor.unknown"}) == {SOC: "soc_needs_measurement"}
 
-    def test_the_sensor_number_and_input_number_domains_are_accepted_for_the_capacity(self) -> None:
-        for capacity in ("sensor.cap_kwh", "sensor.cap_wh", "number.cap", "input_number.cap"):
-            assert self._errors({SOC: "sensor.soc", CAPACITY: capacity}) == {}, capacity
+    def test_the_limit_sensors_need_no_state_class(self) -> None:
+        assert self._errors({SOC: "sensor.soc", MIN_SOC: "sensor.unknown"}) == {}
 
-    def test_a_capacity_with_another_unit_is_an_error(self) -> None:
-        for capacity in ("sensor.cap_mwh", "sensor.cap_percent"):
-            errors = self._errors({SOC: "sensor.soc", CAPACITY: capacity})
-            assert errors == {CAPACITY: "capacity_unit_not_energy"}, capacity
-
-    def test_a_capacity_without_a_unit_or_state_is_not_an_error(self) -> None:
-        # the task: an error only "when the entity has a unit"; an entity that does not exist
-        # yet (or has no unit attribute) cannot be judged here
-        for capacity in ("number.cap_no_unit", "number.not_yet_there"):
-            assert self._errors({SOC: "sensor.soc", CAPACITY: capacity}) == {}, capacity
-
-    def test_soc_and_capacity_take_part_in_the_one_role_per_sensor_rule(self) -> None:
+    def test_the_soc_sensor_and_its_limits_take_part_in_the_one_role_per_sensor_rule(self) -> None:
         # the error sits on the later field, as for the counters
-        assert self._errors({SOC: "sensor.g", CAPACITY: "sensor.cap_kwh"}) == {
-            SOC: "sensor_in_two_roles"
+        assert self._errors({SOC: "sensor.g"}) == {SOC: "sensor_in_two_roles"}
+        assert self._errors({PV: ["sensor.soc"], SOC: "sensor.soc"}) == {SOC: "sensor_in_two_roles"}
+        assert self._errors({SOC: "sensor.soc", MIN_SOC: "sensor.soc"}) == {
+            MIN_SOC: "sensor_in_two_roles"
         }
-        assert self._errors({SOC: "sensor.soc", CAPACITY: "sensor.soc"}) == {
-            CAPACITY: "sensor_in_two_roles"
+        assert self._errors({SOC: "sensor.soc", MIN_SOC: "sensor.charge"}) == {
+            MIN_SOC: "sensor_in_two_roles"
         }
-        assert self._errors(
-            {PV: ["sensor.soc"], SOC: "sensor.soc", CAPACITY: "sensor.cap_kwh"}
-        ) == {SOC: "sensor_in_two_roles"}
-        assert self._errors({SOC: "sensor.soc", CAPACITY: "sensor.charge"}) == {
-            CAPACITY: "sensor_in_two_roles"
+        assert self._errors({SOC: "sensor.soc", MIN_SOC: "sensor.x", MAX_SOC: "sensor.x"}) == {
+            MAX_SOC: "sensor_in_two_roles"
         }
+        assert self._errors({PV: ["sensor.max"], SOC: "sensor.soc", MAX_SOC: "sensor.max"}) == {
+            MAX_SOC: "sensor_in_two_roles"
+        }
+        # even without the SoC sensor the role check comes first
+        assert self._errors({MAX_SOC: "sensor.g"}) == {MAX_SOC: "sensor_in_two_roles"}
 
     def test_the_first_failing_check_wins(self) -> None:
-        # a missing output beats a battery error; the pair check beats the state class check
+        # a missing output beats a battery error; the state class check beats nothing after it
         no_output = {GRID_IMPORT: "sensor.g", SOC: "sensor.soc_total"}
         flow = _config_flow.EffyConfigFlow()
         flow.hass = _hass_with_outputs()
         assert asyncio.run(flow.async_step_user(no_output))["errors"] == {
             CHARGE: "at_least_one_output"
         }
-        assert self._errors({SOC: "sensor.soc_total"}) == {CAPACITY: "soc_and_capacity_together"}
+        assert self._errors({SOC: "sensor.soc_total", MIN_SOC: "sensor.min"}) == {
+            SOC: "soc_needs_measurement"
+        }
 
     def test_the_options_flow_validates_the_battery_options_the_same_way(self) -> None:
-        bad = self._submit({SOC: "sensor.soc"}, step="init")
-        assert bad["errors"] == {CAPACITY: "soc_and_capacity_together"}
-        ok = self._submit({SOC: "sensor.soc", CAPACITY: "number.cap", HYSTERESIS: 40}, step="init")
+        bad = self._submit({MAX_SOC: "sensor.max"}, step="init")
+        assert bad["errors"] == {MAX_SOC: "soc_limit_needs_soc"}
+        ok = self._submit({SOC: "sensor.soc", MAX_SOC: "sensor.max"}, step="init")
         assert ok["type"] == "create_entry"
-        assert ok["data"][HYSTERESIS] == 40
+        assert ok["data"][MAX_SOC] == "sensor.max"
 
     def test_unset_battery_options_are_not_saved(self) -> None:
         # an entry without them is unchanged: nothing is invented for the battery options
-        options = self._submit({SOC: "", CAPACITY: None})["options"]
-        assert SOC not in options and CAPACITY not in options and HYSTERESIS not in options
-
-    def test_the_hysteresis_is_saved_as_submitted(self) -> None:
-        options = self._submit({HYSTERESIS: 40.0})["options"]
-        assert options[HYSTERESIS] == 40.0
+        options = self._submit({SOC: "", MIN_SOC: None, MAX_SOC: ""})["options"]
+        assert SOC not in options and MIN_SOC not in options and MAX_SOC not in options
+        plain = self._submit({})["options"]
+        assert options == plain
 
 
 class TestEpsOptionInTheForm:
@@ -712,9 +691,7 @@ class TestEpsOptionValidation:
         assert self._errors({PV: ["sensor.eps"], EPS: "sensor.eps"}) == {EPS: "sensor_in_two_roles"}
         assert self._errors({EPS: "sensor.charge"}) == {EPS: "sensor_in_two_roles"}
         assert self._errors({EPS: "sensor.g"}) == {EPS: "sensor_in_two_roles"}
-        assert self._errors({SOC: "sensor.soc", CAPACITY: "sensor.cap_kwh", EPS: "sensor.soc"}) == {
-            EPS: "sensor_in_two_roles"
-        }
+        assert self._errors({SOC: "sensor.soc", EPS: "sensor.soc"}) == {EPS: "sensor_in_two_roles"}
 
     def test_the_eps_sensor_is_not_an_input_for_the_minimum(self) -> None:
         # only an output and the EPS sensor: still no input
@@ -731,9 +708,7 @@ class TestEpsOptionValidation:
         assert self._errors({EPS: "sensor.eps"}, base={}) == {PV: "at_least_one_input"}
 
     def test_the_battery_options_are_checked_before_the_eps_sensor(self) -> None:
-        errors = self._errors(
-            {SOC: "sensor.soc_total", CAPACITY: "sensor.cap_kwh", EPS: "sensor.eps_total"}
-        )
+        errors = self._errors({SOC: "sensor.soc_total", EPS: "sensor.eps_total"})
         assert errors == {SOC: "soc_needs_measurement"}
 
     def test_the_options_flow_validates_it_the_same_way(self) -> None:
@@ -784,15 +759,15 @@ class TestTranslations:
             data = self._load(lang)
             for section, step in (("config", "user"), ("options", "init")):
                 fields = data[section]["step"][step]["data"]
-                for key in (SOC, CAPACITY, HYSTERESIS):
+                for key in (SOC, MIN_SOC, MAX_SOC):
                     assert fields[key], (lang, section, key)
+                for old in ("capacity_entity", "valley_hysteresis"):
+                    assert old not in fields, (lang, section, old)
                 errors = data[section]["error"]
-                for error in (
-                    "soc_and_capacity_together",
-                    "soc_needs_measurement",
-                    "capacity_unit_not_energy",
-                ):
+                for error in ("soc_needs_measurement", "soc_limit_needs_soc"):
                     assert errors[error], (lang, section, error)
+                for old in ("soc_and_capacity_together", "capacity_unit_not_energy"):
+                    assert old not in errors, (lang, section, old)
 
 
 class TestEpsTranslations:
@@ -938,8 +913,9 @@ class TestAdditionalSensorsValidation:
             {CHARGE: "sensor.x"},
             {GRID_EXPORT: "sensor.x"},
             {EPS: "sensor.x"},
-            {SOC: "sensor.x", CAPACITY: "sensor.cap_kwh"},
-            {SOC: "sensor.soc", CAPACITY: "sensor.x"},
+            {SOC: "sensor.x"},
+            {SOC: "sensor.soc", MIN_SOC: "sensor.x"},
+            {SOC: "sensor.soc", MAX_SOC: "sensor.x"},
         ],
     )
     def test_a_sensor_that_has_a_role_is_refused_on_the_additional_field(
@@ -1078,8 +1054,9 @@ class TestHouseholdMeterValidation:
             {CHARGE: "sensor.x"},
             {GRID_EXPORT: "sensor.x"},
             {EPS: "sensor.x"},
-            {SOC: "sensor.x", CAPACITY: "sensor.cap_kwh"},
-            {SOC: "sensor.soc", CAPACITY: "sensor.x"},
+            {SOC: "sensor.x"},
+            {SOC: "sensor.soc", MIN_SOC: "sensor.x"},
+            {SOC: "sensor.soc", MAX_SOC: "sensor.x"},
             {ADDITIONAL: ["sensor.x"]},
         ],
     )

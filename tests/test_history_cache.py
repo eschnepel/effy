@@ -52,10 +52,6 @@ class _Logging:
         self.calls.append(("statistics", tuple(ids), start, end))
         return await self.inner.statistics(ids, start, end)
 
-    async def capacity_states(self, entity_id: str, start: datetime, end: datetime) -> Any:
-        self.calls.append(("capacity_states", entity_id, start, end))
-        return await self.inner.capacity_states(entity_id, start, end)
-
     async def statistics_units(self, ids: list[str]) -> Any:
         self.calls.append(("statistics_units", tuple(ids)))
         return await self.inner.statistics_units(ids)
@@ -202,7 +198,7 @@ class TestACleanCacheHoldsExactlyWhatARecalculationRead:
             asked = [c for c in stats if sid in c[1]]
             assert held["lo"] == min(c[2] for c in asked).isoformat()
             assert held["obtained"] == max(c[3] for c in asked).isoformat()
-        assert snapshot["capacity"] == {} and snapshot["anchors"] == []
+        assert snapshot["anchors"] == []
         # the observed kinds are the ones this run asked for, no others
         assert set(snapshot["observed"]["units"]) == set(snapshot["observed"]["state_classes"])
         assert snapshot["observed"]["unchanged_rows"], "the stored rows were read and recorded"
@@ -490,7 +486,6 @@ class TestNoReadGoesAroundTheInterface:
         "_fetch_raw_energy_states",
         "_fetch_last_valid_state_before",
         "_fetch_statistics",
-        "_fetch_capacity_states",
         "_fetch_integral_source",
         "_fetch_integral_stored",
         "_unchanged_rows",

@@ -236,9 +236,6 @@ class RaisingStorage:
     async def statistics(self, *args: Any) -> Any:
         raise UnrecordedRead(("statistics", *args))
 
-    async def capacity_states(self, *args: Any) -> Any:
-        raise UnrecordedRead(("capacity_states", *args))
-
     async def statistics_units(self, *args: Any) -> Any:
         raise UnrecordedRead(("statistics_units", *args))
 
@@ -281,7 +278,6 @@ class FakeStorage:
     def __init__(self, clock: FakeClock) -> None:
         self.clock = clock
         self.events: dict[str, list[tuple[datetime, str, datetime]]] = {}
-        self.capacity: dict[str, list[tuple[datetime, str, str | None, datetime]]] = {}
         self.rows: dict[str, dict[datetime, tuple[dict[str, Any], datetime]]] = {}
         self.units: dict[str, str] = {}
         self.live_units: dict[str, str] = {}
@@ -301,14 +297,6 @@ class FakeStorage:
         self.events.setdefault(entity_id, []).append((ts, state, ts + timedelta(seconds=delay)))
         self.events[entity_id].sort()
 
-    def add_capacity(
-        self, entity_id: str, ts: datetime, state: str, unit: str | None, delay: float = 0.0
-    ) -> None:
-        self.capacity.setdefault(entity_id, []).append(
-            (ts, state, unit, ts + timedelta(seconds=delay))
-        )
-        self.capacity[entity_id].sort(key=lambda r: r[0])
-
     def add_row(
         self, statistic_id: str, start: datetime, mean: float, row_delay: float = 0.0
     ) -> None:
@@ -325,16 +313,6 @@ class FakeStorage:
         before = [(t, s) for t, s in visible if t < start]
         result = [(start, before[-1][1])] if before else []
         result.extend((t, s) for t, s in visible if start < t < end)
-        return result
-
-    def direct_capacity(
-        self, entity_id: str, start: datetime, end: datetime
-    ) -> list[tuple[datetime, str, str | None]]:
-        now = self.clock.now
-        visible = [(t, s, u) for t, s, u, v in self.capacity.get(entity_id, []) if v <= now]
-        before = [(t, s, u) for t, s, u in visible if t < start]
-        result = [(start, before[-1][1], before[-1][2])] if before else []
-        result.extend((t, s, u) for t, s, u in visible if start < t < end)
         return result
 
     def direct_statistics(
@@ -385,13 +363,6 @@ class FakeStorage:
         self.calls.append(("statistics", tuple(entity_ids), start, end))
         await self._maybe_yield()
         return self.direct_statistics(entity_ids, start, end)
-
-    async def capacity_states(
-        self, entity_id: str, start: datetime, end: datetime
-    ) -> list[tuple[datetime, str, str | None]]:
-        self.calls.append(("capacity_states", entity_id, start, end))
-        await self._maybe_yield()
-        return self.direct_capacity(entity_id, start, end)
 
     async def statistics_units(self, entity_ids: list[str]) -> dict[str, str]:
         self.calls.append(("statistics_units", tuple(entity_ids)))

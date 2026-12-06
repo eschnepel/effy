@@ -69,21 +69,21 @@ def test_the_last_recorded_values_seed_only_what_is_missing() -> None:
     assert run.charge.value == pytest.approx(0.93) and run.discharge.value == 0.97
     assert calc.run_seed_estimates(calc.RunState(), None, 0.0) == calc.RunState()
 
-    valley = calc.valley_seed_estimate(calc.ValleyState(), 89.2)
-    assert valley.estimate.value == pytest.approx(0.892)
     restored = calc.run_state_from_restore(calc.run_restore_data(run))
     assert restored is not None and restored.charge.value == pytest.approx(0.93)
 
 
-def test_the_battery_keeps_the_old_estimate_only_when_the_replay_has_none() -> None:
-    old = calc.ValleyState(
-        estimate=calc.ValleyEstimate(ratio=calc.DecayedRatio(num=0.9, den=1.0), counted_spans=2)
+def _band(value: float) -> Any:
+    return calc.BandEstimate(ratio=calc.DecayedRatio(num=value, den=1.0), episodes=2)
+
+
+def test_the_battery_keeps_the_old_bands_the_replay_measured_nothing_in() -> None:
+    old = calc.ValleyState(bands=(_band(0.9), _band(0.8), *calc.ValleyState().bands[2:]))
+    rebuilt = calc.ValleyState(
+        last_slot=SLOT, bands=(calc.BandEstimate(), _band(0.7), *calc.ValleyState().bands[2:])
     )
-    empty = calc.ValleyState(last_slot=SLOT)
-    assert calc.valley_keep_estimate(empty, old).estimate is old.estimate
-    assert calc.valley_keep_estimate(empty, old).last_slot == SLOT
-    own = calc.ValleyState(
-        estimate=calc.ValleyEstimate(ratio=calc.DecayedRatio(num=0.8, den=1.0), counted_spans=1)
-    )
-    assert calc.valley_keep_estimate(own, old) is own
-    assert calc.valley_keep_estimate(empty, None) is empty
+    kept = calc.valley_keep_estimate(rebuilt, old)
+    assert kept.bands[0] is old.bands[0] and kept.bands[1] is rebuilt.bands[1]
+    assert kept.last_slot == SLOT
+    assert calc.valley_keep_estimate(rebuilt, None) is rebuilt
+    assert calc.valley_keep_estimate(old, old) is old

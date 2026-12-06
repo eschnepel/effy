@@ -11,9 +11,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     ADDITIONAL_UNITS,
-    CAPACITY_UNITS,
     CONF_ADDITIONAL_SENSORS,
-    CONF_CAPACITY_ENTITY,
     CONF_CHARGE_SENSOR,
     CONF_DEBUG_EXPORT,
     CONF_DISCHARGE_SENSOR,
@@ -23,17 +21,15 @@ from .const import (
     CONF_HOUSEHOLD_EXPORT_SENSOR,
     CONF_HOUSEHOLD_IMPORT_SENSOR,
     CONF_MAX_HISTORY_DAYS,
+    CONF_MAX_SOC_SENSOR,
+    CONF_MIN_SOC_SENSOR,
     CONF_PV_INPUT_SENSORS,
     CONF_SOC_SENSOR,
-    CONF_VALLEY_HYSTERESIS,
     DEFAULT_MAX_HISTORY_DAYS,
-    DEFAULT_VALLEY_HYSTERESIS,
     DOMAIN,
     EPS_UNITS,
     HOUSEHOLD_UNITS,
-    MIN_VALLEY_HYSTERESIS,
 )
-from .inputs import valley_hysteresis
 
 # The four BMS counters, one optional picker each (ADR-023 decision 1), in the
 # order they are validated. The two outputs must have a device class (power or
@@ -47,12 +43,12 @@ _COUNTER_KEYS = (
     CONF_GRID_EXPORT_SENSOR,
 )
 _OUTPUT_KEYS = (CONF_CHARGE_SENSOR, CONF_GRID_EXPORT_SENSOR)
-# The battery efficiency's two entities (ADR-023 decision 1): set together or not at all. Like
-# the counters they are optional single pickers, and no entity may have two roles.
-_BATTERY_KEYS = (CONF_SOC_SENSOR, CONF_CAPACITY_ENTITY)
-# A capacity can be a sensor, but also a number or an input_number: it can follow the battery's
-# ageing. A typed number is not offered.
-_CAPACITY_DOMAINS = ["sensor", "number", "input_number"]
+# The battery efficiency's entity (ADR-023 decision 1): the SoC sensor. Like the counters it is an
+# optional single picker, and no entity may have two roles.
+_BATTERY_KEYS = (CONF_SOC_SENSOR,)
+# The BMS's minimum and maximum state of charge: optional pickers that limit the SoC bands the
+# global battery efficiency counts; they need the SoC sensor.
+_SOC_LIMIT_KEYS = (CONF_MIN_SOC_SENSOR, CONF_MAX_SOC_SENSOR)
 # The EPS sensor is signed, so only a power sensor can be one: an energy counter cannot be negative
 # (ADR-026 decision 1).
 _EPS_DEVICE_CLASSES = ["power"]
@@ -94,8 +90,8 @@ def _build_schema(
     eps_sensor: str | None = None,
     additional_sensors: list[str] | None = None,
     soc_sensor: str | None = None,
-    capacity_entity: str | None = None,
-    valley_hysteresis: float = DEFAULT_VALLEY_HYSTERESIS,
+    min_soc_sensor: str | None = None,
+    max_soc_sensor: str | None = None,
     max_history_days: int = DEFAULT_MAX_HISTORY_DAYS,
     debug_export: bool = False,
     household_import_sensor: str | None = None,
@@ -137,23 +133,12 @@ def _build_schema(
         schema[marker] = picker
     marker, picker = _picker(CONF_SOC_SENSOR, soc_sensor, device_class=False)
     schema[marker] = picker
-    marker, picker = _picker(
-        CONF_CAPACITY_ENTITY, capacity_entity, device_class=False, domains=_CAPACITY_DOMAINS
-    )
-    schema[marker] = picker
-    # The hysteresis has a real default (30): an emptied number box is not a "no value" the way
-    # an emptied picker is. The selector holds the minimum of 15 (ADR-023 decision 1).
-    schema[vol.Optional(CONF_VALLEY_HYSTERESIS, default=valley_hysteresis)] = selector.selector(
-        {
-            "number": {
-                "min": MIN_VALLEY_HYSTERESIS,
-                "max": 100,
-                "step": 1,
-                "mode": "box",
-                "unit_of_measurement": "%",
-            }
-        }
-    )
+    for key, value in (
+        (CONF_MIN_SOC_SENSOR, min_soc_sensor),
+        (CONF_MAX_SOC_SENSOR, max_soc_sensor),
+    ):
+        marker, picker = _picker(key, value, device_class=False)
+        schema[marker] = picker
     schema[vol.Optional(CONF_MAX_HISTORY_DAYS, default=max_history_days)] = selector.selector(
         {
             "number": {
@@ -195,25 +180,17 @@ def _entity_attribute(hass: Any, entity_id: str, attribute: str) -> Any:
 
 
 def _validate_battery_options(hass: Any, user_input: dict[str, Any]) -> dict[str, str]:
-    """The checks of the battery efficiency's two entities (ADR-023 decision 1).
+    """The checks of the battery efficiency's SoC sensor and its limits (ADR-023 decision 1).
 
-    SoC and capacity are set together or not at all (the error sits on the missing one); the
-    SoC sensor needs state class ``measurement`` (a SoC is a level, not a counter; an entity
-    without a state has none to show); a capacity that reports a unit must report Wh or kWh. A
-    capacity without a unit, or without a state yet, cannot be judged here and is accepted.
+    The SoC sensor needs state class ``measurement`` (a SoC is a level, not a counter; an entity
+    without a state has none to show); the minimum and maximum SoC sensors need the SoC sensor.
     """
     soc = user_input.get(CONF_SOC_SENSOR) or None
-    capacity = user_input.get(CONF_CAPACITY_ENTITY) or None
-    if soc and not capacity:
-        return {CONF_CAPACITY_ENTITY: "soc_and_capacity_together"}
-    if capacity and not soc:
-        return {CONF_SOC_SENSOR: "soc_and_capacity_together"}
     if soc and _entity_attribute(hass, soc, "state_class") != "measurement":
         return {CONF_SOC_SENSOR: "soc_needs_measurement"}
-    if capacity:
-        unit = _entity_attribute(hass, capacity, "unit_of_measurement")
-        if unit is not None and unit not in CAPACITY_UNITS:
-            return {CONF_CAPACITY_ENTITY: "capacity_unit_not_energy"}
+    for key in _SOC_LIMIT_KEYS:
+        if user_input.get(key) and not soc:
+            return {key: "soc_limit_needs_soc"}
     return {}
 
 
@@ -280,8 +257,8 @@ def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str
     Returns translatable error keys (resolved via translations/*.json), never
     raw text — ADR-000 §8. The first failing check wins, in this order: at
     least one input in total (the PV list, grid import or discharge); no entity
-    in two roles (the PV list, the four counters, the SoC sensor, the capacity
-    entity, the EPS sensor, the additional sensors and the two household sensors; the error sits
+    in two roles (the PV list, the four counters, the SoC sensor and its two limit sensors,
+    the EPS sensor, the additional sensors and the two household sensors; the error sits
     on the later field, so a sensor in the additional list that is also chosen as household import
     is refused on the household picker, and the household export is the last); at least one
     output (charge or grid export); every output has a device class; then the battery options
@@ -305,7 +282,7 @@ def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str
     if len(seen) != len(pv):
         errors[CONF_PV_INPUT_SENSORS] = "sensor_in_two_roles"
         return errors
-    for key in (*_COUNTER_KEYS, *_BATTERY_KEYS, CONF_EPS_SENSOR):
+    for key in (*_COUNTER_KEYS, *_BATTERY_KEYS, *_SOC_LIMIT_KEYS, CONF_EPS_SENSOR):
         entity_id = user_input.get(key) or None
         if entity_id is None:
             continue
@@ -348,9 +325,15 @@ def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str
 
 def _normalised(user_input: dict[str, Any]) -> dict[str, Any]:
     """The submitted options: the PV list always present (possibly empty), a counter, the SoC
-    sensor, the capacity entity, the EPS sensor, the household sensors and the additional list
-    only if set; everything else (the hysteresis, the history days) as submitted."""
-    optional = (*_COUNTER_KEYS, *_BATTERY_KEYS, CONF_EPS_SENSOR, *_HOUSEHOLD_KEYS)
+    sensor, its limit sensors, the EPS sensor, the household sensors and the additional list
+    only if set; everything else (the history days) as submitted."""
+    optional = (
+        *_COUNTER_KEYS,
+        *_BATTERY_KEYS,
+        *_SOC_LIMIT_KEYS,
+        CONF_EPS_SENSOR,
+        *_HOUSEHOLD_KEYS,
+    )
     result = {
         key: value
         for key, value in user_input.items()
@@ -445,8 +428,8 @@ class EffyOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ignore[mis
                 eps_sensor=current.get(CONF_EPS_SENSOR),
                 additional_sensors=current.get(CONF_ADDITIONAL_SENSORS, []),
                 soc_sensor=current.get(CONF_SOC_SENSOR),
-                capacity_entity=current.get(CONF_CAPACITY_ENTITY),
-                valley_hysteresis=valley_hysteresis(current),
+                min_soc_sensor=current.get(CONF_MIN_SOC_SENSOR),
+                max_soc_sensor=current.get(CONF_MAX_SOC_SENSOR),
                 max_history_days=current.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS),
                 debug_export=bool(current.get(CONF_DEBUG_EXPORT, False)),
                 household_import_sensor=current.get(CONF_HOUSEHOLD_IMPORT_SENSOR),

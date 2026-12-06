@@ -2028,6 +2028,7 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
         self._coordinator = coordinator
         self._machine: ValleyState | None = coordinator.battery_state
         self._unsub_coordinator: Callable[[], None] | None = None
+        self._unsub_limits: Callable[[], None] | None = None
         self._unregister_published: Callable[[], None] | None = None
 
     @property
@@ -2048,43 +2049,23 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
 
     @property
     def available(self) -> bool:
-        return (
-            self._machine is not None
-            and self._machine.estimate is not None
-            and self._machine.estimate.value is not None
-        )
+        return self._coordinator.battery_efficiency(self._machine) is not None
 
     @property
     def native_value(self) -> float | None:
-        if not self.available or self._machine is None or self._machine.estimate is None:
-            return None
-        return round(self._machine.estimate.value * 100.0, 1)  # type: ignore[operator]
+        value = self._coordinator.battery_efficiency(self._machine)
+        return None if value is None else round(value * 100.0, 1)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        if not self.available or self._machine is None or self._machine.estimate is None:
+        if not self.available or self._machine is None:
             return None
-        estimate = self._machine.estimate
         return {
-            "last_counted_value": round(estimate.last_value * 100.0, 1)
-            if estimate.last_value is not None
-            else None,
-            "last_counted_end": estimate.last_span_end.isoformat()
-            if estimate.last_span_end
-            else None,
-            "counted_kwh": round(estimate.counted_kwh, 3),
-            "counted_runs": estimate.counted_spans,
             "first_processed_slot": self._machine.first_slot.isoformat()
             if self._machine.first_slot
             else None,
             "last_processed_slot": self._machine.last_slot.isoformat()
             if self._machine.last_slot
-            else None,
-            "last_valley_span_begin": estimate.last_span_begin.isoformat()
-            if estimate.last_span_begin
-            else None,
-            "last_valley_span_end": estimate.last_span_end.isoformat()
-            if estimate.last_span_end
             else None,
             "efficiency_per_band": {
                 band_label(i): round(b.value * 100.0, 1) if b.value is not None else None
@@ -2102,26 +2083,33 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
     def extra_restore_state_data(self) -> _BatteryEfficiencyExtraData | None:
         if self._machine is None:
             return None
-        return _BatteryEfficiencyExtraData(
-            valley_restore_data(self._machine, self._coordinator.battery_hysteresis)
-        )
+        return _BatteryEfficiencyExtraData(valley_restore_data(self._machine))
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         last = await self.async_get_last_extra_data()
         self._machine = self._coordinator.restore_battery(last.as_dict() if last else None)
         self._unsub_coordinator = self._coordinator.subscribe_battery(self._on_battery)
+        self._unsub_limits = self._coordinator.subscribe_soc_limits(self._on_soc_limits)
         self._unregister_published = self._coordinator.register_published(
             describe_efficiency(self.entity_id, EFFY_SERIES_BATTERY)
         )
 
     async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_limits is not None:
+            self._unsub_limits()
+            self._unsub_limits = None
         if self._unsub_coordinator is not None:
             self._unsub_coordinator()
             self._unsub_coordinator = None
         if self._unregister_published is not None:
             self._unregister_published()
             self._unregister_published = None
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_soc_limits(self) -> None:
+        """The BMS's min or max SoC changed: the bands that count changed with it."""
+        self.async_write_ha_state()
 
     @callback  # type: ignore[untyped-decorator]
     def _on_battery(self, state: ValleyState) -> None:
@@ -2184,17 +2172,18 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         if (
             run is None
             or battery is None
-            or battery.estimate is None
-            or battery.estimate.value is None
             or run.charge.value is None
             or run.discharge.value is None
             or standby is None
             or standby.estimate is None
         ):
             return None
+        battery_value = self._coordinator.battery_efficiency(battery)
+        if battery_value is None:
+            return None
         return (
             round(run.charge.value * 100.0, 1),
-            round(battery.estimate.value * 100.0, 1),
+            round(battery_value * 100.0, 1),
             round(run.discharge.value * 100.0, 1),
         )
 
@@ -2214,10 +2203,9 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
     def extra_state_attributes(self) -> dict[str, Any] | None:
         values = self._component_values()
         battery = self._battery_machine
-        if values is None or battery is None or battery.estimate is None:
+        if values is None or battery is None:
             return None
         charge, battery_value, discharge = values
-        estimate = battery.estimate
         firsts = [
             m.first_slot
             for m in (self._run_machine, battery)
@@ -2225,11 +2213,6 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         ]
         return {
             "last_counted_value": round(charge * battery_value * discharge / 10000.0, 1),
-            "last_counted_end": estimate.last_span_end.isoformat()
-            if estimate.last_span_end
-            else None,
-            "counted_kwh": round(estimate.counted_kwh, 3),
-            "counted_runs": estimate.counted_spans,
             # the product is only complete from the later of the two machines' first slots
             "first_processed_slot": max(firsts).isoformat() if len(firsts) == 2 else None,
             "last_processed_slot": battery.last_slot.isoformat() if battery.last_slot else None,
@@ -2242,9 +2225,7 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         return _RoundtripExtraData(
             {
                 "efficiency": run_restore_data(self._run_machine),
-                "battery": valley_restore_data(
-                    self._battery_machine, self._coordinator.battery_hysteresis
-                ),
+                "battery": valley_restore_data(self._battery_machine),
             }
         )
 
@@ -2265,6 +2246,7 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
             self._coordinator.subscribe_efficiency(self._on_efficiency),
             self._coordinator.subscribe_battery(self._on_battery),
             self._coordinator.subscribe_standby(self._on_standby),
+            self._coordinator.subscribe_soc_limits(self._on_soc_limits),
         ]
         self._unregister_published = self._coordinator.register_published(
             describe_efficiency(self.entity_id, EFFY_SERIES_ROUNDTRIP)
@@ -2286,6 +2268,10 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
     @callback  # type: ignore[untyped-decorator]
     def _on_battery(self, state: ValleyState) -> None:
         self._battery_machine = state
+        self.async_write_ha_state()
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_soc_limits(self) -> None:
         self.async_write_ha_state()
 
     @callback  # type: ignore[untyped-decorator]

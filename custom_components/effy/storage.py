@@ -27,9 +27,6 @@ StatRow = dict[str, Any]
 # One state: ``(time, state string)``.
 RawState = tuple[datetime, str]
 
-# One state of the capacity entity: ``(time, state string, unit or None)``.
-CapacityState = tuple[datetime, str, str | None]
-
 
 @dataclass(frozen=True)
 class IntegralStat:
@@ -68,12 +65,6 @@ class Storage(Protocol):
 
         An id with no row in the range is absent from the result.
         """
-        ...
-
-    async def capacity_states(
-        self, entity_id: str, start: datetime, end: datetime
-    ) -> list[CapacityState]:
-        """Like ``raw_states`` for the battery capacity entity, with each state's unit."""
         ...
 
     async def statistics_units(self, entity_ids: list[str]) -> dict[str, str]:

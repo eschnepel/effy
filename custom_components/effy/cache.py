@@ -7,7 +7,7 @@ storage underneath, and gets what that storage would have returned at that momen
 
 What it keeps, and why each kind is different:
 
-- *Raw states* (and the capacity entity's, with a unit): events at irregular times.
+- *Raw states*: events at irregular times.
   ``state_changes_during_period(start, end)`` returns the latest state strictly before
   ``start`` stamped ``start``, then the changes with ``start < time < end``, both ends
   exclusive (Home Assistant 2026.10.4). So the cache keeps the **real** events and a
@@ -42,7 +42,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .storage import CapacityState, IntegralStat, RawState, StatRow, Storage
+    from .storage import IntegralStat, RawState, StatRow, Storage
 
 SNAPSHOT_VERSION = 1
 
@@ -128,7 +128,6 @@ class Cache:
         self._warn = warn or (lambda _message: None)
         self._replay = False
         self._raw: dict[str, _Events] = {}
-        self._capacity: dict[str, _Events] = {}
         self._stats: dict[str, _Rows] = {}
         self._anchors: dict[tuple[str, datetime, int], RawState | None] = {}
         self._observed = _Observed()
@@ -140,7 +139,6 @@ class Cache:
     def clear(self) -> None:
         """Forget everything (the history button reads fresh, ADR-025 decision 8)."""
         self._raw.clear()
-        self._capacity.clear()
         self._stats.clear()
         self._anchors.clear()
         self._observed = _Observed()
@@ -161,15 +159,6 @@ class Cache:
 
         result = await self._read_events(self._raw, "raw", entity_id, start, end, fetch)
         return [(row[0], row[1]) for row in result]
-
-    async def capacity_states(
-        self, entity_id: str, start: datetime, end: datetime
-    ) -> list[CapacityState]:
-        async def fetch(a: datetime, b: datetime) -> list[Event]:
-            return [tuple(row) for row in await self._inner.capacity_states(entity_id, a, b)]
-
-        result = await self._read_events(self._capacity, "capacity", entity_id, start, end, fetch)
-        return [(row[0], row[1], row[2]) for row in result]
 
     async def _read_events(
         self,
@@ -519,7 +508,6 @@ class Cache:
         return {
             "version": SNAPSHOT_VERSION,
             "raw": events(self._raw),
-            "capacity": events(self._capacity),
             "stats": {
                 sid: {
                     "lo": _iso(s.lo),
@@ -582,7 +570,6 @@ class Cache:
                 )
 
         load_events(cache._raw, data["raw"])
-        load_events(cache._capacity, data["capacity"])
         for sid, s in data["stats"].items():
             obtained = _parse(s["obtained"])
             cache._stats[sid] = _Rows(

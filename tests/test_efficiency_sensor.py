@@ -24,7 +24,7 @@ import pytest
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _PKG = "effy_efficiency_sensor_under_test"
 UTC = UTC_TZ
-_BAND_LABELS = [f"{low}-{low + 10}" for low in range(0, 100, 10)]
+_BAND_LABELS = [f"{low}-{low + 5}" for low in range(0, 100, 5)]
 
 
 class _Stub:
@@ -219,7 +219,6 @@ class _FakeCoordinator:
         self.discharge_id, self.grid_export_id = discharge, grid_export
         self.standby_state = _calc.DrainState(estimate=standby_estimate)
         self.battery_enabled = battery_enabled
-        self.battery_hysteresis = 30.0
         self.efficiency_state: Any = None
         self.battery_state: Any = None
         self.restore_calls: list[Any] = []
@@ -230,6 +229,8 @@ class _FakeCoordinator:
         self.unsubscribed = 0
         self.standby_unsubscribed = 0
         self.battery_unsubscribed = 0
+        self.soc_limit_subscribers: list[Callable[[], None]] = []
+        self.soc_limits_unsubscribed = 0
         self.published: list[dict[str, Any]] = []
         self.unpublished = 0
 
@@ -249,7 +250,7 @@ class _FakeCoordinator:
 
     def restore_battery(self, data: Any) -> Any:
         self.battery_restore_calls.append(data)
-        restored = _calc.valley_state_from_restore(data, self.battery_hysteresis) if data else None
+        restored = _calc.valley_state_from_restore(data) if data else None
         self.battery_state = restored if restored is not None else _calc.ValleyState()
         return self.battery_state
 
@@ -266,6 +267,17 @@ class _FakeCoordinator:
 
         def unsubscribe() -> None:
             self.standby_unsubscribed += 1
+
+        return unsubscribe
+
+    def battery_efficiency(self, state: Any) -> float | None:
+        return None if state is None else _calc.band_efficiency(state.bands)
+
+    def subscribe_soc_limits(self, cb: Callable[[], None]) -> Callable[[], None]:
+        self.soc_limit_subscribers.append(cb)
+
+        def unsubscribe() -> None:
+            self.soc_limits_unsubscribed += 1
 
         return unsubscribe
 
@@ -307,18 +319,12 @@ def _machine(charge: float | None = 0.9512, discharge: float | None = 0.8801) ->
 def _valley(value: float | None = 0.9) -> Any:
     if value is None:
         return _calc.ValleyState()
-    begin = datetime(2026, 1, 11, 1, 0, tzinfo=UTC)
-    end = datetime(2026, 1, 11, 3, 0, tzinfo=UTC)
-    estimate = _calc.ValleyEstimate(
-        ratio=_calc.DecayedRatio(num=value, den=1.0),
-        counted_kwh=42.34567,
-        counted_spans=6,
-        last_value=0.92345,
-        last_span_begin=begin,
-        last_span_end=end,
+    bands = list(_calc.ValleyState().bands)
+    bands[10] = _calc.BandEstimate(
+        ratio=_calc.DecayedRatio(num=value, den=1.0), counted_kwh=42.34567, episodes=6
     )
     return _calc.ValleyState(
-        estimate=estimate,
+        bands=tuple(bands),
         last_slot=datetime(2026, 1, 11, 5, 0, tzinfo=UTC),
         first_slot=datetime(2026, 1, 10, 5, 0, tzinfo=UTC),
     )
@@ -531,17 +537,11 @@ class TestBatteryAndRoundtripSensors:
         entity._machine = _valley()
         assert entity.available and entity.native_value == 90.0
         assert entity.extra_state_attributes == {
-            "last_counted_value": 92.3,
-            "last_counted_end": "2026-01-11T03:00:00+00:00",
-            "counted_kwh": 42.346,
-            "counted_runs": 6,
             "first_processed_slot": "2026-01-10T05:00:00+00:00",
             "last_processed_slot": "2026-01-11T05:00:00+00:00",
-            "last_valley_span_begin": "2026-01-11T01:00:00+00:00",
-            "last_valley_span_end": "2026-01-11T03:00:00+00:00",
-            "efficiency_per_band": dict.fromkeys(_BAND_LABELS),
-            "counted_kwh_per_band": dict.fromkeys(_BAND_LABELS, 0.0),
-            "episodes_per_band": dict.fromkeys(_BAND_LABELS, 0),
+            "efficiency_per_band": {**dict.fromkeys(_BAND_LABELS), "50-55": 90.0},
+            "counted_kwh_per_band": {**dict.fromkeys(_BAND_LABELS, 0.0), "50-55": 42.346},
+            "episodes_per_band": {**dict.fromkeys(_BAND_LABELS, 0), "50-55": 6},
         }
 
     def test_battery_sensor_shows_the_bands_with_their_episodes(self) -> None:
@@ -554,13 +554,13 @@ class TestBatteryAndRoundtripSensors:
         attributes = entity.extra_state_attributes
         assert attributes["efficiency_per_band"] == {
             **dict.fromkeys(_BAND_LABELS),
-            "50-60": 87.7,
+            "25-30": 87.7,
         }
         assert attributes["counted_kwh_per_band"] == {
             **dict.fromkeys(_BAND_LABELS, 0.0),
-            "50-60": 12.346,
+            "25-30": 12.346,
         }
-        assert attributes["episodes_per_band"] == {**dict.fromkeys(_BAND_LABELS, 0), "50-60": 7}
+        assert attributes["episodes_per_band"] == {**dict.fromkeys(_BAND_LABELS, 0), "25-30": 7}
 
     def test_roundtrip_is_the_product_of_the_three_published_percent_values(self) -> None:
         coordinator = _FakeCoordinator()
@@ -587,7 +587,7 @@ class TestBatteryAndRoundtripSensors:
     async def test_battery_sensor_restores_the_valley_machine_and_publishes_it(self) -> None:
         coordinator = _FakeCoordinator(standby_estimate=None)
         entity = _sensor.EffyBatteryEfficiencySensor(object(), _Entry(), coordinator)
-        dump = _calc.valley_restore_data(_valley(), coordinator.battery_hysteresis)
+        dump = _calc.valley_restore_data(_valley())
         entity.restored = dump
         await entity.async_added_to_hass()
         assert coordinator.battery_restore_calls == [dump]
@@ -604,7 +604,7 @@ class TestBatteryAndRoundtripSensors:
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         data = {
             "efficiency": _calc.run_restore_data(_machine()),
-            "battery": _calc.valley_restore_data(_valley(), coordinator.battery_hysteresis),
+            "battery": _calc.valley_restore_data(_valley()),
         }
         entity.restored = data
         await entity.async_added_to_hass()
@@ -647,9 +647,6 @@ class TestBatteryAndRoundtripSensors:
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         assert entity.extra_state_attributes == {
             "last_counted_value": 75.3,
-            "last_counted_end": "2026-01-11T03:00:00+00:00",
-            "counted_kwh": 42.346,
-            "counted_runs": 6,
             "first_processed_slot": "2026-01-10T05:00:00+00:00",
             "last_processed_slot": "2026-01-11T05:00:00+00:00",
         }

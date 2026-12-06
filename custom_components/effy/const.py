@@ -32,15 +32,17 @@ CONF_MAX_HISTORY_DAYS = "max_history_days"
 # a PV input nor a BMS counter; per slot it is split into an EPS output and an EPS input.
 CONF_EPS_SENSOR = "eps_sensor"
 
-# The battery efficiency's own options (ADR-023 decision 1), all optional: the state of charge,
-# the battery capacity and the valley hysteresis. SoC and capacity are neither inputs nor
-# outputs of the waterfall; they exist only to measure the battery's own efficiency.
+# The battery efficiency's own option (ADR-023 decision 1), optional: the state of charge. It is
+# neither an input nor an output of the waterfall; it exists only to measure the battery's own
+# efficiency.
 CONF_SOC_SENSOR = "soc_sensor"
-CONF_CAPACITY_ENTITY = "capacity_entity"
-CONF_VALLEY_HYSTERESIS = "valley_hysteresis"
+# The BMS's own minimum and maximum state of charge, two optional sensors (in points, like the SoC
+# sensor): the global battery efficiency only counts the SoC bands inside this range.
+CONF_MIN_SOC_SENSOR = "min_soc_sensor"
+CONF_MAX_SOC_SENSOR = "max_soc_sensor"
 
 # The additional sensors (ADR-028): an optional list of any sensor that is neither an input, an
-# output, the EPS sensor, the state of charge nor the capacity. Each gets the series an input gets
+# output, the EPS sensor nor the state of charge. Each gets the series an input gets
 # before the loss is distributed (a derived power series for an energy-family sensor, a smoothed
 # series for a power-family one) and takes part in no formula.
 CONF_ADDITIONAL_SENSORS = "additional_sensors"
@@ -75,12 +77,6 @@ CONF_DEBUG_EXPORT = "debug_export"
 CONF_FORMULA_SIGNATURE = "formula_signature"
 
 DEFAULT_MAX_HISTORY_DAYS = 28
-# The valley hysteresis in SoC points. The minimum keeps it above the 10-point valley band
-# (ADR-023 decision 6), so a valley can end before the rise that makes it real.
-DEFAULT_VALLEY_HYSTERESIS = 30
-MIN_VALLEY_HYSTERESIS = 15
-# The capacity entity reports energy in one of these units, any other is an error (decision 1).
-CAPACITY_UNITS = ("Wh", "kWh")
 # The EPS sensor reports power in one of these units, any other is an error (ADR-026 decision 1).
 EPS_UNITS = ("W", "kW")
 

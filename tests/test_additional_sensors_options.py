@@ -49,7 +49,8 @@ def _options(**changes: Any) -> dict[str, Any]:
         _const.CONF_GRID_EXPORT_SENSOR: "sensor.grid_out",
         _const.CONF_EPS_SENSOR: "sensor.eps",
         _const.CONF_SOC_SENSOR: "sensor.soc",
-        _const.CONF_CAPACITY_ENTITY: "sensor.capacity",
+        _const.CONF_MIN_SOC_SENSOR: "sensor.min_soc",
+        _const.CONF_MAX_SOC_SENSOR: "sensor.max_soc",
     }
     options.update(changes)
     return options
@@ -94,7 +95,8 @@ class TestAdditionalIds:
             "sensor.grid_out",
             "sensor.eps",
             "sensor.soc",
-            "sensor.capacity",
+            "sensor.min_soc",
+            "sensor.max_soc",
         ],
     )
     def test_a_sensor_that_has_a_role_is_dropped_whatever_the_options_say(

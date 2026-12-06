@@ -115,7 +115,7 @@ class TestDoesNotStart:
         for change in (
             {_const.CONF_MAX_HISTORY_DAYS: 90},
             {_const.CONF_SOC_SENSOR: "sensor.other_soc"},
-            {_const.CONF_VALLEY_HYSTERESIS: 45},
+            {_const.CONF_MIN_SOC_SENSOR: "sensor.other_min_soc"},
             {_const.CONF_DEBUG_EXPORT: True},
         ):
             _setup(_options(**change), stored=_signature())

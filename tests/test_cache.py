@@ -41,7 +41,6 @@ SETTLE = timedelta(seconds=30)
 SEAM = timedelta(milliseconds=500)
 FIVE = timedelta(minutes=5)
 ENTITY = "sensor.counter"
-CAP = "sensor.capacity"
 STAT_IDS = ["sensor.a", "sensor.b"]
 
 
@@ -268,32 +267,6 @@ class TestTheStartStateTolerance:
             )
 
 
-class TestCapacityStatesEqualTheStorage:
-    @pytest.mark.parametrize("seed", range(40))
-    @pytest.mark.asyncio
-    async def test_random_reads_with_a_moving_clock(self, seed: int) -> None:
-        rng = random.Random(1000 + seed)
-        cache, storage, clock = _make()
-        for _ in range(rng.randint(0, 12)):
-            ts = _sec(T0, rng.randint(0, 9000)) + QUARTER
-            storage.add_capacity(
-                CAP,
-                ts,
-                rng.choice(["5.1", "5.2", "unavailable"]),
-                rng.choice(["kWh", "Wh", None]),
-                delay=rng.choice([0, 12]),
-            )
-        for _ in range(20):
-            clock.now += timedelta(seconds=rng.choice([0, 20, 90]))
-            start = _sec(T0, rng.randint(-600, 9000))
-            end = min(_sec(start, rng.randint(1, 4000)), clock.now)
-            if end <= start:
-                continue
-            assert await cache.capacity_states(CAP, start, end) == storage.direct_capacity(
-                CAP, start, end
-            )
-
-
 # ---------------------------------------------------------------------------
 # Statistics
 # ---------------------------------------------------------------------------
@@ -475,7 +448,6 @@ async def _recording(cache: Any, storage: FakeStorage) -> list[Any]:
     """A sequence of reads of every kind; returns their answers."""
     for i in range(40):
         storage.add_state(ENTITY, _sec(T0, 90 * i) + QUARTER, f"{i}.25")
-        storage.add_capacity(CAP, _sec(T0, 400 * i) + QUARTER, "5.0", "kWh")
     for i in range(30):
         for sid in STAT_IDS:
             storage.add_row(sid, T0 + FIVE * i, float(i))
@@ -485,7 +457,6 @@ async def _recording(cache: Any, storage: FakeStorage) -> list[Any]:
     answers.append(await cache.raw_states(ENTITY, _sec(T0, 300), _sec(T0, 3000)))
     answers.append(await cache.statistics(STAT_IDS, T0 + FIVE * 2, T0 + FIVE * 12))
     answers.append(await cache.statistics(STAT_IDS[:1], T0 + FIVE, T0 + FIVE * 20))
-    answers.append(await cache.capacity_states(CAP, _sec(T0, 200), _sec(T0, 3000)))
     answers.append(await cache.last_valid_state_before(ENTITY, _sec(T0, 600), 3))
     answers.append(await cache.statistics_units(["sensor.a"]))
     answers.append(await cache.unchanged_rows("sensor.effy_x", "kW", [(T0, 1.0)], {T0: (1.0, 1.0)}))
@@ -577,7 +548,6 @@ async def _recording_reads_only(cache: Any) -> list[Any]:
     answers.append(await cache.raw_states(ENTITY, _sec(T0, 300), _sec(T0, 3000)))
     answers.append(await cache.statistics(STAT_IDS, T0 + FIVE * 2, T0 + FIVE * 12))
     answers.append(await cache.statistics(STAT_IDS[:1], T0 + FIVE, T0 + FIVE * 20))
-    answers.append(await cache.capacity_states(CAP, _sec(T0, 200), _sec(T0, 3000)))
     answers.append(await cache.last_valid_state_before(ENTITY, _sec(T0, 600), 3))
     answers.append(await cache.statistics_units(["sensor.a"]))
     answers.append(await cache.unchanged_rows("sensor.effy_x", "kW", [(T0, 1.0)], {T0: (1.0, 1.0)}))

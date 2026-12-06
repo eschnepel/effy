@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from tests.fixture_support import (
+    comparable_rebuilds,
     compare_values,
     dumps,
     expected_outcome,
@@ -57,6 +58,25 @@ class TestCompareValues:
         old = {"rebuilds": {"efficiency": {"charging_percent": 93.4}}}
         new = {"rebuilds": {"efficiency": {"charging_percent": 156.2}}}
         assert compare_values(old, new) == ["/rebuilds/efficiency/charging_percent: 93.4 != 156.2"]
+
+
+class TestComparableRebuilds:
+    NEW = {"battery": {"first_slot": "a", "last_slot": "b", "percent": 80.6, "episodes": 5}}
+
+    def test_an_old_battery_summary_is_compared_on_its_slot_range_only(self) -> None:
+        old = {"battery": {"first_slot": "a", "last_slot": "b", "percent": 90.6, "counted_kwh": 8}}
+        stored, regenerated = comparable_rebuilds(old, self.NEW)
+        assert compare_values(stored, regenerated) == []
+        old["battery"]["last_slot"] = "c"
+        assert compare_values(*comparable_rebuilds(old, self.NEW)) == [
+            "/battery/last_slot: 'c' != 'b'"
+        ]
+
+    def test_a_battery_summary_with_episodes_is_compared_whole(self) -> None:
+        stored = {"battery": {**self.NEW["battery"], "percent": 70.0}}
+        assert compare_values(*comparable_rebuilds(stored, self.NEW)) == [
+            "/battery/percent: 70.0 != 80.6"
+        ]
 
 
 class TestExpected:
@@ -132,7 +152,7 @@ class TestTheRunner:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def tamper(document: dict[str, Any]) -> None:
-            document["result"]["rebuilds"]["battery"]["counted_spans"] = 99
+            document["result"]["rebuilds"]["battery"]["last_slot"] = "2026-03-14T07:40:00+00:00"
             document["meta"]["fixture"]["expected"] = "FAIL"
 
         await check_fixture(self._copy(tmp_path, tamper), monkeypatch, tmp_path / "gen")

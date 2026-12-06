@@ -93,9 +93,8 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Additional sensors** | Optional: a list of any other sensor in W, kW, Wh or kWh; each gets a derived power or a smoothed series, and takes part in no calculation | – |
 | **Household import** | Optional: the house meter's reading of the energy the house takes from the grid, any `sensor` in W, kW, Wh or kWh; it gets a derived power or a smoothed series and takes part in no calculation | – |
 | **Household export** | Optional, needs a household import: the house meter's reading of the energy the house gives to the grid, same rules | – |
-| **State of charge sensor** | Optional, for the battery efficiency: the battery's SoC in %, state class `measurement`; set together with the capacity | – |
-| **Battery capacity entity** | Optional, for the battery efficiency: a sensor, number or input_number in Wh or kWh; set together with the SoC | – |
-| **Valley hysteresis** | Optional, for the battery efficiency: how far the SoC must rise out of a valley (in SoC points, at least 15) before the valley counts | 30 |
+| **State of charge sensor** | Optional, for the battery efficiency: the battery's SoC in %, state class `measurement` | – |
+| **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in %; the global battery efficiency only counts the SoC bands inside this range | – |
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
 
 The four BMS counters are one optional picker each. At least one input in total
@@ -122,18 +121,18 @@ backup load that never pauses they may stop updating. An entry without this
 option changes nothing.
 
 The **additional sensors** (ADR-028) are for a sensor that is not an input, an
-output, the EPS/UPS sensor, the state of charge or the capacity, but whose
-series you want treated the way Effy treats an input's, for example the house's
-grid import. Pick any `sensor` entity; Effy chooses by its family, as for an
-input: an energy counter (`total_increasing` or `total`, in Wh or kWh) gets the
-derived power sensor `sensor.effy_<name>_power` (a low-resolution counter
-becomes a smooth power in W, and a counter that stops reporting reads 0, not a
-gap), a power sensor gets `sensor.effy_<name>_smoothed` (a gap of up to two
-5-minute slots is bridged, a longer one stays a gap). There is **no effective
-sensor** and the sensor is in no formula: the loss, the shares, the PV sums, the
-standby and efficiency sensors are the same with or without the list. A sensor
-that has another role, or is listed twice, is refused; if it reports a unit, the
-unit must be W, kW, Wh or kWh. Taking a sensor out of the list removes its Effy
+output, the EPS/UPS sensor, the state of charge or its limits, but whose series
+you want treated the way Effy treats an input's, for example the house's grid
+import. Pick any `sensor` entity; Effy chooses by its family, as for an input:
+an energy counter (`total_increasing` or `total`, in Wh or kWh) gets the derived
+power sensor `sensor.effy_<name>_power` (a low-resolution counter becomes a
+smooth power in W, and a counter that stops reporting reads 0, not a gap), a
+power sensor gets `sensor.effy_<name>_smoothed` (a gap of up to two 5-minute
+slots is bridged, a longer one stays a gap). There is **no effective sensor**
+and the sensor is in no formula: the loss, the shares, the PV sums, the standby
+and efficiency sensors are the same with or without the list. A sensor that has
+another role, or is listed twice, is refused; if it reports a unit, the unit
+must be W, kW, Wh or kWh. Taking a sensor out of the list removes its Effy
 sensor from the entity registry; its statistics stay. The history of a newly
 added sensor is filled by the full history recalculation: the list is part of
 Effy's formula signature, so adding or removing a sensor starts that
@@ -164,16 +163,13 @@ the full recalculation by itself once the entry is set up. These sensors are the
 input of "Household consumption now" (see "Effy sensors"); they are not part of
 the published list yet. An entry without them changes nothing.
 
-The **state of charge sensor** and the **battery capacity entity** are for the
-battery efficiency only (ADR-023): they are neither inputs nor outputs, so the
-loss calculation and every other sensor are the same with or without them. Set
-both or neither. The capacity is an entity rather than a typed number so that it
-can follow the battery's ageing. If it reports a unit, the unit must be Wh or
-kWh, otherwise saving is refused; an entity without a unit (or not yet there) is
-accepted, because Effy cannot judge it then. The **valley hysteresis** is a
-number of SoC points with a minimum of 15, so that it stays above the 10-point
-band that defines the end of a valley. An entry without these options changes
-nothing.
+The **state of charge sensor** is for the battery efficiency only (ADR-023): it
+is neither an input nor an output, so the loss calculation and every other
+sensor are the same with or without it. The optional **minimum** and **maximum
+state of charge sensors** (the BMS's own limits, in %) need the state of charge
+sensor; the global battery efficiency only counts the SoC bands that lie wholly
+inside the range they show right now. A limit that is unavailable is no limit.
+An entry without these options changes nothing.
 
 **Upgrading:** the former BMS input list and output list are ignored; nothing is
 migrated. Until you assign the charge or grid export counter in Effy's options,
@@ -295,8 +291,8 @@ export, the sensors that decide what the history is. At setup Effy compares it
 with the one the entry stored. If they differ, or none is stored (every existing
 entry once, after the update that brought these sensors), Effy runs the full
 history recalculation and the derivation in the background and stores the new
-signature last. Changing anything else (the history days, the valley hysteresis,
-the SoC and capacity sensors, the debug export) starts nothing.
+signature last. Changing anything else (the history days, the SoC sensor and its
+limits, the debug export) starts nothing.
 
 When the PV inputs change, the two combined sensors are written again as the
 addition of the configured inputs' per-input statistics, and the per-input ones
@@ -666,24 +662,24 @@ without a standby value in that window simply do not count.
 
 ### Battery and roundtrip efficiency
 
-With charge and discharge counters, a SoC sensor and a capacity entity
-configured, Effy creates `sensor.effy_battery_efficiency`; it is unavailable
-until its first valley span and does not wait for standby. Its attributes use
-`counted_runs` for counted spans and include `first_processed_slot`,
-`last_valley_span_begin` and `last_valley_span_end`. It also shows the
-efficiency per 10-point band of the state of charge: `efficiency_per_band` (in
-%, `null` until a band has a measurement), `counted_kwh_per_band` and
-`episodes_per_band`, keyed `"0-10"` to `"90-100"` (100 is in the last band).
-Unlike the main value, a band is not measured over a valley span but over
-**episodes**, from the raw states of the SoC sensor and of the charge and
-discharge counters: while the SoC is inside the band and its episode is open,
-the band counts every kWh that the counters show going in and out. A band from
-50 points on ends its episode, and recalculates its value, when the SoC falls
-below its low bar; a lower band when the SoC rises to its upper bar. An episode
-begins when the SoC comes back to the band's side after having been beyond the
-bar, so the first, partial one is never measured. A closed episode is one
-measurement, Σ discharge ÷ Σ charge, faded at 5 % per kWh like the main value;
-it needs no capacity (it starts and ends at the same bar), and
+With charge and discharge counters and a SoC sensor configured, Effy creates
+`sensor.effy_battery_efficiency`; it is unavailable until a band inside the
+BMS's SoC range has a measurement and does not wait for standby. Its value is
+the combination of the per-band efficiencies below, restricted to the bands that
+lie wholly inside the range of the optional minimum and maximum SoC sensors (all
+bands without them). Its attributes include `first_processed_slot`,
+`last_processed_slot` and the efficiency per 5-point band of the state of
+charge: `efficiency_per_band` (in %, `null` until a band has a measurement),
+`counted_kwh_per_band` and `episodes_per_band`, keyed `"0-5"` to `"95-100"` (100
+is in the last band). A band is measured over **episodes**, from the raw states
+of the SoC sensor and of the charge and discharge counters: while the SoC is
+inside the band and its episode is open, the band counts every kWh that the
+counters show going in and out. A band from 50 points on ends its episode, and
+recalculates its value, when the SoC falls below its low bar; a lower band when
+the SoC rises to its upper bar. An episode begins when the SoC comes back to the
+band's side after having been beyond the bar, so the first, partial one is never
+measured. A closed episode is one measurement, Σ discharge ÷ Σ charge, faded at
+5 % per kWh; it needs no capacity (it starts and ends at the same bar), and
 `counted_kwh_per_band` is the kWh in of the counted episodes. An episode whose
 energy cannot be told (a counter that is unavailable for longer than 5 minutes,
 went down or has no data) or that a gap or a missing SoC interrupts is not
@@ -702,11 +698,10 @@ as output by battery efficiency while discharge efficiency removes standby only
 inside pure discharge runs.
 
 A history recalculation also resets the battery efficiency and replays it over
-the same window, `min(max history days, recorder keep_days)`. Only valley spans
-that lie wholly inside the window count, and a capacity entity with no history
-in it gives no span rather than an error. The roundtrip efficiency follows both
-rebuilt estimates. If the replay fails the previous estimate stays and the
-recalculation still succeeds.
+the same window, `min(max history days, recorder keep_days)`. Bands that the
+replay measured nothing in keep their earlier estimate. The roundtrip efficiency
+follows both rebuilt estimates. If the replay fails the previous estimate stays
+and the recalculation still succeeds.
 
 ### The contract as a file you can copy
 
@@ -968,12 +963,12 @@ record (all its lines).
 ### What Effy keeps in memory
 
 Effy keeps what it reads from the recorder (the raw states of the energy
-sensors, the 5-minute statistics of the other sources, the battery capacity
-states) in memory, so that the 5-minute job asks the recorder only for what is
-new instead of the whole window each time. The **Re-calculate History** button
-empties this memory first and reads everything again, so it is the way to make
-Effy look at the recorder afresh, for example after you edited or purged
-recorder history. Nothing is written to disk and a restart empties it.
+sensors, the 5-minute statistics of the other sources) in memory, so that the
+5-minute job asks the recorder only for what is new instead of the whole window
+each time. The **Re-calculate History** button empties this memory first and
+reads everything again, so it is the way to make Effy look at the recorder
+afresh, for example after you edited or purged recorder history. Nothing is
+written to disk and a restart empties it.
 
 It costs about 160 bytes per state: a counter that ticks every minute is 6.5 MB
 for 28 days. More than 200,000 states of one sensor are not kept: that sensor is

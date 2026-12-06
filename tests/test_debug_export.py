@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from tests.replay import assert_same, debug_export, replay, written_rows
-from tests.support import FakeClock, FakeStorage, RaisingStorage, UnrecordedRead
+from tests.support import UnrecordedRead
 from tests.test_history_cache import _Logging, _cache_over, _recorder_storage
 from tests.test_history_phase_timing import NOW, OUT, PV, PW, _opts, _world
 from tests.test_history_recent_equivalence import (
@@ -636,24 +636,6 @@ class TestTheRoundTrip:
             "s", "W", [(instant.astimezone(paris), 1.5)], {instant.astimezone(paris): (1.5, 1.5)}
         )
         assert as_utc == as_paris
-
-    @pytest.mark.asyncio
-    async def test_the_capacity_entity_survives_the_file(self) -> None:
-        clock = FakeClock(NOW)
-        fake = FakeStorage(clock)
-        fake.add_capacity("number.cap", NOW - timedelta(days=3), "10.0", "kWh")
-        fake.add_capacity("number.cap", NOW - timedelta(days=1), "9.5", "kWh")
-        fake.add_capacity("number.cap", NOW - timedelta(hours=2), "unavailable", None)
-        cache = _history.Cache(fake, clock=clock, settle=timedelta(seconds=30))
-        start = NOW - timedelta(days=2)
-        recorded = await cache.capacity_states("number.cap", start, NOW)
-        assert [state for _t, state, _u in recorded] == ["10.0", "9.5", "unavailable"]
-        payload, _ = debug_export.encode(_record(), config={}, cache=cache.snapshot(), meta={})
-        document = debug_export.loads(payload)
-        replay_cache = _history.Cache.from_snapshot(
-            document["cache"], RaisingStorage(), clock=clock, settle=timedelta(seconds=30)
-        )
-        assert await replay_cache.capacity_states("number.cap", start, NOW) == recorded
 
 
 class TestTheSlotJobsProbeDoesNotChangeWhatTheFileHolds:

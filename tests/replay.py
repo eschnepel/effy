@@ -101,11 +101,12 @@ def with_estimated_soc_states(document: dict[str, Any]) -> dict[str, Any]:
     cache = document["cache"]
     if not soc or soc in cache["raw"] or soc not in cache["stats"]:
         return document
-    capacity = cache["capacity"][document["config"]["capacity_entity"]]
     base, events = estimate_soc_states(cache["stats"][soc]["rows"])
     raw = dict(cache["raw"])
     raw[soc] = {
-        "lo": capacity["lo"],
+        "lo": min(
+            (held["lo"] for held in cache["raw"].values()), default=cache["stats"][soc]["lo"]
+        ),
         # the means do not end the states: a read past the last mean sees no change
         "obtained": document["inputs"]["ran_at"],
         "base": [base] if base is not None else [],

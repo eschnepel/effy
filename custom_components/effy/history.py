@@ -203,7 +203,6 @@ from .calculation import (
     SensorReading,
     TRAPEZOID_MAX_MINUTES,
     _parse_energy_state,
-    capacity_by_slot,
     counter_steps_by_slot,
     soc_steps_by_slot,
     combined_integral_rows,
@@ -256,9 +255,7 @@ from .recorder_storage import RecorderStorage
 from .storage import IntegralStat, Storage
 from .inputs import (
     all_input_ids,
-    battery_hysteresis,
     bms_input_ids,
-    capacity_id,
     charge_id,
     discharge_id,
     eps_id,
@@ -3391,42 +3388,10 @@ async def async_rebuild_efficiency(
 
 
 def battery_enabled(entry_options: dict[str, Any]) -> bool:
-    """The valley machine runs with the charge and discharge counters, the SoC sensor and the
-    capacity entity (ADR-023 decision 2); the standby sensor and the other counters are not
-    needed (battery efficiency does not wait for standby)."""
-    return bool(
-        charge_id(entry_options)
-        and discharge_id(entry_options)
-        and soc_id(entry_options)
-        and capacity_id(entry_options)
-    )
-
-
-def _fetch_capacity_states(
-    hass: HomeAssistant,
-    entity_id: str,
-    start: datetime,
-    end: datetime,
-) -> list[tuple[datetime, str, str | None]]:
-    """Fetch the raw state history of the battery's capacity entity – run in executor.
-
-    ``(time, state, unit)`` in chronological order, the state in effect at ``start`` first
-    (stamped ``start``, as for ``_fetch_raw_energy_states``), including ``unavailable`` and
-    ``unknown`` states: a capacity that is not known is not a capacity (ADR-023 decision 6).
-    The unit is read from the attributes of the state itself, so a unit that changed is seen
-    (the one call asks for the attributes, which ``_fetch_raw_energy_states`` does not).
-    """
-    from homeassistant.components.recorder.history import (  # noqa: PLC0415
-        state_changes_during_period,
-    )
-
-    history_by_entity = state_changes_during_period(
-        hass, start, end, entity_id, no_attributes=False
-    )
-    return [
-        (s.last_changed, s.state, s.attributes.get("unit_of_measurement"))
-        for s in history_by_entity.get(entity_id, [])
-    ]
+    """The battery machine runs with the charge and discharge counters and the SoC sensor
+    (ADR-023 decision 2); the standby sensor and the other counters are not needed (battery
+    efficiency does not wait for standby)."""
+    return bool(charge_id(entry_options) and discharge_id(entry_options) and soc_id(entry_options))
 
 
 async def async_update_battery(
@@ -3437,23 +3402,20 @@ async def async_update_battery(
     window: timedelta = EFFICIENCY_CATCHUP_MAX,
     storage: Storage | None = None,
 ) -> ValleyState:
-    """Feed the valley machine the slots it has not seen (ADR-023 decisions 6, 9).
+    """Feed the battery machine the slots it has not seen (ADR-023 decisions 6, 9).
 
-    Call after the efficiency update, under the same lock: the derived power series it reads
-    are what the recent recalculation just wrote. The machine takes a slot only when it is
-    125 min old, so only the slots up to ``now - 125 min`` are read: the ones after
+    Call after the efficiency update, under the same lock. The machine takes a slot only when
+    it is 125 min old, so only the slots up to ``now - 125 min`` are read: the ones after
     ``state.last_slot``, and for a fresh state, or one that is further back than ``window``,
-    at most ``window`` back. A span that was open when the state is further back than that
-    is lost (the first slot after the gap is not the one after ``last_slot``, so the machine
-    resets its detection), never counted wrongly; what was measured stays. Nothing is read
+    at most ``window`` back. Episodes that were open when the state is further back than that
+    are lost (the first slot after the gap is not the one after ``last_slot``, so the machine
+    begins them again), never counted wrongly; what was measured stays. Nothing is read
     without a complete battery configuration or without new slots.
 
     Every slot of the range reaches the machine, with what the recorder has of it: a SoC
-    that is missing is a missing slot (a reset); a charge or discharge statistic that is
-    missing is not zero but absent (a span that contains it is dropped); the capacity is
-    that of the entity's state in the middle of the slot, in kWh (``capacity_by_slot``).
-    The raw states of the SoC sensor and of the two counters give the efficiency per band its
-    steps and energy (``soc_steps_by_slot``, ``counter_steps_by_slot``).
+    that is missing is a missing slot (episodes begin again). The raw states of the SoC sensor
+    and of the two counters give the efficiency per band its steps and energy
+    (``soc_steps_by_slot``, ``counter_steps_by_slot``).
     """
     if not battery_enabled(entry_options):
         return state
@@ -3469,23 +3431,11 @@ async def async_update_battery(
     # nothing before it that the machine could continue from.
     raw_start = first if state.last_slot is None else first - OUTAGE_BRIDGE
     raw_end = end + OUTAGE_BRIDGE
-    soc_entity, capacity_entity = soc_id(entry_options), capacity_id(entry_options)
+    soc_entity = soc_id(entry_options)
     charge_entity, discharge_entity = charge_id(entry_options), discharge_id(entry_options)
-    assert soc_entity and capacity_entity and charge_entity and discharge_entity
+    assert soc_entity and charge_entity and discharge_entity
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     soc_rows: dict[str, list[StatRow]] = await storage.statistics([soc_entity], first, end)
-    energy, _standby = await async_read_efficiency_energy(
-        hass,
-        entry_options,
-        first,
-        end,
-        only=(charge_entity, discharge_entity),
-        with_standby=False,
-        storage=storage,
-    )
-    capacity_states: list[tuple[datetime, str, str | None]] = await storage.capacity_states(
-        capacity_entity, first, end
-    )
     # A slot the recorder has no row for, or one without a mean, has no SoC: ``None``.
     soc: dict[datetime, float | None] = {
         row["start"]: row["mean"] for row in soc_rows.get(soc_entity, [])
@@ -3495,7 +3445,6 @@ async def async_update_battery(
     while cursor <= last:
         starts.append(cursor)
         cursor += slot_width
-    capacity = capacity_by_slot(capacity_states, starts)
     soc_raw: list[tuple[datetime, str]] = await storage.raw_states(soc_entity, raw_start, raw_end)
     steps = soc_steps_by_slot(soc_raw, starts)
     classes = await _classify_sensors(
@@ -3514,9 +3463,6 @@ async def async_update_battery(
         BatSlot(
             start=slot,
             soc=soc.get(slot),
-            charge_kwh=energy.get(slot, {}).get(charge_entity),
-            discharge_kwh=energy.get(slot, {}).get(discharge_entity),
-            capacity_kwh=capacity[slot],
             soc_level=steps[slot][0],
             soc_events=steps[slot][1],
             charge_level=counter_steps[charge_entity][slot][0],
@@ -3526,7 +3472,7 @@ async def async_update_battery(
         )
         for slot in starts
     ]
-    return valley_feed(state, slots, now, battery_hysteresis(entry_options))
+    return valley_feed(state, slots, now)
 
 
 async def async_rebuild_battery(
@@ -3535,7 +3481,7 @@ async def async_rebuild_battery(
     now: datetime,
     storage: Storage | None = None,
 ) -> ValleyState:
-    """Replay the valley machine from empty over the history window (ADR-023 decision 9).
+    """Replay the battery machine from empty over the history window (ADR-023 decision 9).
 
     Called after a history recalculation, like ``async_rebuild_efficiency`` and with the same
     window: ``min(max_history_days, recorder retention)``. The result is what a first start with
