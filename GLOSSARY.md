@@ -145,6 +145,11 @@ state of charge is inside a band, from when it comes back to the band's side of
 the band's bar until it passes the bar the other way. A closed episode is one
 measurement of the band. _Avoid_: Cycle (a cycle is a job run, ADR-014)
 
+**Crossing** (TASK-0051, not yet built): The state of charge going once through
+a whole band, from one bar to the other in one direction, with the energy the
+counters count meanwhile. A closed crossing shows how much energy a band's
+points hold.
+
 **Battery efficiency**: The discharge counter's energy divided by the charge
 counter's energy, measured in the episodes of the bands of the state of charge;
 the global value combines the bands inside the BMS's minimum and maximum state

@@ -65,7 +65,7 @@
 | TASK-0048-household-meter-inputs | Household import and export pickers, role checks, derived or smoothed series and their entities, formula signature (CAP-15, ADR-029 accepted 2026-11-13; human request 2026-11-13) | done | — | inline |
 | TASK-0049-household-consumption-power-sensor | `sensor.effy_household_consumption_now`: household import − export + system grid export + EPS output − system grid import, in W, clamped at 0 (CAP-15) | done | TASK-0048-household-meter-inputs | inline |
 | TASK-0050-household-consumption-energy-sensors | Household consumption today and total in kWh; the PV delta mechanism of ADR-027 generalised to any series (CAP-15) | done | TASK-0049-household-consumption-power-sensor | inline |
-| TASK-0051-calculated-battery-capacity-sensor | `sensor.effy_battery_capacity_calculated`: the capacity the swings between valley and peak imply (a two-unknown fit with the loss per kWh moved), shown next to the declared one; measured 87 % and 68 % of the declared capacity (CAP-9; human request 2026-12-04; not released, four open decisions) | open | — | — |
+| TASK-0051-calculated-battery-capacity-sensor | `sensor.effy_battery_capacity_calculated`: the capacity the crossings of the SoC bands imply (a two-unknown fit with the loss per kWh moved; the span method and the capacity entity are gone, so it is the one capacity figure); measured 87 % and 68 % of the old declared capacity (CAP-9; human request 2026-12-04, reworked to bands 2026-12-06; not released, five open decisions) | open | — | — |
 
 CAP-12 tasks (TASK-0039 to TASK-0044, approved at Gate 2 on 2026-11-06; ADR-026
 accepted): strictly sequential, in the order of the numbering. Shared files
