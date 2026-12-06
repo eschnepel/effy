@@ -312,7 +312,7 @@ class TestRuns:
         assert (first.num * 0.95**0.5 + 0.37) == pytest.approx(second.num)
 
     def test_an_estimate_above_one_is_published_as_it_is(self) -> None:
-        # no cap (ADR-023 decision 6): out is larger than the net input, e.g. the
+        # no cap (ADR-023 decision 7): out is larger than the net input, e.g. the
         # standby power is overestimated; the value shows it instead of hiding it
         state = feed([charge_slot(i, 0.30, 0.31) for i in range(5)])
         assert state.charge.value == pytest.approx(0.31 / (0.30 - STANDBY))
@@ -395,7 +395,7 @@ class TestFeed:
 
 
 class TestTheSmearOfALateTick:
-    """ADR-023 Amendment 2026-11-04: the data of 2026-11-03/04. A counter that ticks 10 Wh
+    """ADR-023 decision 4: the data of 2026-11-03/04. A counter that ticks 10 Wh
     after a long idle time is redistributed back over up to two hours: a flow of a few Wh
     per slot in a counter that does not flow, or in both counters of a run that does not
     exist."""

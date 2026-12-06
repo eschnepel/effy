@@ -195,7 +195,7 @@ from .calculation import (
     IntegralStep,
     LevelSteps,
     RunState,
-    ValleyState,
+    BatteryState,
     DrainBreak,
     DrainPeak,
     DrainSeen,
@@ -228,7 +228,7 @@ from .calculation import (
     split_eps_readings,
     trapezoidal_jump_windows,
     trapezoidal_slot_contributions,
-    valley_feed,
+    battery_feed,
     weighted_share,
 )
 from .const import (
@@ -3249,7 +3249,7 @@ async def async_read_counter_resolution(
     storage: Storage | None = None,
 ) -> dict[str, float]:
     """The smallest jump (kWh) of each energy-family counter of the efficiency machine in
-    ``[start, end)`` (ADR-023 Amendment 2026-11-04). A counter that did not jump, or a
+    ``[start, end)`` (ADR-023 decision 4). A counter that did not jump, or a
     power-family one, is absent: its resolution is not known."""
     roles = efficiency_roles(entry_options)
     counters = [
@@ -3397,11 +3397,11 @@ def battery_enabled(entry_options: dict[str, Any]) -> bool:
 async def async_update_battery(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
-    state: ValleyState,
+    state: BatteryState,
     now: datetime,
     window: timedelta = EFFICIENCY_CATCHUP_MAX,
     storage: Storage | None = None,
-) -> ValleyState:
+) -> BatteryState:
     """Feed the battery machine the slots it has not seen (ADR-023 decisions 6, 9).
 
     Call after the efficiency update, under the same lock. The machine takes a slot only when
@@ -3472,7 +3472,7 @@ async def async_update_battery(
         )
         for slot in starts
     ]
-    return valley_feed(state, slots, now)
+    return battery_feed(state, slots, now)
 
 
 async def async_rebuild_battery(
@@ -3480,7 +3480,7 @@ async def async_rebuild_battery(
     entry_options: dict[str, Any],
     now: datetime,
     storage: Storage | None = None,
-) -> ValleyState:
+) -> BatteryState:
     """Replay the battery machine from empty over the history window (ADR-023 decision 9).
 
     Called after a history recalculation, like ``async_rebuild_efficiency`` and with the same
@@ -3490,7 +3490,7 @@ async def async_rebuild_battery(
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     return await async_update_battery(
-        hass, entry_options, ValleyState(), now, window=window, storage=storage
+        hass, entry_options, BatteryState(), now, window=window, storage=storage
     )
 
 

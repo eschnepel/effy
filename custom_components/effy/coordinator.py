@@ -132,7 +132,7 @@ from .calculation import (
     DrainState,
     LossDistribution,
     RunState,
-    ValleyState,
+    BatteryState,
     band_efficiency,
     drain_keep_estimate,
     drain_seed_estimate,
@@ -142,8 +142,8 @@ from .calculation import (
     run_keep_estimates,
     run_seed_estimates,
     run_state_from_restore,
-    valley_keep_estimate,
-    valley_state_from_restore,
+    battery_keep_estimate,
+    battery_state_from_restore,
 )
 from .const import (
     CONF_DEBUG_EXPORT,
@@ -229,8 +229,8 @@ EntityUpdateCallback = Callable[[float | None, str | None], None]
 StandbyCallback = Callable[[DrainState], None]
 # The efficiency machine's state after every slot job (ADR-023 decision 9).
 EfficiencyCallback = Callable[[RunState], None]
-# The valley machine's state after every slot job (ADR-023 decision 9).
-BatteryCallback = Callable[[ValleyState], None]
+# The battery machine's state after every slot job (ADR-023 decision 9).
+BatteryCallback = Callable[[BatteryState], None]
 # A PV delta integral after it changed: a booking, the midnight or the base (ADR-027 decision 3).
 DeltaIntegralCallback = Callable[[DeltaIntegral], None]
 
@@ -375,11 +375,11 @@ class EffyCoordinator:
         # Efficiency machine (ADR-023): ``None`` until an efficiency sensor restored.
         self._efficiency_state: RunState | None = None
         self._efficiency_subscribers: list[EfficiencyCallback] = []
-        # Valley machine (ADR-023): ``None`` until a battery sensor restored.
+        # Battery machine (ADR-023): ``None`` until a battery sensor restored.
         self._soc_id: str | None = soc_id(entry.options)
         self._min_soc_id: str | None = min_soc_id(entry.options)
         self._max_soc_id: str | None = max_soc_id(entry.options)
-        self._battery_state: ValleyState | None = None
+        self._battery_state: BatteryState | None = None
         self._battery_subscribers: list[BatteryCallback] = []
         # Whether the estimates that were missing have been looked for in the recorder.
         self._estimates_recovered = False
@@ -501,7 +501,7 @@ class EffyCoordinator:
         return bool(self._charge_id and self._discharge_id and self._soc_id)
 
     @property
-    def battery_state(self) -> ValleyState | None:
+    def battery_state(self) -> BatteryState | None:
         """The battery machine's state, ``None`` before a sensor restored (ADR-023)."""
         return self._battery_state
 
@@ -518,7 +518,7 @@ class EffyCoordinator:
             return None
         return value if math.isfinite(value) else None
 
-    def battery_efficiency(self, state: ValleyState | None) -> float | None:
+    def battery_efficiency(self, state: BatteryState | None) -> float | None:
         """The global battery efficiency (a fraction) of ``state``: the combination of the SoC
         bands inside the BMS's current minimum and maximum (a limit that has no number is no
         limit)."""
@@ -533,9 +533,12 @@ class EffyCoordinator:
         entity_ids = [i for i in (self._min_soc_id, self._max_soc_id) if i]
         if not entity_ids:
             return lambda: None
-        return async_track_state_change_event(self._hass, entity_ids, lambda _event: cb())
+        unsubscribe: Callable[[], None] = async_track_state_change_event(
+            self._hass, entity_ids, lambda _event: cb()
+        )
+        return unsubscribe
 
-    def restore_battery(self, data: Mapping[str, Any] | None) -> ValleyState:
+    def restore_battery(self, data: Mapping[str, Any] | None) -> BatteryState:
         """Start the battery machine from the data a sensor restored (ADR-023 decision 9).
 
         Every battery sensor stores the whole machine dump, so with two sensors the
@@ -543,7 +546,7 @@ class EffyCoordinator:
         or missing data starts from nothing: the first feed then replays at most 3 days.
         Returns the state it starts from; from now on slot jobs feed it.
         """
-        restored = valley_state_from_restore(data) if data else None
+        restored = battery_state_from_restore(data) if data else None
         current = self._battery_state
         if restored is not None and (
             current is None
@@ -552,7 +555,7 @@ class EffyCoordinator:
         ):
             self._battery_state = restored
         elif current is None:
-            self._battery_state = ValleyState()
+            self._battery_state = BatteryState()
         assert self._battery_state is not None
         return self._battery_state
 
@@ -1195,7 +1198,7 @@ class EffyCoordinator:
         """Seed the estimates that are missing with the sensors' last recorded values.
 
         An estimate that a restore did not bring back (its state was lost to an empty
-        rebuild, ADR-018 and ADR-023 Amendments 2026-11-29) is still in the recorder, because
+        rebuild, ADR-018 and ADR-023 decision 9) is still in the recorder, because
         the sensors are recorded. Looked for once per start and after a history rebuild, with
         the recalculation lock held; a recorder that has nothing leaves the sensors as they
         are, and a failure is logged and tried again at the next job.
@@ -1284,7 +1287,7 @@ class EffyCoordinator:
             cb(new_state)
 
     async def _async_update_battery(self, now: datetime) -> None:
-        """Feed the valley machine and tell its sensors (ADR-023).
+        """Feed the battery machine and tell its sensors (ADR-023).
 
         Called with the recalculation lock held, after the efficiency update: the statistics
         both of them wrote are what the machine reads. Does nothing without the full battery
@@ -1450,7 +1453,7 @@ class EffyCoordinator:
             f", left out for size: {', '.join(outcome.omitted)}" if outcome.omitted else "",
         )
 
-    def _note_rebuild(self, name: str, state: DrainState | RunState | ValleyState) -> None:
+    def _note_rebuild(self, name: str, state: DrainState | RunState | BatteryState) -> None:
         """What a rebuild produced, for the export's ``result``: where it began, what it counted."""
         if self._pending_export is None:
             return
@@ -1528,7 +1531,7 @@ class EffyCoordinator:
             cb(rebuilt)
 
     async def _async_rebuild_battery(self) -> None:
-        """Reset the valley machine and replay it over the history window (ADR-023).
+        """Reset the battery machine and replay it over the history window (ADR-023).
 
         Called by the history recalculation's caller with the recalculation lock held, after
         the efficiency rebuild. Does nothing without the full battery configuration or before
@@ -1547,7 +1550,7 @@ class EffyCoordinator:
             _LOGGER.exception("Effy: rebuilding the battery efficiency failed")
             return
         self._note_rebuild("battery", rebuilt)
-        rebuilt = valley_keep_estimate(rebuilt, self._battery_state)
+        rebuilt = battery_keep_estimate(rebuilt, self._battery_state)
         self._battery_state = rebuilt
         for cb in list(self._battery_subscribers):
             cb(rebuilt)

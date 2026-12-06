@@ -130,10 +130,10 @@ series of the EPS sensor shows activity in both directions with no change to
 that reading ◇ (a test pins it, for a negative value in particular). The EPS
 sensor is not one of the four counters, so, like a PV input, an active EPS
 sensor makes a slot impure (ADR-023 decision 4, `classify_slot`), is exempt from
-the 5 % significance rule (ADR-023 Amendment 2026-11-04) and breaks a drain
-interval (ADR-018 decision 3). The efficiency formulas and the standby machine
-are not touched (human). The EPS sensor is never a drain source: it is not a BMS
-input (ADR-018 decision 2).
+the 5 % significance rule (ADR-023 decision 4) and breaks a drain interval
+(ADR-018 decision 3). The efficiency formulas and the standby machine are not
+touched (human). The EPS sensor is never a drain source: it is not a BMS input
+(ADR-018 decision 2).
 
 Consequence, stated for the user: with an EPS load that never pauses, the
 standby and efficiency sensors stop updating, because no slot is quiet and none

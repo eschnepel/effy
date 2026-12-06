@@ -78,12 +78,12 @@ def _band(value: float) -> Any:
 
 
 def test_the_battery_keeps_the_old_bands_the_replay_measured_nothing_in() -> None:
-    old = calc.ValleyState(bands=(_band(0.9), _band(0.8), *calc.ValleyState().bands[2:]))
-    rebuilt = calc.ValleyState(
-        last_slot=SLOT, bands=(calc.BandEstimate(), _band(0.7), *calc.ValleyState().bands[2:])
+    old = calc.BatteryState(bands=(_band(0.9), _band(0.8), *calc.BatteryState().bands[2:]))
+    rebuilt = calc.BatteryState(
+        last_slot=SLOT, bands=(calc.BandEstimate(), _band(0.7), *calc.BatteryState().bands[2:])
     )
-    kept = calc.valley_keep_estimate(rebuilt, old)
+    kept = calc.battery_keep_estimate(rebuilt, old)
     assert kept.bands[0] is old.bands[0] and kept.bands[1] is rebuilt.bands[1]
     assert kept.last_slot == SLOT
-    assert calc.valley_keep_estimate(rebuilt, None) is rebuilt
-    assert calc.valley_keep_estimate(old, old) is old
+    assert calc.battery_keep_estimate(rebuilt, None) is rebuilt
+    assert calc.battery_keep_estimate(old, old) is old

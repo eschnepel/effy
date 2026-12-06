@@ -250,8 +250,8 @@ class _FakeCoordinator:
 
     def restore_battery(self, data: Any) -> Any:
         self.battery_restore_calls.append(data)
-        restored = _calc.valley_state_from_restore(data) if data else None
-        self.battery_state = restored if restored is not None else _calc.ValleyState()
+        restored = _calc.battery_state_from_restore(data) if data else None
+        self.battery_state = restored if restored is not None else _calc.BatteryState()
         return self.battery_state
 
     def subscribe_efficiency(self, cb: Callable[[Any], None]) -> Callable[[], None]:
@@ -316,14 +316,14 @@ def _machine(charge: float | None = 0.9512, discharge: float | None = 0.8801) ->
     )
 
 
-def _valley(value: float | None = 0.9) -> Any:
+def _battery(value: float | None = 0.9) -> Any:
     if value is None:
-        return _calc.ValleyState()
-    bands = list(_calc.ValleyState().bands)
+        return _calc.BatteryState()
+    bands = list(_calc.BatteryState().bands)
     bands[10] = _calc.BandEstimate(
         ratio=_calc.DecayedRatio(num=value, den=1.0), counted_kwh=42.34567, episodes=6
     )
-    return _calc.ValleyState(
+    return _calc.BatteryState(
         bands=tuple(bands),
         last_slot=datetime(2026, 1, 11, 5, 0, tzinfo=UTC),
         first_slot=datetime(2026, 1, 10, 5, 0, tzinfo=UTC),
@@ -534,7 +534,7 @@ class TestBatteryAndRoundtripSensors:
         assert entity._attr_state_class == "measurement"
         assert not hasattr(entity, "_attr_device_class")
         assert entity.available is False and entity.native_value is None
-        entity._machine = _valley()
+        entity._machine = _battery()
         assert entity.available and entity.native_value == 90.0
         assert entity.extra_state_attributes == {
             "first_processed_slot": "2026-01-10T05:00:00+00:00",
@@ -546,11 +546,11 @@ class TestBatteryAndRoundtripSensors:
 
     def test_battery_sensor_shows_the_bands_with_their_episodes(self) -> None:
         entity = _sensor.EffyBatteryEfficiencySensor(object(), _Entry(), _FakeCoordinator())
-        bands = list(_calc.ValleyState().bands)
+        bands = list(_calc.BatteryState().bands)
         bands[5] = _calc.BandEstimate(
             ratio=_calc.DecayedRatio(num=0.87654, den=1.0), counted_kwh=12.34567, episodes=7
         )
-        entity._machine = replace(_valley(), bands=tuple(bands))
+        entity._machine = replace(_battery(), bands=tuple(bands))
         attributes = entity.extra_state_attributes
         assert attributes["efficiency_per_band"] == {
             **dict.fromkeys(_BAND_LABELS),
@@ -565,7 +565,7 @@ class TestBatteryAndRoundtripSensors:
     def test_roundtrip_is_the_product_of_the_three_published_percent_values(self) -> None:
         coordinator = _FakeCoordinator()
         coordinator.efficiency_state = _machine()
-        coordinator.battery_state = _valley()
+        coordinator.battery_state = _battery()
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         assert entity.entity_id == "sensor.effy_roundtrip_efficiency"
         assert entity.unique_id == "entry1_roundtrip_efficiency"
@@ -575,19 +575,19 @@ class TestBatteryAndRoundtripSensors:
     def test_roundtrip_is_unavailable_when_any_component_is_unavailable(self) -> None:
         coordinator = _FakeCoordinator(standby_estimate=None)
         coordinator.efficiency_state = _machine()
-        coordinator.battery_state = _valley()
+        coordinator.battery_state = _battery()
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         assert entity.available is False and entity.native_value is None
         coordinator.standby_state = _calc.DrainState(estimate=20.0)
         entity._standby = coordinator.standby_state
-        entity._battery_machine = _valley(None)
+        entity._battery_machine = _battery(None)
         assert entity.available is False and entity.native_value is None
 
     @pytest.mark.asyncio
-    async def test_battery_sensor_restores_the_valley_machine_and_publishes_it(self) -> None:
+    async def test_battery_sensor_restores_the_battery_machine_and_publishes_it(self) -> None:
         coordinator = _FakeCoordinator(standby_estimate=None)
         entity = _sensor.EffyBatteryEfficiencySensor(object(), _Entry(), coordinator)
-        dump = _calc.valley_restore_data(_valley())
+        dump = _calc.battery_restore_data(_battery())
         entity.restored = dump
         await entity.async_added_to_hass()
         assert coordinator.battery_restore_calls == [dump]
@@ -604,7 +604,7 @@ class TestBatteryAndRoundtripSensors:
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         data = {
             "efficiency": _calc.run_restore_data(_machine()),
-            "battery": _calc.valley_restore_data(_valley()),
+            "battery": _calc.battery_restore_data(_battery()),
         }
         entity.restored = data
         await entity.async_added_to_hass()
@@ -637,20 +637,20 @@ class TestBatteryAndRoundtripSensors:
     def test_battery_without_an_estimate_has_no_attributes_and_nothing_to_restore(self) -> None:
         entity = _sensor.EffyBatteryEfficiencySensor(object(), _Entry(), _FakeCoordinator())
         assert entity.extra_restore_state_data is None  # no machine restored yet
-        entity._machine = _valley(None)
+        entity._machine = _battery(None)
         assert entity.extra_state_attributes is None
 
     def test_roundtrip_attributes_follow_the_battery_spans(self) -> None:
         coordinator = _FakeCoordinator()
         coordinator.efficiency_state = _machine()
-        coordinator.battery_state = _valley()
+        coordinator.battery_state = _battery()
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         assert entity.extra_state_attributes == {
             "last_counted_value": 75.3,
             "first_processed_slot": "2026-01-10T05:00:00+00:00",
             "last_processed_slot": "2026-01-11T05:00:00+00:00",
         }
-        entity._battery_machine = _valley(None)
+        entity._battery_machine = _battery(None)
         assert entity.extra_state_attributes is None
 
     @pytest.mark.parametrize(
@@ -677,7 +677,7 @@ class TestBatteryAndRoundtripSensors:
 
         coordinator = _FakeCoordinator()
         coordinator.efficiency_state = replace(_machine(), first_slot=run_first)
-        coordinator.battery_state = replace(_valley(), first_slot=battery_first)
+        coordinator.battery_state = replace(_battery(), first_slot=battery_first)
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         attributes = entity.extra_state_attributes
         assert attributes is not None and attributes["first_processed_slot"] == expected
@@ -690,7 +690,7 @@ class TestBatteryAndRoundtripSensors:
         attributes = charge.extra_state_attributes
         assert attributes is not None and attributes["first_processed_slot"] is None
         battery = _sensor.EffyBatteryEfficiencySensor(object(), _Entry(), _FakeCoordinator())
-        battery._machine = replace(_valley(), first_slot=None)
+        battery._machine = replace(_battery(), first_slot=None)
         attributes = battery.extra_state_attributes
         assert attributes is not None and attributes["first_processed_slot"] is None
 
@@ -705,7 +705,7 @@ class TestBatteryAndRoundtripSensors:
         coordinator = _FakeCoordinator(standby_estimate=None)
         entity = _sensor.EffyBatteryEfficiencySensor(object(), _Entry(), coordinator)
         await entity.async_added_to_hass()
-        coordinator.battery_subscribers[0](_valley())
+        coordinator.battery_subscribers[0](_battery())
         assert entity.writes == 1 and entity.native_value == 90.0
 
     @pytest.mark.asyncio
@@ -724,7 +724,7 @@ class TestBatteryAndRoundtripSensors:
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         await entity.async_added_to_hass()
         coordinator.subscribers[0](_machine())
-        coordinator.battery_subscribers[0](_valley())
+        coordinator.battery_subscribers[0](_battery())
         assert entity.writes == 2 and entity.available is False  # standby still missing
         coordinator.standby_subscribers[0](_calc.DrainState(estimate=18.0))
         assert entity.writes == 3 and entity.native_value == 75.3
@@ -737,14 +737,14 @@ class TestBatteryAndRoundtripSensors:
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         await entity.async_added_to_hass()
         coordinator.subscribers[0](_machine())
-        coordinator.battery_subscribers[0](_valley())
+        coordinator.battery_subscribers[0](_battery())
         assert entity.native_value == 75.3
-        # the rebuild notifies the efficiency machine, then the valley machine
+        # the rebuild notifies the efficiency machine, then the battery machine
         coordinator.subscribers[0](_machine(charge=0.9, discharge=0.8))
-        coordinator.battery_subscribers[0](_valley(0.85))
+        coordinator.battery_subscribers[0](_battery(0.85))
         assert entity.native_value == 61.2
         # a rebuild that found no span leaves the roundtrip unavailable, not stale
-        coordinator.battery_subscribers[0](_valley(None))
+        coordinator.battery_subscribers[0](_battery(None))
         assert entity.available is False and entity.native_value is None
 
     @pytest.mark.asyncio

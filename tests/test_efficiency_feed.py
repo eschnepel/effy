@@ -239,7 +239,7 @@ class TestTheWholeChain:
         state, _standby, _world_ = await _baseline(monkeypatch)
         assert state.charge.counted_runs == 1 and state.discharge.counted_runs == 1
         # the idle counters' redistributed ticks are a small share of the flow and do not
-        # make a slot impure (ADR-023 Amendment 2026-11-04): all but the edges of 9 kWh of
+        # make a slot impure (ADR-023 decision 4): all but the edges of 9 kWh of
         # grid import count
         assert 7.0 < state.charge.counted_kwh < 9.0
         assert 5.0 < state.discharge.counted_kwh < 7.5

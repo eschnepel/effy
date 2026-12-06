@@ -380,8 +380,8 @@ _battery_raise_next: list[bool] = [False]
 
 def _marked_battery(count: int, **fields: Any) -> Any:
     """A battery state that carries a call counter in the episodes of its first band."""
-    bands = (_calc_mod.BandEstimate(episodes=count), *_calc_mod.ValleyState().bands[1:])
-    return _calc_mod.ValleyState(bands=bands, **fields)
+    bands = (_calc_mod.BandEstimate(episodes=count), *_calc_mod.BatteryState().bands[1:])
+    return _calc_mod.BatteryState(bands=bands, **fields)
 
 
 def _battery_marker(state: Any) -> int:
@@ -2141,7 +2141,7 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         bands = [_calc_mod.BandEstimate()] * _calc_mod.EFFICIENCY_BAND_COUNT
         bands[0] = _calc_mod.BandEstimate(ratio=_calc_mod.DecayedRatio(5.0, 10.0), episodes=1)
         bands[4] = _calc_mod.BandEstimate(ratio=_calc_mod.DecayedRatio(8.0, 10.0), episodes=1)
-        state = _calc_mod.ValleyState(bands=tuple(bands))
+        state = _calc_mod.BatteryState(bands=tuple(bands))
         coord = self._battery_coordinator(min_soc_sensor="sensor.min", max_soc_sensor="sensor.max")
         limits = {"sensor.min": "unavailable", "sensor.max": "100"}
         coord._hass.states = SimpleNamespace(
@@ -2370,33 +2370,33 @@ class TestBatteryRestore(_BatteryBase):
     def test_restoring_gives_the_catch_up_its_starting_state(self) -> None:
         coord = self._battery_coordinator(restored=False)
         calc = _calc_mod
-        state = calc.ValleyState(last_slot=_ts(11, 0))
-        restored = coord.restore_battery(calc.valley_restore_data(state))
+        state = calc.BatteryState(last_slot=_ts(11, 0))
+        restored = coord.restore_battery(calc.battery_restore_data(state))
         assert restored == state and coord.battery_state is restored
 
     def test_unusable_data_starts_from_nothing(self) -> None:
         for data in ({"last_slot": "x"}, {}, None):
             coord = self._battery_coordinator(restored=False)
-            assert coord.restore_battery(data) == _calc_mod.ValleyState()
+            assert coord.restore_battery(data) == _calc_mod.BatteryState()
 
     def test_two_sensors_restoring_the_same_machine_keep_the_later_dump(self) -> None:
         calc = _calc_mod
-        early = calc.ValleyState(last_slot=_ts(10, 0))
-        late = calc.ValleyState(last_slot=_ts(11, 0))
+        early = calc.BatteryState(last_slot=_ts(10, 0))
+        late = calc.BatteryState(last_slot=_ts(11, 0))
         for first, second in ((early, late), (late, early)):
             coord = self._battery_coordinator(restored=False)
-            coord.restore_battery(calc.valley_restore_data(first))
-            coord.restore_battery(calc.valley_restore_data(second))
+            coord.restore_battery(calc.battery_restore_data(first))
+            coord.restore_battery(calc.battery_restore_data(second))
             assert coord.battery_state == late
         # a sensor that restored nothing first does not keep a later one's dump out
         coord = self._battery_coordinator(restored=False)
         coord.restore_battery(None)
-        assert coord.battery_state == calc.ValleyState()
-        coord.restore_battery(calc.valley_restore_data(late))
+        assert coord.battery_state == calc.BatteryState()
+        coord.restore_battery(calc.battery_restore_data(late))
         assert coord.battery_state == late
         # a sensor with nothing to restore does not throw away what another restored
         coord = self._battery_coordinator(restored=False)
-        coord.restore_battery(calc.valley_restore_data(late))
+        coord.restore_battery(calc.battery_restore_data(late))
         coord.restore_battery(None)
         assert coord.battery_state == late
 
@@ -2409,7 +2409,7 @@ class TestBatteryRestore(_BatteryBase):
 
 
 class TestBatteryRebuildAfterHistory(_BatteryBase):
-    """The valley machine replays fully after a history recalculation (ADR-023 decision 9)."""
+    """The battery machine replays fully after a history recalculation (ADR-023 decision 9)."""
 
     @staticmethod
     def _full_result() -> None:
@@ -3004,7 +3004,7 @@ class TestWhatTheHistoryButtonRebuilds(_BatteryBase):
 
 class TestRecoveryOfLostEstimates(_BatteryBase):
     """An estimate that was lost (an empty rebuild took it, or a restart found nothing) comes
-    back from what the recorder holds of the sensors (ADR-018, ADR-023 Amendments 2026-11-29)."""
+    back from what the recorder holds of the sensors (ADR-018, ADR-023 decision 9)."""
 
     _MEANS = {"standby": 1.7, "charging": 93.0, "discharging": 98.3, "battery": 89.2}
 
@@ -3059,7 +3059,7 @@ class TestRecoveryOfLostEstimates(_BatteryBase):
             charge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
             discharge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
         )
-        coord._battery_state = _calc_mod.ValleyState()
+        coord._battery_state = _calc_mod.BatteryState()
         await coord._async_recover_estimates(_ts(9, 0))
         assert _recorded_means_calls == []
 

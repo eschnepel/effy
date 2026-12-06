@@ -343,7 +343,7 @@ class TestOptionsFlowHook:
             assert _keys(form)[PV].description == {"suggested_value": [expected]}
 
     def test_the_options_flow_reloads_the_entry_itself(self) -> None:
-        # ADR-023 decision 1 / Open decision 3, from the source of Home Assistant 2026.10.4:
+        # ADR-023 decision 1, from the source of Home Assistant 2026.10.4:
         # saving reloads the entry, also one whose setup failed (it has no listeners left);
         # Effy therefore has no update listener (HA forbids both together).
         assert issubclass(_config_flow.EffyOptionsFlow, _OptionsFlowWithReload)

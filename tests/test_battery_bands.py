@@ -24,18 +24,18 @@ import pytest
 _calc_path = (
     Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
 )
-_spec = importlib.util.spec_from_file_location("effy_calculation_valley_spans", _calc_path)
+_spec = importlib.util.spec_from_file_location("effy_calculation_battery_bands", _calc_path)
 assert _spec is not None and _spec.loader is not None
 _calculation: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_valley_spans"] = _calculation
+sys.modules["effy_calculation_battery_bands"] = _calculation
 _spec.loader.exec_module(_calculation)
 
 BatSlot = _calculation.BatSlot
-ValleyState = _calculation.ValleyState
-valley_step = _calculation.valley_step
-valley_feed = _calculation.valley_feed
-valley_restore_data = _calculation.valley_restore_data
-valley_state_from_restore = _calculation.valley_state_from_restore
+BatteryState = _calculation.BatteryState
+battery_step = _calculation.battery_step
+battery_feed = _calculation.battery_feed
+battery_restore_data = _calculation.battery_restore_data
+battery_state_from_restore = _calculation.battery_state_from_restore
 DecayedRatio = _calculation.DecayedRatio
 EFF_VALIDATION_DELAY: timedelta = _calculation.EFF_VALIDATION_DELAY
 
@@ -74,13 +74,13 @@ def series(socs: Sequence[float | None], start: int = 0) -> list[Any]:
 
 
 def feed(slots: list[Any], state: Any = None, now: datetime = LATE) -> Any:
-    return valley_feed(state if state is not None else ValleyState(), slots, now)
+    return battery_feed(state if state is not None else BatteryState(), slots, now)
 
 
 def step_by_step(slots: list[Any]) -> Any:
-    state = ValleyState()
+    state = BatteryState()
     for slot in slots:
-        state = valley_step(state, slot)
+        state = battery_step(state, slot)
     return state
 
 
@@ -149,7 +149,7 @@ def episodes(state: Any, index: int) -> Any:
 
 
 def dump(state: Any) -> Any:
-    return json.loads(json.dumps(valley_restore_data(state)))
+    return json.loads(json.dumps(battery_restore_data(state)))
 
 
 class TestThePureModule:
@@ -162,8 +162,8 @@ class TestThePureModule:
 class TestTheSlots:
     def test_a_slot_at_or_before_the_last_processed_one_is_ignored(self) -> None:
         state = feed(series([50.0, 40.0, 30.0]))
-        assert valley_step(state, bat(2, 99.0)) is state
-        assert valley_step(state, bat(0, 99.0)) is state
+        assert battery_step(state, bat(2, 99.0)) is state
+        assert battery_step(state, bat(0, 99.0)) is state
 
     def test_a_slot_without_a_mean_is_taken_and_begins_the_episodes_again(self) -> None:
         before = feed(walk()[:12])
@@ -177,11 +177,11 @@ class TestTheSlots:
         slots = walk()
         before = feed(slots[:12])
         assert any(run.open for run in before.band_runs)
-        after = valley_step(before, slots[13])  # slot 12 is missing
+        after = battery_step(before, slots[13])  # slot 12 is missing
         assert after.last_slot == when(13)
         assert after.bands == before.bands
         # the episodes began again from the level the slot starts with
-        alone = valley_step(ValleyState(), slots[13])
+        alone = battery_step(BatteryState(), slots[13])
         assert after.band_runs == alone.band_runs and after.band_soc == alone.band_soc
 
     def test_the_slot_after_a_reset_starts_the_episodes_from_its_own_level(self) -> None:
@@ -238,9 +238,9 @@ class TestTheFeed:
     def test_the_states_are_values_the_input_is_never_changed(self) -> None:
         slots = self._world()
         before = feed(slots[:20])
-        snapshot = valley_restore_data(before)
+        snapshot = battery_restore_data(before)
         feed(slots, before)
-        assert valley_restore_data(before) == snapshot
+        assert battery_restore_data(before) == snapshot
 
 
 class TestFirstSlot:
@@ -260,22 +260,22 @@ class TestFirstSlot:
 
     def test_a_slot_already_taken_or_older_does_not_set_it(self) -> None:
         state = feed(series([50.0], start=5))
-        assert valley_step(state, bat(5, 50.0)) is state
-        assert valley_step(state, bat(2, 50.0)).first_slot == when(5)
+        assert battery_step(state, bat(5, 50.0)) is state
+        assert battery_step(state, bat(2, 50.0)).first_slot == when(5)
 
     def test_it_is_saved_and_restored(self) -> None:
         state = feed(series([50.0, 45.0, 40.0], start=4))
         data = dump(state)
         assert data["first_slot"] == when(4).isoformat()
-        restored = valley_state_from_restore(data)
+        restored = battery_state_from_restore(data)
         assert restored is not None and restored.first_slot == when(4)
 
     def test_data_saved_before_the_field_existed_restores_without_it(self) -> None:
         data = dump(feed(series([50.0, 45.0], start=4)))
         del data["first_slot"]
-        restored = valley_state_from_restore(data)
+        restored = battery_state_from_restore(data)
         assert restored is not None and restored.first_slot is None
-        assert valley_step(restored, bat(9, 50.0)).first_slot == when(9)
+        assert battery_step(restored, bat(9, 50.0)).first_slot == when(9)
 
 
 @pytest.mark.usefixtures("ten_point_bands")
@@ -453,7 +453,7 @@ class TestEfficiencyPerBand:
         for cut in range(1, len(slots)):
             half = feed(slots[:cut])
             open_cuts += any(run.open for run in half.band_runs)
-            restored = valley_state_from_restore(dump(half))
+            restored = battery_state_from_restore(dump(half))
             assert restored == half, cut
             assert feed(slots[cut:], restored) == whole, cut
         assert open_cuts > 5  # the cuts include the middle of episodes
@@ -480,7 +480,7 @@ class TestEfficiencyPerBand:
             last_drop="missing_energy",
             band_open={"start": "x"},
         )
-        assert valley_state_from_restore(data) == state
+        assert battery_state_from_restore(data) == state
 
     def test_data_saved_before_the_episodes_existed_restores_with_what_it_has(self) -> None:
         state = feed(walk())
@@ -489,15 +489,15 @@ class TestEfficiencyPerBand:
         data["band_open"] = {"start": "x"}  # the interval of the earlier method: ignored
         for band in data["bands"]:
             del band["episodes"]
-        restored = valley_state_from_restore(data)
+        restored = battery_state_from_restore(data)
         assert restored is not None
         assert restored.band_runs == NO_RUNS and restored.band_soc is None
         assert [b.ratio for b in restored.bands] == [b.ratio for b in state.bands]
         assert [b.episodes for b in restored.bands] == [0] * 10
         data = dump(state)
         del data["bands"]
-        restored = valley_state_from_restore(data)
-        assert restored is not None and restored.bands == ValleyState().bands
+        restored = battery_state_from_restore(data)
+        assert restored is not None and restored.bands == BatteryState().bands
         assert restored.band_runs == state.band_runs
 
     @pytest.mark.parametrize(
@@ -528,7 +528,7 @@ class TestEfficiencyPerBand:
         assert any(run.open for run in state.band_runs)
         data = dump(state)
         mutate(data)
-        restored = valley_state_from_restore(data)
+        restored = battery_state_from_restore(data)
         assert restored is not None
         assert restored.band_runs == NO_RUNS and restored.band_soc is None
         assert restored.bands == state.bands and restored.last_slot == state.last_slot
@@ -544,11 +544,11 @@ class TestEfficiencyPerBand:
         self, mutate: Callable[[dict[str, Any]], Any]
     ) -> None:
         state = feed(walk())
-        assert state.bands != ValleyState().bands
+        assert state.bands != BatteryState().bands
         data = dump(state)
         mutate(data)
-        restored = valley_state_from_restore(data)
-        assert restored is not None and restored.bands == ValleyState().bands
+        restored = battery_state_from_restore(data)
+        assert restored is not None and restored.bands == BatteryState().bands
 
     @pytest.mark.parametrize(
         "mutate",
@@ -568,7 +568,7 @@ class TestEfficiencyPerBand:
         assert state.bands[5].episodes == 1 and state.bands[4].episodes == 1
         data = dump(state)
         mutate(data)
-        restored = valley_state_from_restore(data)
+        restored = battery_state_from_restore(data)
         assert restored is not None
         assert restored.bands[4] == _calculation.BandEstimate()
         assert restored.bands[5] == state.bands[5]
@@ -587,21 +587,21 @@ class TestEfficiencyPerBand:
     ) -> None:
         data = dump(feed(walk()[:12]))
         mutate(data)
-        assert valley_state_from_restore(data) is None
+        assert battery_state_from_restore(data) is None
 
     def test_a_state_that_has_processed_nothing_has_nothing_to_continue_from(self) -> None:
-        assert valley_state_from_restore(dump(ValleyState())) is None  # a start is the same
+        assert battery_state_from_restore(dump(BatteryState())) is None  # a start is the same
 
     def test_a_replay_keeps_the_bands_it_measured_nothing_in(self) -> None:
         old = feed(flow([(0, 45), (7, 55), (17, 45)], 5))
         rebuilt = feed(flow([(0, 35), (7, 25), (17, 35)], 5))
-        kept = _calculation.valley_keep_estimate(rebuilt, old)
+        kept = _calculation.battery_keep_estimate(rebuilt, old)
         assert [i for i, b in enumerate(kept.bands) if b.value is not None] == [2, 5]
         assert kept.bands[5] == old.bands[5] and kept.bands[2] == rebuilt.bands[2]
 
     def test_a_replay_without_earlier_bands_is_kept_as_it_is(self) -> None:
         rebuilt = feed(flow([(0, 35), (7, 25), (17, 35)], 5))
-        assert _calculation.valley_keep_estimate(rebuilt, None) is rebuilt
+        assert _calculation.battery_keep_estimate(rebuilt, None) is rebuilt
 
 
 class TestBandEfficiency:

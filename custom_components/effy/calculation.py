@@ -1409,7 +1409,7 @@ EFF_DECAY_PER_KWH = 0.95
 # count as flowing in it.
 EFF_SIGNIFICANT_SHARE = 0.05
 # How many quiet slots in a row (see ``_quiet_slot``) a run bridges: a charge that stops and
-# starts again within 15 minutes is one run (ADR-023 Amendment 2026-12-02).
+# starts again within 15 minutes is one run (ADR-023 decision 4).
 EFF_BRIDGE_MAX_SLOTS = 3
 
 # The process of a pure slot. Not the published ``function`` of a source (ADR-021): that is
@@ -1524,7 +1524,7 @@ class RunState:
 
 def run_keep_estimates(rebuilt: RunState, previous: RunState | None) -> RunState:
     """``rebuilt``, with the charge or discharge estimate of ``previous`` where the replay
-    counted nothing for it (ADR-023 Amendment 2026-11-29)."""
+    counted nothing for it (ADR-023 decision 9)."""
     if previous is None:
         return rebuilt
     charge, discharge = rebuilt.charge, rebuilt.discharge
@@ -1549,7 +1549,7 @@ def run_learn_resolution(state: RunState, steps: Mapping[str, float]) -> RunStat
 def _significant_flow(slot: EffSlot, roles: EffRoles) -> frozenset[str]:
     """The sensors with flow in ``slot``, without a counter whose energy is a small share of
     the slot's largest counter: that is a late tick of the counter redistributed over a
-    gap (ADR-023 Amendment 2026-11-04), not a flow. Other sensors (PV inputs) stay."""
+    gap (ADR-023 decision 4), not a flow. Other sensors (PV inputs) stay."""
     energies = {
         roles.grid_import: slot.grid_import_kwh,
         roles.discharge: slot.discharge_kwh,
@@ -1615,7 +1615,7 @@ def _quiet_slot(
     spent: Mapping[str, float],
 ) -> Mapping[str, float] | None:
     """The energy each counter has moved in the bridge once ``slot`` is in it, or ``None``
-    when the slot cannot be bridged (ADR-023 Amendment 2026-12-02).
+    when the slot cannot be bridged (ADR-023 decision 4).
 
     A bridged slot is one in which a counter moved and nothing else flows, and all of the
     bridge (this slot and the ones bridged before it, ``spent``) holds at most one
@@ -1842,7 +1842,7 @@ def run_state_from_restore(data: Mapping[str, Any]) -> RunState | None:
             number = _restore_number(step)
             if isinstance(source, str) and number is not None and number > 0.0:
                 resolution[source] = number
-    # Absent in data saved before ADR-023 Amendment 2026-12-02; unusable data is no bridge.
+    # Absent in data saved before ADR-023 decision 4; unusable data is no bridge.
     raw_bridged, raw_spent = data.get("bridged", 0), data.get("bridge_kwh")
     bridged, bridge_kwh = 0, {}
     if isinstance(raw_bridged, int) and not isinstance(raw_bridged, bool) and raw_bridged > 0:
@@ -1866,7 +1866,7 @@ def run_state_from_restore(data: Mapping[str, Any]) -> RunState | None:
     )
 
 
-def rebuild_summary(state: DrainState | RunState | ValleyState) -> dict[str, Any]:
+def rebuild_summary(state: DrainState | RunState | BatteryState) -> dict[str, Any]:
     """What a rebuilt machine holds, as plain JSON: where it began and ended and what it
     counted. The debug export records it (TASK-0037) and its fixture replay compares it."""
 
@@ -1998,9 +1998,8 @@ def band_efficiency(
 
 
 @dataclass(frozen=True)
-class ValleyState:
-    """The whole state of the battery machine (named for the valley spans it once measured);
-    every field is plain data (ADR-023 decision 9).
+class BatteryState:
+    """The whole state of the battery machine; every field is plain data (ADR-023 decision 9).
 
     ``bands`` are the efficiency per band of the state of charge, measured over episodes,
     ``band_runs`` the episodes still open and ``band_soc`` the last level of the state of
@@ -2041,9 +2040,9 @@ def run_seed_estimates(
     return replace(state, charge=charge, discharge=discharge)
 
 
-def valley_keep_estimate(rebuilt: ValleyState, previous: ValleyState | None) -> ValleyState:
+def battery_keep_estimate(rebuilt: BatteryState, previous: BatteryState | None) -> BatteryState:
     """``rebuilt``, with each band of ``previous`` that the replay measured nothing in
-    (ADR-023 Amendment 2026-11-29)."""
+    (ADR-023 decision 9)."""
     if previous is None:
         return rebuilt
     bands = tuple(
@@ -2053,7 +2052,7 @@ def valley_keep_estimate(rebuilt: ValleyState, previous: ValleyState | None) -> 
     return rebuilt if bands == rebuilt.bands else replace(rebuilt, bands=bands)
 
 
-def valley_step(state: ValleyState, slot: BatSlot) -> ValleyState:
+def battery_step(state: BatteryState, slot: BatSlot) -> BatteryState:
     """The one transition of the machine: a slot that has settled enters.
 
     Slots must arrive in time order; one at or before the last processed slot is ignored.
@@ -2065,13 +2064,13 @@ def valley_step(state: ValleyState, slot: BatSlot) -> ValleyState:
     if state.first_slot is None:
         state = replace(state, first_slot=slot.start)
     if state.last_slot is None or slot.start != state.last_slot + _DRAIN_SLOT or slot.soc is None:
-        state = ValleyState(first_slot=state.first_slot, bands=state.bands)
+        state = BatteryState(first_slot=state.first_slot, bands=state.bands)
     if slot.soc is None:
         return replace(state, last_slot=slot.start)
     return replace(_band_step(state, slot), last_slot=slot.start)
 
 
-def _band_step(state: ValleyState, slot: BatSlot) -> ValleyState:
+def _band_step(state: BatteryState, slot: BatSlot) -> BatteryState:
     """Count the energy of the episodes of the bands and close them, for one slot.
 
     A band measures episodes (``BandRun``): the energy that the charge and discharge counters
@@ -2226,12 +2225,12 @@ def _counter_rise(
     return last - start if last >= start else None
 
 
-def valley_feed(
-    state: ValleyState,
+def battery_feed(
+    state: BatteryState,
     slots: Iterable[BatSlot],
     now: datetime,
     delay: timedelta = EFF_VALIDATION_DELAY,
-) -> ValleyState:
+) -> BatteryState:
     """Feed time-ordered slots; only those at least ``delay`` old at ``now`` enter.
 
     A slot that is too young stops the feed (every later one is younger): it enters at a
@@ -2241,11 +2240,11 @@ def valley_feed(
     for slot in sorted(slots, key=lambda s: s.start):
         if slot.start > cutoff:
             break
-        state = valley_step(state, slot)
+        state = battery_step(state, slot)
     return state
 
 
-def valley_restore_data(state: ValleyState) -> dict[str, Any]:
+def battery_restore_data(state: BatteryState) -> dict[str, Any]:
     """The whole state as plain JSON types."""
     return {
         "last_slot": state.last_slot.isoformat() if state.last_slot else None,
@@ -2321,7 +2320,7 @@ def _band_runs_from_data(data: Any, soc: Any) -> tuple[tuple[BandRun, ...], floa
     return tuple(runs), level
 
 
-def valley_state_from_restore(data: Mapping[str, Any]) -> ValleyState | None:
+def battery_state_from_restore(data: Mapping[str, Any]) -> BatteryState | None:
     """The state to continue from, or ``None`` when ``data`` is unusable (the caller then
     starts from nothing, which is correct: a replay of the last days measures the bands again).
     Data of the earlier method (valley spans, with a hysteresis) is read for what it still
@@ -2330,7 +2329,7 @@ def valley_state_from_restore(data: Mapping[str, Any]) -> ValleyState | None:
     if last_slot is None:
         return None
     band_runs, band_soc = _band_runs_from_data(data.get("band_runs"), data.get("band_soc"))
-    return ValleyState(
+    return BatteryState(
         last_slot=last_slot,
         first_slot=_restore_time(data.get("first_slot")),
         bands=_bands_from_data(data.get("bands")),

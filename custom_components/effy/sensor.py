@@ -59,12 +59,12 @@ from .calculation import (
     EffEstimate,
     LossDistribution,
     RunState,
-    ValleyState,
+    BatteryState,
     band_label,
     drain_restore_data,
     effective_in_original_unit,
     run_restore_data,
-    valley_restore_data,
+    battery_restore_data,
 )
 from .catalog import (
     EffyDescriptor,
@@ -2009,7 +2009,7 @@ class _BatteryEfficiencyExtraData(ExtraStoredData):  # type: ignore[misc]
 
 
 class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
-    """Battery efficiency from closed valley spans; independent of standby."""
+    """Battery efficiency from the SoC bands; independent of standby."""
 
     _attr_should_poll = False
     _attr_has_entity_name = True
@@ -2026,7 +2026,7 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
         self._hass = hass
         self._entry = entry
         self._coordinator = coordinator
-        self._machine: ValleyState | None = coordinator.battery_state
+        self._machine: BatteryState | None = coordinator.battery_state
         self._unsub_coordinator: Callable[[], None] | None = None
         self._unsub_limits: Callable[[], None] | None = None
         self._unregister_published: Callable[[], None] | None = None
@@ -2083,7 +2083,7 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
     def extra_restore_state_data(self) -> _BatteryEfficiencyExtraData | None:
         if self._machine is None:
             return None
-        return _BatteryEfficiencyExtraData(valley_restore_data(self._machine))
+        return _BatteryEfficiencyExtraData(battery_restore_data(self._machine))
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -2112,7 +2112,7 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
         self.async_write_ha_state()
 
     @callback  # type: ignore[untyped-decorator]
-    def _on_battery(self, state: ValleyState) -> None:
+    def _on_battery(self, state: BatteryState) -> None:
         self._machine = state
         self.async_write_ha_state()
 
@@ -2144,7 +2144,7 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         self._entry = entry
         self._coordinator = coordinator
         self._run_machine: RunState | None = coordinator.efficiency_state
-        self._battery_machine: ValleyState | None = coordinator.battery_state
+        self._battery_machine: BatteryState | None = coordinator.battery_state
         self._standby = coordinator.standby_state
         self._unsubscribers: list[Callable[[], None]] = []
         self._unregister_published: Callable[[], None] | None = None
@@ -2225,7 +2225,7 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         return _RoundtripExtraData(
             {
                 "efficiency": run_restore_data(self._run_machine),
-                "battery": valley_restore_data(self._battery_machine),
+                "battery": battery_restore_data(self._battery_machine),
             }
         )
 
@@ -2266,7 +2266,7 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         self.async_write_ha_state()
 
     @callback  # type: ignore[untyped-decorator]
-    def _on_battery(self, state: ValleyState) -> None:
+    def _on_battery(self, state: BatteryState) -> None:
         self._battery_machine = state
         self.async_write_ha_state()
 

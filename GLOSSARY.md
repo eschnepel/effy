@@ -129,27 +129,26 @@ _Avoid_: Grid-to-battery efficiency
 **State of charge**: The battery's charge level in percent, as the BMS reports
 it. _Avoid_: SoC level
 
-**Battery capacity**: The energy the BMS's 100 % state of charge stands for, as
-a configured entity's value.
+**Battery capacity**: The energy the BMS's 100 % state of charge stands for. The
+battery efficiency does not use it (it needs no capacity); it is the quantity
+TASK-0051 estimates from the measurements.
 
 **Stored energy**: State of charge times battery capacity. Only differences of
-it are used.
+it are meaningful.
 
-**Valley**: The stretch of slots in which the state of charge stays within 10
-points of its lowest point. A valley is real once the state of charge has risen
-to the valley hysteresis above that lowest point; a smaller dip and recovery
-belongs to the valley and widens it.
+**Band**: One of the 20 five-point ranges of the state of charge (`0-5` to
+`95-100`) in which the battery efficiency is measured. A band from 50 points on
+is a high band, a lower one a low band.
 
-**Valley hysteresis**: The rise above its lowest point that makes a valley real,
-and the fall below its peak that makes the next one. Configurable, 30 points by
-default.
-
-**Valley span**: The slots from the end of one valley to the beginning of the
-next. _Avoid_: Cycle (a cycle is a job run, ADR-014)
+**Episode**: The energy that the charge and discharge counters count while the
+state of charge is inside a band, from when it comes back to the band's side of
+the band's bar until it passes the bar the other way. A closed episode is one
+measurement of the band. _Avoid_: Cycle (a cycle is a job run, ADR-014)
 
 **Battery efficiency**: The discharge counter's energy divided by the charge
-counter's energy less the change in stored energy, measured between two valleys.
-Standby power plays no part in it.
+counter's energy, measured in the episodes of the bands of the state of charge;
+the global value combines the bands inside the BMS's minimum and maximum state
+of charge. Standby power plays no part in it.
 
 **Discharge efficiency**: The grid export counter's energy divided by the
 discharge counter's energy less standby energy, measured in pure runs of

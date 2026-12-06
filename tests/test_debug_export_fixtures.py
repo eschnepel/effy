@@ -120,7 +120,7 @@ async def test_the_battery_efficiency_per_band_of_the_fixture_is_what_the_episod
     """The bands of the real battery from the raw states of the SoC (estimated from the SoC means
     when the export holds no raw states, see ``with_estimated_soc_states``) and of the counters.
     The pinned numbers are those of ten bands of 10 points, so the test runs with that geometry."""
-    calculation = _history.valley_feed.__globals__
+    calculation = _history.battery_feed.__globals__
     monkeypatch.setitem(calculation, "EFFICIENCY_BAND_WIDTH", 10.0)
     monkeypatch.setitem(calculation, "EFFICIENCY_BAND_COUNT", 10)
     document = debug_export.loads(path.read_bytes())

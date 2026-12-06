@@ -310,4 +310,4 @@ recorded, so a machine that has no estimate (after a restart or a rebuild) is
 seeded with the last 5-minute `mean` of its own statistics, once per start and
 after each rebuild (`async_read_last_recorded_means`); the standby seed counts
 no interval and adapts at 5 % per interval counted from there. The same holds
-for the efficiency sensors (ADR-023 Amendment 2026-11-29).
+for the efficiency sensors (ADR-023 decision 9).

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -29,7 +29,7 @@ from tests.test_history_recent_equivalence import (
     _SensorStateClass,
     _World,
 )
-from tests.test_valley_spans import (
+from tests.test_battery_bands import (
     T0,
     WALK,
     minute,
@@ -42,12 +42,12 @@ CH, DIS = "sensor.charge", "sensor.discharge"
 SOC = "sensor.soc"
 DELAY = timedelta(minutes=125)
 
-ValleyState = _history.ValleyState
+BatteryState = _history.BatteryState
 BatSlot = _history.BatSlot
-valley_feed = _history.valley_feed
-_calc = _history.valley_feed.__globals__  # the calculation module history.py itself uses
-valley_restore_data = _calc["valley_restore_data"]
-valley_state_from_restore = _calc["valley_state_from_restore"]
+battery_feed = _history.battery_feed
+_calc = _history.battery_feed.__globals__  # the calculation module history.py itself uses
+battery_restore_data = _calc["battery_restore_data"]
+battery_state_from_restore = _calc["battery_state_from_restore"]
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +76,9 @@ class _Slot:
     discharge_kwh: float = 0.5
 
 
-def _slots_of(socs: list[float | None], charge: float = 1.0, discharge: float = 0.5) -> list[_Slot]:
+def _slots_of(
+    socs: Sequence[float | None], charge: float = 1.0, discharge: float = 0.5
+) -> list[_Slot]:
     return [_Slot(when(i), soc, charge, discharge) for i, soc in enumerate(socs)]
 
 
@@ -115,7 +117,7 @@ def _install_rig(
         if missing:
             world.energy[SOC].append((slot.start, "unavailable"))
         else:
-            world.energy[SOC].append((slot.start + MINUTE, repr(float(slot.soc))))
+            world.energy[SOC].append((slot.start + MINUTE, repr(float(slot.soc or 0.0))))
         for counter, total, kwh in (
             (CH, charged, slot.charge_kwh),
             (DIS, discharged, slot.discharge_kwh),
@@ -188,7 +190,9 @@ def _expected(slots: list[_Slot]) -> list[Any]:
         missing = s.soc is None
         # the level in effect at the start of the slot: the previous slot's, if it had one
         soc_level = None if missing or i == 0 or slots[i - 1].soc is None else slots[i - 1].soc
-        soc_events = () if missing else _changes(soc_level, [(s.start + MINUTE, float(s.soc))])
+        soc_events = (
+            () if missing else _changes(soc_level, [(s.start + MINUTE, float(s.soc or 0.0))])
+        )
         charge = [
             (s.start + MINUTE, charged + s.charge_kwh / 2),
             (s.start + 4 * MINUTE, charged + s.charge_kwh),
@@ -219,7 +223,7 @@ def _expected(slots: list[_Slot]) -> list[Any]:
 
 def _direct(slots: list[_Slot]) -> Any:
     """The pure machine fed the same slots directly: what the chain must give."""
-    return valley_feed(ValleyState(), _expected(slots), when(len(slots) - 1) + DELAY)
+    return battery_feed(BatteryState(), _expected(slots), when(len(slots) - 1) + DELAY)
 
 
 def _episodes(state: Any) -> int:
@@ -267,7 +271,7 @@ class TestWhatIsRead:
         rig = _install_rig(monkeypatch, self._slots())
         options = _opts()
         del options[missing]
-        state = ValleyState()
+        state = BatteryState()
         assert await _update(state, _now_of(39), options) is state
         assert rig.stat_calls == [] and rig.world.raw_calls == []
 
@@ -276,7 +280,7 @@ class TestWhatIsRead:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rig = _install_rig(monkeypatch, self._slots())
-        await _update(ValleyState(), _now_of(39))
+        await _update(BatteryState(), _now_of(39))
         # the statistics of the SoC only: the counters' statistics are not read
         asked = {eid for ids, _s, _e in rig.stat_calls for eid in ids}
         assert asked == {SOC}
@@ -294,7 +298,7 @@ class TestWhatIsRead:
         for eid in ("sensor.grid_in", "sensor.grid_out"):
             rig.world.units[eid] = "kWh"
         options = _opts(grid_import_sensor="sensor.grid_in", grid_export_sensor="sensor.grid_out")
-        await _update(ValleyState(), _now_of(39), options)
+        await _update(BatteryState(), _now_of(39), options)
         asked = {eid for ids, _s, _e in rig.stat_calls for eid in ids}
         assert asked == {SOC}
         assert {eid for eid, _s, _e in rig.world.raw_calls} == {SOC, CH, DIS}
@@ -302,7 +306,7 @@ class TestWhatIsRead:
     @pytest.mark.asyncio
     async def test_only_settled_slots_are_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
         rig = _install_rig(monkeypatch, self._slots())
-        state = await _update(ValleyState(), _now_of(30))
+        state = await _update(BatteryState(), _now_of(30))
         assert state.last_slot == when(30)
         assert max(end for _ids, _s, end in rig.stat_calls) == when(31)
 
@@ -311,7 +315,7 @@ class TestWhatIsRead:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _install_rig(monkeypatch, self._slots())
-        state = await _update(ValleyState(), _now_of(30) - timedelta(seconds=1))
+        state = await _update(BatteryState(), _now_of(30) - timedelta(seconds=1))
         assert state.last_slot == when(29)
 
     @pytest.mark.asyncio
@@ -319,7 +323,7 @@ class TestWhatIsRead:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rig = _install_rig(monkeypatch, self._slots())
-        state = await _update(ValleyState(), _now_of(30))
+        state = await _update(BatteryState(), _now_of(30))
         rig.stat_calls.clear()
         rig.world.raw_calls.clear()
         again = await _update(state, _now_of(30) + timedelta(minutes=4))
@@ -331,7 +335,7 @@ class TestWhatIsRead:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rig = _install_rig(monkeypatch, self._slots())
-        state = await _update(ValleyState(), _now_of(30))
+        state = await _update(BatteryState(), _now_of(30))
         rig.stat_calls.clear()
         rig.world.raw_calls.clear()
         state = await _update(state, _now_of(31))
@@ -347,7 +351,7 @@ class TestWhatIsRead:
     ) -> None:
         rig = _install_rig(monkeypatch, self._slots())
         now = when(39) + DELAY + timedelta(days=10)
-        await _update(ValleyState(), now)
+        await _update(BatteryState(), now)
         floor = now - DELAY - timedelta(days=3)
         assert all(start >= floor - SLOT for _ids, start, _end in rig.stat_calls)
         assert all(start >= floor - SLOT for _eid, start, _end in rig.world.raw_calls)
@@ -356,7 +360,7 @@ class TestWhatIsRead:
     @pytest.mark.asyncio
     async def test_the_feed_only_reads(self, monkeypatch: pytest.MonkeyPatch) -> None:
         rig = _install_rig(monkeypatch, _slots_of(WALK))
-        await _update(ValleyState(), _now_of(len(WALK) - 1))
+        await _update(BatteryState(), _now_of(len(WALK) - 1))
         assert rig.world.write_calls == [] and rig.world.write_flags == []
         assert rig.world.store == {}
 
@@ -370,10 +374,10 @@ class TestWhatIsRead:
             raise RuntimeError("recorder gone")
 
         monkeypatch.setattr(_history, "_fetch_statistics", boom)
-        state = ValleyState()
+        state = BatteryState()
         with pytest.raises(RuntimeError):
             await _update(state, _now_of(len(WALK) - 1))
-        assert state == ValleyState()
+        assert state == BatteryState()
 
 
 # ---------------------------------------------------------------------------
@@ -388,9 +392,9 @@ class TestTheSlotsTheMachineGets:
     ) -> None:
         slots = _slots_of(WALK)
         _install_rig(monkeypatch, slots)
-        state = await _update(ValleyState(), _now_of(len(WALK) - 1))
+        state = await _update(BatteryState(), _now_of(len(WALK) - 1))
         assert _episodes(state) > 5
-        _close(valley_restore_data(state), valley_restore_data(_direct(slots)))
+        _close(battery_restore_data(state), battery_restore_data(_direct(slots)))
 
     @staticmethod
     def _counter(
@@ -433,7 +437,7 @@ class TestTheSlotsTheMachineGets:
         soc = self._soc((7, "55"), (27, "45"))
         rig = self._rig(monkeypatch, soc, self._counter(0.2, scale), self._counter(0.18, scale))
         rig.world.units[CH] = rig.world.units[DIS] = unit
-        state = await _update(ValleyState(), _now_of(39))
+        state = await _update(BatteryState(), _now_of(39))
         # the SoC is in band 5 from minute 7 to minute 27: 20 ticks of 0.2 kWh in, 0.18 out
         assert [b.episodes for b in state.bands] == [0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
         assert state.bands[5].counted_kwh == pytest.approx(4.0)
@@ -455,7 +459,7 @@ class TestTheSlotsTheMachineGets:
             "discharge": self._counter(0.18, outage=outage if sensor == "discharge" else None),
         }
         self._rig(monkeypatch, soc, counters["charge"], counters["discharge"])
-        state = await _update(ValleyState(), _now_of(39))
+        state = await _update(BatteryState(), _now_of(39))
         assert state.bands[5].episodes == episodes
         if episodes:
             assert state.bands[5].counted_kwh == pytest.approx(4.0)
@@ -469,11 +473,11 @@ class TestTheSlotsTheMachineGets:
         # know where it ends, the machine would take its start for an outage that lasts
         soc = self._soc((7, "55"), (13, "unavailable"), (16, "55"), (27, "45"))
         self._rig(monkeypatch, soc, self._counter(0.2), self._counter(0.18))
-        live = await _live(ValleyState(), 0, 39)
+        live = await _live(BatteryState(), 0, 39)
         assert live.bands[5].episodes == 1
         assert live.bands[5].counted_kwh == pytest.approx(4.0)
-        once = await _update(ValleyState(), _now_of(39))
-        _close(valley_restore_data(live), valley_restore_data(once))
+        once = await _update(BatteryState(), _now_of(39))
+        _close(battery_restore_data(live), battery_restore_data(once))
 
     @pytest.mark.asyncio
     async def test_a_charge_sensor_that_is_not_a_counter_has_no_episodes(
@@ -484,7 +488,7 @@ class TestTheSlotsTheMachineGets:
         )
         rig.world.units[CH] = "kW"
         rig.world.state_classes[CH] = _SensorStateClass.MEASUREMENT
-        state = await _update(ValleyState(), _now_of(39))
+        state = await _update(BatteryState(), _now_of(39))
         assert _episodes(state) == 0
         assert {eid for eid, _s, _e in rig.world.raw_calls} == {SOC, DIS}
 
@@ -501,10 +505,10 @@ class TestTheSlotsTheMachineGets:
             without_soc=missing if kind == "no row" else (),
             empty_soc=missing if kind == "no mean" else (),
         )
-        state = await _update(ValleyState(), _now_of(len(WALK) - 1))
+        state = await _update(BatteryState(), _now_of(len(WALK) - 1))
         assert _episodes(state) > 0
         slots[10] = replace(slots[10], soc=None)
-        _close(valley_restore_data(state), valley_restore_data(_direct(slots)))
+        _close(battery_restore_data(state), battery_restore_data(_direct(slots)))
 
     @pytest.mark.asyncio
     async def test_slots_that_have_nothing_at_all_are_gaps_that_reset(
@@ -514,7 +518,7 @@ class TestTheSlotsTheMachineGets:
         slots = _slots_of(WALK)
         _install_rig(monkeypatch, slots)
         now = _now_of(len(WALK) - 1) + timedelta(days=2)
-        state = await _update(ValleyState(), now)
+        state = await _update(BatteryState(), now)
         assert state.last_slot == now - DELAY
         # the empty slots before and after the data did no harm; the last of them left no episode
         assert state.bands == _direct(slots).bands and _episodes(state) > 5
@@ -558,7 +562,7 @@ async def _baseline(monkeypatch: pytest.MonkeyPatch) -> tuple[list[_Slot], Any]:
     if not _SIM:
         slots = _sim_slots()
         _install_rig(monkeypatch, slots)
-        _SIM.append((slots, await _live(ValleyState(), 0, len(slots) - 1)))
+        _SIM.append((slots, await _live(BatteryState(), 0, len(slots) - 1)))
     slots, state = _SIM[0]
     _install_rig(monkeypatch, slots)
     return slots, state
@@ -582,7 +586,7 @@ class TestTheSimulatedBattery:
         # the live run began with an empty 3-day window of nothing before the data; the
         # direct feed gets the data only: the same machine, so the same state
         direct = _direct(slots)
-        _close(valley_restore_data(whole), valley_restore_data(direct))
+        _close(battery_restore_data(whole), battery_restore_data(direct))
         # ... and the live one says it began where its window did, the direct one at the data
         assert direct.first_slot == when(0)
         assert whole.first_slot is not None and whole.first_slot < when(0)
@@ -596,11 +600,11 @@ class TestTheSimulatedBattery:
         self, monkeypatch: pytest.MonkeyPatch, cut_slot: int
     ) -> None:
         slots, whole = await _baseline(monkeypatch)
-        first_half = await _live(ValleyState(), 0, cut_slot)
+        first_half = await _live(BatteryState(), 0, cut_slot)
         assert any(run.open for run in first_half.band_runs)  # the cut is in an episode
         # the sensor stored it as JSON, Home Assistant restarted, the sensor restored it
-        data = json.loads(json.dumps(valley_restore_data(first_half)))
-        restored = valley_state_from_restore(data)
+        data = json.loads(json.dumps(battery_restore_data(first_half)))
+        restored = battery_state_from_restore(data)
         assert restored == first_half
         resumed = await _live(restored, cut_slot + 1, len(slots) - 1)
         assert resumed == whole
@@ -610,7 +614,7 @@ class TestTheSimulatedBattery:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         slots, whole = await _baseline(monkeypatch)
-        older = await _live(ValleyState(), 0, 7 * PER_DAY + 30)  # two days and more behind
+        older = await _live(BatteryState(), 0, 7 * PER_DAY + 30)  # two days and more behind
         caught_up = await _update(older, _now_of(len(slots) - 1))
         assert caught_up == whole
 
@@ -619,10 +623,10 @@ class TestTheSimulatedBattery:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         slots, _whole = await _baseline(monkeypatch)
-        fresh = await _update(ValleyState(), _now_of(len(slots) - 1))
+        fresh = await _update(BatteryState(), _now_of(len(slots) - 1))
         window = _expected(slots)[len(slots) - 1 - 3 * PER_DAY :]
-        expected = valley_feed(ValleyState(), window, _now_of(len(slots) - 1))
-        _close(valley_restore_data(fresh), valley_restore_data(expected))
+        expected = battery_feed(BatteryState(), window, _now_of(len(slots) - 1))
+        _close(battery_restore_data(fresh), battery_restore_data(expected))
         assert _episodes(fresh) >= 10
 
     @pytest.mark.asyncio
@@ -631,14 +635,14 @@ class TestTheSimulatedBattery:
     ) -> None:
         slots, _whole = await _baseline(monkeypatch)
         cut = 3 * PER_DAY + 150
-        before = await _live(ValleyState(), 0, cut)
+        before = await _live(BatteryState(), 0, cut)
         assert any(run.open for run in before.band_runs) and _episodes(before) >= 10
         # the machine was off for six days: the state is restored, the window reaches back
         # three days, and the episodes that were open then have no end left to find
         now = _now_of(len(slots) - 1)
         assert (now - DELAY) - before.last_slot > timedelta(days=3)
         lost = await _update(before, now)
-        fresh = await _update(ValleyState(), now)
+        fresh = await _update(BatteryState(), now)
         # what it knows of the present is what a first start knows ...
         assert lost.band_runs == fresh.band_runs
         assert (lost.band_soc, lost.last_slot) == (fresh.band_soc, fresh.last_slot)
@@ -662,8 +666,8 @@ class TestTheRebuild:
         floor = now - DELAY - timedelta(days=5)
         assert min(start for _ids, start, _end in rig.stat_calls) >= floor - SLOT
         window = _expected(slots)[len(slots) - 1 - 5 * PER_DAY :]
-        expected = valley_feed(ValleyState(), window, now)
-        _close(valley_restore_data(rebuilt), valley_restore_data(expected))
+        expected = battery_feed(BatteryState(), window, now)
+        _close(battery_restore_data(rebuilt), battery_restore_data(expected))
         assert _episodes(rebuilt) >= 15
 
     @pytest.mark.asyncio
@@ -705,7 +709,7 @@ class TestTheRebuild:
         options = _opts()
         del options["soc_sensor"]
         rebuilt = await _history.async_rebuild_battery(object(), options, _now_of(len(WALK) - 1))
-        assert rebuilt == ValleyState()
+        assert rebuilt == BatteryState()
         assert rig.stat_calls == [] and rig.world.raw_calls == []
 
 
