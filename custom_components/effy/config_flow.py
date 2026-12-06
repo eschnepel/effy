@@ -133,11 +133,14 @@ def _build_schema(
         schema[marker] = picker
     marker, picker = _picker(CONF_SOC_SENSOR, soc_sensor, device_class=False)
     schema[marker] = picker
+    # The BMS's limits are often number entities, so those domains are offered too.
     for key, value in (
         (CONF_MIN_SOC_SENSOR, min_soc_sensor),
         (CONF_MAX_SOC_SENSOR, max_soc_sensor),
     ):
-        marker, picker = _picker(key, value, device_class=False)
+        marker, picker = _picker(
+            key, value, device_class=False, domains=["sensor", "number", "input_number"]
+        )
         schema[marker] = picker
     schema[vol.Optional(CONF_MAX_HISTORY_DAYS, default=max_history_days)] = selector.selector(
         {

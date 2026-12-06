@@ -94,7 +94,7 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Household import** | Optional: the house meter's reading of the energy the house takes from the grid, any `sensor` in W, kW, Wh or kWh; it gets a derived power or a smoothed series and takes part in no calculation | – |
 | **Household export** | Optional, needs a household import: the house meter's reading of the energy the house gives to the grid, same rules | – |
 | **State of charge sensor** | Optional, for the battery efficiency: the battery's SoC in %, state class `measurement` | – |
-| **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in %; the global battery efficiency only counts the SoC bands inside this range | – |
+| **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in % (a sensor, number or input_number entity); the global battery efficiency only counts the SoC bands inside this range | – |
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
 
 The four BMS counters are one optional picker each. At least one input in total

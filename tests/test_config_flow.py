@@ -484,10 +484,13 @@ class TestBatteryOptionsInTheForm:
             keys = _keys(self._form(step))
             assert "capacity_entity" not in keys and "valley_hysteresis" not in keys
 
-    def test_each_picker_is_one_sensor(self) -> None:
+    def test_each_picker_is_one_entity(self) -> None:
         by_key = self._by_key(self._form("user"))
+        assert by_key[SOC]["entity"]["domain"] == ["sensor"]
+        for key in (MIN_SOC, MAX_SOC):
+            # the BMS's limits are often number entities
+            assert by_key[key]["entity"]["domain"] == ["sensor", "number", "input_number"], key
         for key in (SOC, MIN_SOC, MAX_SOC):
-            assert by_key[key]["entity"]["domain"] == ["sensor"], key
             assert "multiple" not in by_key[key]["entity"], key
 
     def test_the_options_flow_suggests_the_saved_sensors(self) -> None:

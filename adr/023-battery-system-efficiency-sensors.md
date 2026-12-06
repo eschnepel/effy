@@ -79,8 +79,8 @@ outputs (ADR-019 decision 2 is unchanged).
 
 Three more options, all optional: `soc_sensor` (the state of charge, in
 percent), and `min_soc_sensor` and `max_soc_sensor` (the BMS's lower and upper
-limit of the SoC, in percent; they limit which bands the global battery
-efficiency counts, decision 6).
+limit of the SoC, in percent; a sensor, number or input_number entity; they
+limit which bands the global battery efficiency counts, decision 6).
 
 - **Validation:** at least one input in total (PV list or a BMS picker) and at
   least one output (charge or grid export); no entity in two roles; the SoC
