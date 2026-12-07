@@ -69,8 +69,14 @@ _ROLES: dict[str, str] = {
     "grid_export_sensor": "grid_export_energy",
     "soc_sensor": "battery_soc",
     "capacity_entity": "battery_capacity",
+    "eps_sensor": "eps_power",
+    "household_import_sensor": "household_import_energy",
+    "household_export_sensor": "household_export_energy",
 }
-_LISTS: dict[str, str] = {"pv_input_sensors": "pv_string_{n}_power"}
+_LISTS: dict[str, str] = {
+    "pv_input_sensors": "pv_string_{n}_power",
+    "additional_sensors": "additional_sensor_{n}_power",
+}
 
 
 class ImportRefused(ValueError):

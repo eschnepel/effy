@@ -72,6 +72,22 @@ class TestEntityMap:
             SOC: "sensor.battery_soc",
         }
 
+    def test_the_other_configured_sensors_get_generic_names_too(self) -> None:
+        mapping = tool.entity_map(
+            {
+                "eps_sensor": "sensor.acme_eps",
+                "household_import_sensor": "sensor.acme_house_in",
+                "household_export_sensor": "sensor.acme_house_out",
+                "additional_sensors": ["sensor.acme_wallbox"],
+            }
+        )
+        assert mapping == {
+            "sensor.acme_eps": "sensor.eps_power",
+            "sensor.acme_house_in": "sensor.household_import_energy",
+            "sensor.acme_house_out": "sensor.household_export_energy",
+            "sensor.acme_wallbox": "sensor.additional_sensor_1_power",
+        }
+
     def test_a_number_entity_keeps_its_domain(self) -> None:
         mapping = tool.entity_map({"capacity_entity": "number.acme_capacity"})
         assert mapping == {"number.acme_capacity": "number.battery_capacity"}
@@ -196,7 +212,8 @@ class TestFiles:
             assert not re.search(r"solakon|netz|batterie|leistung|Berlin|2026-1[01]", text), path
             found = set(re.findall(r"\b(?:sensor|number)\.[a-z0-9_]+", text))
             generic = re.compile(
-                r"(effy_)?(pv_string_\d_power|grid_(import|export)_energy|"
+                r"(effy_)?(pv_string_\d_power|additional_sensor_\d_power|eps_power|"
+                r"(grid|household)_(import|export)_energy|"
                 r"battery_(charge|discharge)_energy|battery_soc|battery_capacity)"
                 r"(_power|_smoothed)?|effy_standby_power"
             )

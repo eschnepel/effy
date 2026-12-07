@@ -115,6 +115,22 @@ def with_estimated_soc_states(document: dict[str, Any]) -> dict[str, Any]:
     return {**document, "cache": {**cache, "raw": raw}}
 
 
+def with_bridged_raw_reads(document: dict[str, Any]) -> dict[str, Any]:
+    """``document`` with every raw-state read extended by ``OUTAGE_BRIDGE``: an export from
+    before the battery machine read that far past its last slot holds nothing there, which
+    a read sees as no change."""
+    bridge = _history.OUTAGE_BRIDGE
+    cache = document["cache"]
+    raw = {
+        entity: {
+            **held,
+            "obtained": (datetime.fromisoformat(held["obtained"]) + bridge).isoformat(),
+        }
+        for entity, held in cache["raw"].items()
+    }
+    return {**document, "cache": {**cache, "raw": raw}}
+
+
 def _load_pure(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(f"effy_replay_{name}", _BASE / f"{name}.py")
     assert spec and spec.loader
@@ -209,6 +225,13 @@ def assert_same(replayed: Replayed, *, require_rows: bool = True) -> None:
     assert (earliest.isoformat() if earliest is not None else None) == recorded_from
 
 
+def rebuild_time(document: dict[str, Any]) -> datetime:
+    """The "now" of the rebuilds: the coordinator takes it after the recalculation, which can
+    cross a slot boundary after ``ran_at``; the export's ``written_at`` is the nearest record."""
+    written_at = document.get("meta", {}).get("written_at")
+    return datetime.fromisoformat(written_at or document["inputs"]["ran_at"])
+
+
 async def replay_rebuilds(
     document: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> dict[str, dict[str, Any]]:
@@ -219,8 +242,8 @@ async def replay_rebuilds(
     storage that raises on any read it does not hold. Returns what ``rebuild_summary`` says of
     each, the shape of ``document["result"]["rebuilds"]``.
     """
-    ran_at = datetime.fromisoformat(document["inputs"]["ran_at"])
-    document = with_estimated_soc_states(document)
+    ran_at = rebuild_time(document)
+    document = with_bridged_raw_reads(with_estimated_soc_states(document))
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
     monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)

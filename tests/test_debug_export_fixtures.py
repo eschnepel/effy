@@ -21,7 +21,6 @@ rewritten.
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +38,10 @@ from tests.fixture_support import (
 from tests.replay import (
     assert_same,
     debug_export,
+    rebuild_time,
     replay,
     replay_rebuilds,
+    with_bridged_raw_reads,
     with_estimated_soc_states,
 )
 from tests.support import RaisingStorage
@@ -108,7 +109,21 @@ _FIXTURE_BANDS = {
         (9, 1.74, 88.6),
         (8, 1.65, 86.7),
         (9, 0.93, 88.3),
-    ]
+    ],
+    # Exported by an Effy that read the SoC raw states only up to the last slot; replayed with
+    # the read extended by OUTAGE_BRIDGE (``with_bridged_raw_reads``).
+    "history_20261204.json.gz": [
+        (0, 0.0, None),
+        (10, 1.72, 84.3),
+        (9, 3.24, 88.4),
+        (10, 4.09, 83.9),
+        (17, 5.27, 83.9),
+        (13, 6.86, 86.4),
+        (17, 7.09, 91.5),
+        (19, 9.15, 84.2),
+        (19, 9.61, 63.4),
+        (5, 0.77, 96.4),
+    ],
 }
 
 
@@ -126,8 +141,8 @@ async def test_the_battery_efficiency_per_band_of_the_fixture_is_what_the_episod
     document = debug_export.loads(path.read_bytes())
     if not _history.battery_enabled(document["config"]):
         pytest.skip("no battery in this fixture")
-    ran_at = datetime.fromisoformat(document["inputs"]["ran_at"])
-    document = with_estimated_soc_states(document)
+    ran_at = rebuild_time(document)
+    document = with_bridged_raw_reads(with_estimated_soc_states(document))
     cache = _history.Cache.from_snapshot(
         document["cache"], RaisingStorage(), clock=lambda: ran_at, settle=_history.RECORDER_SETTLE
     )
