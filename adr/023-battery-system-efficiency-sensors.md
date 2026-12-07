@@ -3,9 +3,11 @@
 **Date:** 2026-10-23 **Status:** Accepted 2026-10-27 — by the human's
 instruction in chat to implement TASK-0017 to TASK-0027 (the ADR's Gate 2).
 Decisions 1 to 14 were taken by the human in a grill session on 2026-10-23.
-**Last revised:** 2026-12-06. Later amendments are merged into the decisions
-below; this text describes what is in force, and the history is in git. Terms
-follow `GLOSSARY.md`; ◇ marks my formalization of a decision.
+**Last revised:** 2026-12-06 (decision 15, the calculated battery capacity, is a
+**Draft** until the human has reviewed it; decisions 2, 11, 12 and 14 carry its
+consequences). Later amendments are merged into the decisions below; this text
+describes what is in force, and the history is in git. Terms follow
+`GLOSSARY.md`; ◇ marks my formalization of a decision.
 
 ---
 
@@ -80,15 +82,19 @@ outputs (ADR-019 decision 2 is unchanged).
 Three more options, all optional: `soc_sensor` (the state of charge, in
 percent), and `min_soc_sensor` and `max_soc_sensor` (the BMS's lower and upper
 limit of the SoC, in percent; a sensor, number or input_number entity; they
-limit which bands the global battery efficiency counts, decision 6).
+limit which bands the global battery efficiency counts, decision 6). A fourth,
+`installed_capacity_sensor` ◇ (the BMS's installed capacity, a sensor, number or
+input_number entity in any unit), is read for its **changes** only, never for
+its value (decision 15).
 
 - **Validation:** at least one input in total (PV list or a BMS picker) and at
   least one output (charge or grid export); no entity in two roles; the SoC
   sensor needs state class `measurement`; the minimum and maximum SoC sensors
-  need the SoC sensor; the standby sensor needs grid import or discharge, as in
-  ADR-018. One sensor per role: one battery system per entry. The EPS sensor
-  (ADR-026) is a role of its own: a sensor cannot have it and another role, and
-  it satisfies neither "at least one input" nor "at least one output".
+  and the installed capacity sensor need the SoC sensor; the standby sensor
+  needs grid import or discharge, as in ADR-018. One sensor per role: one
+  battery system per entry. The EPS sensor (ADR-026) is a role of its own: a
+  sensor cannot have it and another role, and it satisfies neither "at least one
+  input" nor "at least one output".
 - **No migration (human).** The old `bms_input_sensors` and `output_sensors`
   keys, and the options of the removed span method (`capacity_entity`,
   `valley_hysteresis`), are ignored and disappear at the next options save;
@@ -107,10 +113,12 @@ limit which bands the global battery efficiency counts, decision 6).
   has a listener next to `OptionsFlowWithReload`). Effy therefore has no update
   listener.
 
-### 2. Four sensors
+### 2. Four sensors (and the capacity sensor of decision 15)
 
 `sensor.effy_charge_efficiency`, `sensor.effy_battery_efficiency`,
-`sensor.effy_discharge_efficiency`, `sensor.effy_roundtrip_efficiency`.
+`sensor.effy_discharge_efficiency`, `sensor.effy_roundtrip_efficiency`. A fifth
+sensor, `sensor.effy_battery_capacity_calculated`, is decision 15; it is not an
+efficiency and takes part in none of the rules of this decision.
 
 - Unit %, shown on a 0 to 100 scale, rounded to 0.1, state class measurement, no
   device class (Home Assistant has none for efficiency). Recorded like the
@@ -354,12 +362,16 @@ Four new `series` values (`charge_efficiency`, `battery_efficiency`,
 `function` on every source series (`grid_import`, `discharge`, `charge`,
 `grid_export`; null for PV). Both are additive: no `schema_version` bump. The
 symbols are in `effy_exports.py` (prefix `EFFY_`; ADR-021 Amendment 2026-10-23).
+The calculated capacity (decision 15) is published as well, with three new
+values (`series`, `quantity` and `function` `capacity`); new values are additive
+too.
 
 ### 12. The loss model is not changed
 
 The waterfall, the effective series and every `effy_*` series stay as they are
 (ADR-001, ADR-005, ADR-018 decision 7). A regression test asserts they are
-identical with and without the new sensors.
+identical with and without the new sensors, the capacity sensor of decision 15
+included.
 
 ### 13. Tests
 
@@ -380,9 +392,163 @@ replay compares only the slots.
 ### 14. Out of scope
 
 More than one battery system per entry; efficiency of mixed flows (PV with
-charge, charge with export); any reset on a stack upgrade; correcting the BMS's
+charge, charge with export); any reset of the battery *efficiency* on a stack
+upgrade (decision 15 adjusts the capacity estimate only); correcting the BMS's
 state of charge; any change in Shady or Chargy; separating efficiency by power
 level or temperature beyond the SoC bands.
+
+### 15. Calculated battery capacity per band (Draft)
+
+**Status: Draft 2026-12-06.** Decided by the human on 2026-12-06: a rated
+capacity per band, the overall capacity weighted by kWh over the bands between
+the BMS's minimum and maximum SoC; the estimate is adjusted on a stack change,
+which Effy reads from the BMS's installed-capacity sensor; a sensor published
+like the battery efficiency; a crossing counts only when it is pure (below).
+
+There is no declared capacity (decision 1): the sensor is the one capacity
+figure Effy has (the installed-capacity sensor of the BMS is read for its
+changes, not its value). It is the energy that 100 SoC points hold, as the
+measurements imply. It does not change the battery efficiency, the episodes, or
+any other sensor.
+
+**Crossings.** The band machine counts energy while the SoC is inside a band
+(decision 6). A **crossing** is the same measurement for another question: how
+much energy moves while the SoC goes **once through the whole band**, bar to
+bar, in one direction. It needs no capacity, no boundary-slot convention and no
+valley. Every band has two crossings, a **rise** and a **fall**, kept like its
+episode (`BandRun`) but separate from it. `CROSSING_TOLERANCE` = 1 point ◇.
+
+- A *rise* opens when the SoC steps into the band from below its low bar, to a
+  level `s0` at most the tolerance above the low bar; it closes when a step
+  reaches the upper bar or above, at a level `s1` at most the tolerance above
+  the bar (the last band's upper bar is 100); it is cancelled if the SoC falls
+  below the low bar first. A *fall* is the mirror image (it opens from at or
+  above the upper bar at a level at most the tolerance below it, closes below
+  the low bar at most the tolerance below it, and is cancelled if the SoC
+  reaches the upper bar first). Band 0 has no crossing: there is nothing below
+  0\.
+- A step that lands further from the bar than the tolerance (41 → 2 → 5 → 42), a
+  gap, a SoC that is not a number, and a slot without a SoC mean cancel every
+  open crossing, as they end every episode (decision 6, Reset). A crossing is
+  **tainted** by the rules of decision 6 and then not counted. Outages are
+  bridged as in decision 6.
+- **Pure (human).** A rise is **invalid** if the discharge counter rose by more
+  than a single resolution step over it; a fall is invalid if the charge counter
+  rose by more than a single resolution step over it. The resolution of a
+  counter is the one the efficiency machine has learned (decision 5,
+  `RunState.resolution`, `async_read_counter_resolution`); the battery feed
+  hands it to the machine. An unknown resolution ◇ makes every crossing invalid
+  (nothing can be judged, as a run with an unknown resolution ends). What a pure
+  crossing's other counter did, up to one step, is counted, not dropped.
+- A closed crossing that is not tainted and is valid is one **measurement** of
+  its band: ΔSoC = `s1 − s0` (negative for a fall), Σ charge and Σ discharge are
+  the rises of the two counters over it, the net energy their difference, and
+  the kWh moved their sum. A charge or discharge sensor that is not an energy
+  counter has no crossings, as it has no episodes.
+
+**The estimate of a band.** Each band keeps the decayed normal equations of
+
+```
+Σ charge − Σ discharge = C · ΔSoC / 100 + k · (Σ charge + Σ discharge)
+```
+
+(the sums of x₁², x₁x₂, x₂², x₁y, x₂y with x₁ = ΔSoC / 100, x₂ = the kWh moved,
+y = the net energy), the decayed sums of the two bounds below, and the counts of
+its rises, its falls and its kWh moved. `C` is the band's **rated capacity**
+(kWh per 100 points) and `k` the loss per kWh moved, the two unknowns of a 2×2
+solve; there is no dependency. Bounds: `C_discharge` = Σ discharge ÷ Σ
+|ΔSoC|/100 over the falls (a lower bound: the battery holds at least what it
+gave out) and `C_charge` = Σ charge ÷ Σ ΔSoC/100 over the rises (an upper
+bound).
+
+- **Decay ◇.** Before a measurement is added the sums decay at 5 % per kWh
+  **moved** by it, `0.95^x` (decision 7's rule, with the kWh moved as the gross
+  energy: a fall has almost no energy in, so "kWh in" would not decay it).
+- **Available.** A band has a capacity only with at least
+  `CAPACITY_MIN_CROSSINGS` = 2 ◇ rises **and** 2 falls and a fit that is well
+  conditioned (both unknowns need rises and falls). A `C` that is not positive
+  is never shown. A bound needs only its own direction.
+
+**The sensor.** `sensor.effy_battery_capacity_calculated` (unique ID
+`<entry_id>_battery_capacity_calculated`): kWh, device class energy storage,
+state class `measurement`, rounded to 0.01, recorded like the efficiency sensors
+(the recorder's `mean`, `min`, `max`; decision 2). It exists when the battery
+efficiency does (charge and discharge counters and the SoC sensor) and is
+removed from the entity registry otherwise; recorded states stay. Its value is
+the **mean of the rated capacities of the bands that lie wholly inside the BMS's
+current minimum and maximum SoC (the rule of `band_efficiency`), weighted by
+each band's counted kWh moved ◇**: `Σ wᵦ·Cᵦ ÷ Σ wᵦ` over the bands that have a
+capacity. It follows a change of a limit sensor at once. It is **unavailable**
+(not unknown) while no band in range has a capacity.
+
+- **Attributes.** `capacity_per_band` (kWh, `null` before a band's capacity),
+  `loss_per_kwh_per_band` (%), `crossings_per_band` (rises and falls) and
+  `counted_kwh_per_band` (kWh moved), all keyed `"0-5"` to `"95-100"` like the
+  attributes of decision 6; `loss_per_kwh` (%, weighted like the value),
+  `capacity_from_discharge` and `capacity_from_charge` (the bounds, weighted the
+  same way over the bands in range that have one ◇), `counted_crossings`,
+  `counted_kwh`, `first_processed_slot` and `last_processed_slot`.
+- **Published (amends ADR-021).** Like the battery efficiency: scope `system`,
+  span `slot`, role `bms`, direction `output`, aggregations `[mean, min, max]`,
+  and three new values ◇: `series` `capacity`, `quantity` `capacity`, `function`
+  `capacity` (symbols `EFFY_SERIES_CAPACITY`, `EFFY_QUANTITY_CAPACITY`,
+  `EFFY_FUNCTION_CAPACITY`, `EFFY_BATTERY_CAPACITY_ENTITY_ID`). New values are
+  additive: no `schema_version` bump. The per-band attributes are not part of
+  the contract (as for the efficiency).
+- **No influence.** The capacity takes part in no loss, effective, share,
+  standby, efficiency or roundtrip calculation. The rows and the other sensors
+  of an entry are identical with and without it.
+
+**State, restart, rebuild.** The open crossings, each band's sums, `installed`
+and `installed_entity` are part of `BatteryState`, saved and restored with it
+(older data without them starts empty); a restart in the middle of a crossing
+equals uninterrupted operation. The history recalculation replays them with the
+battery rebuild (decision 9); a band that the replay measured no crossing in
+keeps its previous sums, as `battery_keep_estimate` does for the efficiency. The
+rebuild summary gains `capacity_kwh`, `capacity_crossings` and
+`capacity_loss_per_kwh`; stored fixtures without them keep comparing only what
+they hold.
+
+**Ageing and a stack change.** The 5 % per kWh decay lets the estimate follow a
+slow change. A **stack change** (battery modules added or removed, which changes
+the capacity at once) is adjusted, not reset (human); the efficiency
+measurements are not touched. Effy reads it from the BMS's installed-capacity
+sensor (`installed_capacity_sensor`, human 2026-12-06: the BMS has it, its
+history is available). Only ratios are used, so its unit does not matter.
+
+- A slot carries `installed_level`, the last number the sensor had at or before
+  the slot's start ◇ (`None` when it has none; unavailable states are skipped as
+  the outage bridge of decision 6 does). `BatteryState` keeps `installed` and
+  `installed_entity`.
+- A level that differs from `installed`, for the same entity, is a stack change
+  with r = new ÷ old (no threshold ◇: the adjustment is its own inverse, so a
+  flicker and back changes nothing). It happens before the slot's steps: every
+  open crossing is cancelled (the SoC's meaning has changed under it; the
+  episodes are untouched), and every band's sums are rewritten into those the
+  new battery would have measured: the energy x₂ and y scale by r and x₁ does
+  not, so Σx₁x₂ and Σx₁y scale by r, Σx₂² and Σx₂y by r², the bound sums and the
+  kWh moved by r; `C` becomes r·C and `k` is unchanged. `installed` takes the
+  new level.
+- A first level, a level for a different entity (another sensor was picked), and
+  a slot without a level only record or change nothing: no adjustment without a
+  known earlier level; no sensor configured, no adjustment (decay only).
+- Because the feed reads the sensor's history like the SoC's, a **history
+  recalculation passes through a stack change at its slot** and ends in the
+  terms of the current installed capacity; no slot of the change is stored.
+  Without history for part of the window nothing is adjusted there.
+
+**Tests.** The pure parts are zero-mock: every case of the crossing (a rise, a
+fall, a cancelled one, one beyond the tolerance, a tainted one, the last band,
+band 0), the fit against a simulated battery of known capacity and loss per kWh,
+the purity rule (a rise with more than one discharge step is invalid, one with
+exactly one step is valid; the mirror for a fall; an unknown resolution), the
+weighting, the stack rescale (`C` scales, `k` does not; a flicker and back
+changes nothing; open crossings are cancelled; a first level and another entity
+only record), a replay through a change equal to live operation through it, and
+restart equal to uninterrupted operation. A fixture of the 2026-12-04 export,
+made with `utils/import_debug_export.py`, pins the capacity and the bounds
+within a tolerance the Lead fixes after the first replay (the human supplies the
+file).
 
 ## Consequences
 
@@ -404,6 +570,10 @@ level or temperature beyond the SoC bands.
   that occurred in its measurements; it is not a figure for any given power. The
   bands show it along the SoC.
 - Roundtrip runs slightly high (decision 8).
+- The calculated capacity (decision 15) is slow in the first days: a band needs
+  2 rises and 2 falls to have a capacity, and a crossing is 4 to 6 points of a
+  1-point sensor, so one measurement is noisy; the kWh weights and the history
+  recalculation (10 days) carry it.
 - Counter resolution (10 Wh) and SoC resolution (1 point) leave noise in a
   single measurement; the kWh weight averages it out, and an episode's stored
   energy changes by one point at most.
@@ -414,4 +584,8 @@ level or temperature beyond the SoC bands.
 
 Because nothing in the grill rejected or confirmed them explicitly: the derived
 power series (not the effective series) as the measurement basis; the gross
-energy as the decay weight (decision 7).
+energy as the decay weight (decision 7); for decision 15, the weight of a band
+(its counted kWh moved), the decay by kWh moved, the weighting of the bounds,
+the published values, the unknown-resolution rule, the installed level at the
+slot's start, the absence of a threshold, and the constants
+(`CROSSING_TOLERANCE`, `CAPACITY_MIN_CROSSINGS`).

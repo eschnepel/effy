@@ -1,13 +1,15 @@
 # ADR Summary — Effy (architectural ground truth for sub-agents)
 
-Last updated: 2026-11-14 (TASK-0050, the household consumption energy sensors,
-TASK-0049, the household consumption power sensor, and TASK-0048, the household
-meter inputs, delivered; TASK-0046, the PV share, delivered; CAP-14 delivered:
-the additional sensors, ADR-028; CAP-12 delivered: the EPS/UPS port, ADR-026;
-TASK-0025: the battery feed; TASK-0024: the valley and span machine; TASK-0023:
-SoC, capacity and hysteresis options; ADR-023 accepted 2026-10-27; the ADR-019
-amendment is in force: four counter pickers, no update listener;
-`effy_exports.py` added). Keep this concise; ADRs in `adr/` are authoritative.
+Last updated: 2026-12-06 (ADR-023 summary corrected to the band machine; Draft
+decision 15, the calculated battery capacity, TASK-0051); 2026-11-14 (TASK-0050,
+the household consumption energy sensors, TASK-0049, the household consumption
+power sensor, and TASK-0048, the household meter inputs, delivered; TASK-0046,
+the PV share, delivered; CAP-14 delivered: the additional sensors, ADR-028;
+CAP-12 delivered: the EPS/UPS port, ADR-026; TASK-0025: the battery feed;
+TASK-0024: the valley and span machine; TASK-0023: SoC, capacity and hysteresis
+options; ADR-023 accepted 2026-10-27; the ADR-019 amendment is in force: four
+counter pickers, no update listener; `effy_exports.py` added). Keep this
+concise; ADRs in `adr/` are authoritative.
 
 ## Tech stack
 
@@ -261,34 +263,41 @@ amendment is in force: four counter pickers, no update listener;
   TASK-0044 (acceptance test `tests/test_eps_capability.py`; README formula and
   ADR table updated).
 
-- **ADR-023 (Accepted, 2026-10-27):** four efficiency sensors (charge, battery,
-  discharge, roundtrip) from the BMS counters configured by function (four
-  single pickers replace the BMS-input and output lists, no migration), SoC and
-  capacity pickers, pure runs of charge or discharge slots less standby energy,
-  valleys of the SoC between spans, decayed sums at 5 % per kWh. In force since
-  TASK-0017: the options hold `grid_import_sensor`, `discharge_sensor`,
-  `charge_sensor`, `grid_export_sensor` (the old lists are ignored); an entry
+- **ADR-023 (Accepted, 2026-10-27; revised 2026-12-06; decision 15 is a
+  Draft):** four efficiency sensors (charge, battery, discharge, roundtrip) from
+  the BMS counters configured by function (four single pickers:
+  `grid_import_sensor`, `discharge_sensor`, `charge_sensor`,
+  `grid_export_sensor`; the old lists are ignored, no migration; an entry
   without a charge or grid export counter refuses to set up; the entry is
-  reloaded by `OptionsFlowWithReload`, Effy has no update listener. Also in
-  force since TASK-0023: the optional `soc_sensor` (state class `measurement`),
-  `capacity_entity` (sensor, number or input_number; Wh or kWh if it reports a
-  unit) — set together — and `valley_hysteresis` (default 30, minimum 15); they
-  are neither inputs nor outputs of the waterfall. The pure valley and span
-  machine is in `calculation.py` since TASK-0024: a zigzag of the SoC with
-  threshold H and a 10-point band; battery efficiency = Σ discharge ÷ (Σ charge
-  − Δstored) per span, half of each boundary slot, weight Σ charge − Δstored,
-  the decay of the pure runs; a span is dropped (the estimate is never reset)
-  for a capacity change above 1 %, an unavailable capacity, a missing charge or
-  discharge statistic or a net input of 0 or less; an estimate above 100 % is
-  published as it is (human, 2026-10-29); the half-slot convention has a bias of
-  −0.05 points in simulation (Open decision 2 settled). The valley machine is
-  fed from the recorder since TASK-0025 (`history.async_update_battery`, in the
-  slot job right after the efficiency feed): the SoC `mean`, the derived charge
-  and discharge power series and the capacity entity's raw states (in effect at
-  the middle of the slot, kWh from Wh or kWh, anything else unknown); it needs
-  charge, discharge, SoC and capacity, no pair; it restores (a dump made with
-  another hysteresis is refused), catches up at most 3 days (a longer-open span
-  is lost, never miscounted) and is rebuilt after a history recalculation.
+  reloaded by `OptionsFlowWithReload`, Effy has no update listener). Optional
+  `soc_sensor` (state class `measurement`) and `min_soc_sensor` /
+  `max_soc_sensor` (the BMS's limits). There is **no capacity entity, no valley
+  hysteresis and no span method** any more. Charge and discharge efficiency:
+  pure runs of charge or discharge slots less standby energy. Battery
+  efficiency: **episodes per band** of the SoC (20 bands of 5 points, keyed
+  `"0-5"` to `"95-100"`), from the raw states of the SoC sensor and the charge
+  and discharge counters (`BatteryState`, `battery_step`, `BandRun`,
+  `BandEstimate`); the global value combines the bands that lie wholly inside
+  the BMS's minimum and maximum SoC (`band_efficiency`). Decayed sums at 5 % per
+  kWh; an estimate above 100 % is published as it is. The machines are fed from
+  the recorder (`history.async_update_battery`), restored, caught up (3 days)
+  and rebuilt after a history recalculation (`battery_keep_estimate`). **Draft
+  decision 15 (2026-12-06, pending the human's review):**
+  `sensor.effy_battery_capacity_calculated`, the capacity the **crossings** of
+  the bands imply (the SoC going once through a whole band, bar to bar): per
+  band a two-unknown fit (rated capacity `C` per 100 points, loss `k` per kWh
+  moved) on decayed normal equations (decay by kWh moved), a band needs 2 rises
+  and 2 falls; the sensor is the mean of the bands' capacities in the BMS's
+  range **weighted by each band's counted kWh moved**, unavailable without one;
+  attributes per band and the two bounds `capacity_from_discharge` and
+  `capacity_from_charge`; published like the battery efficiency with the new
+  values `capacity` (series, quantity, function; no schema bump); it influences
+  no other calculation; a crossing counts only if it is **pure** (a rise with at
+  most one resolution step of discharge, a fall with at most one of charge; the
+  resolution is the efficiency machine's); a stack change adjusts the estimate:
+  the optional `installed_capacity_sensor` (the BMS's installed capacity, ratios
+  only) changes, the open crossings are cancelled and the band sums rescaled by
+  the new over the old (`C` scales, `k` does not), also in a history replay.
 
 - **ADR-024 (Accepted, 2026-10-25):** the write phase is 98 % of a history
   recalculation (104 s of 107 s at 28 days on the Pi, about 1 ms per short-term

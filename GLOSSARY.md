@@ -131,7 +131,8 @@ it. _Avoid_: SoC level
 
 **Battery capacity**: The energy the BMS's 100 % state of charge stands for. The
 battery efficiency does not use it (it needs no capacity); it is the quantity
-TASK-0051 estimates from the measurements.
+that the calculated battery capacity (ADR-023 decision 15, TASK-0051) estimates
+from the measurements. _Avoid_: Declared capacity (Effy has no capacity entity)
 
 **Stored energy**: State of charge times battery capacity. Only differences of
 it are meaningful.
@@ -145,10 +146,24 @@ state of charge is inside a band, from when it comes back to the band's side of
 the band's bar until it passes the bar the other way. A closed episode is one
 measurement of the band. _Avoid_: Cycle (a cycle is a job run, ADR-014)
 
-**Crossing** (TASK-0051, not yet built): The state of charge going once through
-a whole band, from one bar to the other in one direction, with the energy the
-counters count meanwhile. A closed crossing shows how much energy a band's
-points hold.
+**Crossing** (ADR-023 decision 15, Draft): The state of charge going once
+through a whole band, from one bar to the other in one direction (a **rise** or
+a **fall**), with the energy the counters count meanwhile. A closed crossing
+shows how much energy a band's points hold.
+
+**Rated capacity (of a band)**: The battery capacity (kWh per 100 points) that
+the crossings of one band imply, fitted together with the loss per kWh moved.
+The calculated battery capacity is the mean of the rated capacities of the bands
+inside the BMS's range, weighted by each band's kWh moved.
+
+**Stack**: One battery module of the battery system (the human's battery: 2.11
+kWh each). Adding or removing stacks changes the capacity at once; the
+calculated battery capacity is adjusted by the new over the old value of the
+BMS's installed-capacity sensor (ADR-023 decision 15, Draft).
+
+**Pure crossing**: A crossing that counts: a rise in which the discharge counter
+rose by at most one resolution step, a fall in which the charge counter rose by
+at most one.
 
 **Battery efficiency**: The discharge counter's energy divided by the charge
 counter's energy, measured in the episodes of the bands of the state of charge;
