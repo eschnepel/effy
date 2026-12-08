@@ -19,6 +19,7 @@
           "soc_sensor": "Ladezustand-Sensor (optional, für den Batterie-Wirkungsgrad)",
           "min_soc_sensor": "Minimaler-Ladezustand-Sensor (optional, die untere Grenze des BMS in %; der globale Batterie-Wirkungsgrad zählt nur Ladezustand-Bänder darüber; braucht den Ladezustand-Sensor)",
           "max_soc_sensor": "Maximaler-Ladezustand-Sensor (optional, die obere Grenze des BMS in %; der globale Batterie-Wirkungsgrad zählt nur Ladezustand-Bänder darunter; braucht den Ladezustand-Sensor)",
+          "installed_capacity_sensor": "Installierte-Kapazität-Sensor (optional, die installierte Batteriekapazität des BMS in beliebiger Einheit; nur seine Änderungen werden genutzt, um die berechnete Batteriekapazität anzupassen, wenn Batteriemodule hinzukommen oder wegfallen; braucht den Ladezustand-Sensor)",
           "max_history_days": "Maximale Historie (Tage)",
           "debug_export": "Bei jeder Historien-Neuberechnung einen Debug-Export schreiben (Datei in effy_debug, für einen Fehlerbericht)"
         }
@@ -36,7 +37,8 @@
       "additional_unit_not_supported": "Ein zusätzlicher Sensor muss W, kW, Wh oder kWh melden. Bitte entfernen oder die Einheit korrigieren.",
       "household_export_needs_import": "Eine Hauseinspeisung braucht einen Hausbezug. Bitte auch den Hausbezug-Sensor wählen oder die Einspeisung entfernen.",
       "household_unit_not_supported": "Ein Haushaltssensor muss W, kW, Wh oder kWh melden. Bitte einen anderen Sensor wählen oder die Einheit korrigieren.",
-      "soc_limit_needs_soc": "Ein Sensor für den minimalen oder maximalen Ladezustand braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen."
+      "soc_limit_needs_soc": "Ein Sensor für den minimalen oder maximalen Ladezustand braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen.",
+      "installed_capacity_needs_soc": "Ein Sensor für die installierte Kapazität braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen."
     }
   },
   "options": {
@@ -56,6 +58,7 @@
           "soc_sensor": "Ladezustand-Sensor (optional, für den Batterie-Wirkungsgrad)",
           "min_soc_sensor": "Minimaler-Ladezustand-Sensor (optional, die untere Grenze des BMS in %; der globale Batterie-Wirkungsgrad zählt nur Ladezustand-Bänder darüber; braucht den Ladezustand-Sensor)",
           "max_soc_sensor": "Maximaler-Ladezustand-Sensor (optional, die obere Grenze des BMS in %; der globale Batterie-Wirkungsgrad zählt nur Ladezustand-Bänder darunter; braucht den Ladezustand-Sensor)",
+          "installed_capacity_sensor": "Installierte-Kapazität-Sensor (optional, die installierte Batteriekapazität des BMS in beliebiger Einheit; nur seine Änderungen werden genutzt, um die berechnete Batteriekapazität anzupassen, wenn Batteriemodule hinzukommen oder wegfallen; braucht den Ladezustand-Sensor)",
           "max_history_days": "Maximale Historie (Tage)",
           "debug_export": "Bei jeder Historien-Neuberechnung einen Debug-Export schreiben (Datei in effy_debug, für einen Fehlerbericht)"
         },
@@ -74,7 +77,8 @@
       "additional_unit_not_supported": "Ein zusätzlicher Sensor muss W, kW, Wh oder kWh melden. Bitte entfernen oder die Einheit korrigieren.",
       "household_export_needs_import": "Eine Hauseinspeisung braucht einen Hausbezug. Bitte auch den Hausbezug-Sensor wählen oder die Einspeisung entfernen.",
       "household_unit_not_supported": "Ein Haushaltssensor muss W, kW, Wh oder kWh melden. Bitte einen anderen Sensor wählen oder die Einheit korrigieren.",
-      "soc_limit_needs_soc": "Ein Sensor für den minimalen oder maximalen Ladezustand braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen."
+      "soc_limit_needs_soc": "Ein Sensor für den minimalen oder maximalen Ladezustand braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen.",
+      "installed_capacity_needs_soc": "Ein Sensor für die installierte Kapazität braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen."
     }
   },
   "entity": {
@@ -95,6 +99,9 @@
       },
       "battery_efficiency": {
         "name": "Batterie-Wirkungsgrad"
+      },
+      "battery_capacity_calculated": {
+        "name": "Batteriekapazität (berechnet)"
       },
       "roundtrip_efficiency": {
         "name": "Gesamtwirkungsgrad"

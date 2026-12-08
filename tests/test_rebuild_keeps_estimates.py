@@ -57,6 +57,25 @@ def test_efficiency_without_an_earlier_state_or_estimate_stays_empty() -> None:
     assert calc.run_keep_estimates(rebuilt, calc.RunState()) is rebuilt
 
 
+def test_efficiency_keeps_the_resolution_the_replay_learned_none_for() -> None:
+    """ADR-023 decision 15: the battery's crossings need the counters' resolution; after a
+    recalculation it is the replay's where it learned one, else the one from before."""
+    old = calc.RunState(resolution={"sensor.charge": 0.01, "sensor.discharge": 0.01})
+    nothing = calc.RunState(last_slot=SLOT)
+    kept = calc.run_keep_estimates(nothing, old)
+    assert dict(kept.resolution) == {"sensor.charge": 0.01, "sensor.discharge": 0.01}
+    assert kept.last_slot == SLOT
+    # the replay's own value wins, the others fall back
+    learned = calc.RunState(resolution={"sensor.charge": 0.001})
+    mixed = calc.run_keep_estimates(learned, old)
+    assert dict(mixed.resolution) == {"sensor.charge": 0.001, "sensor.discharge": 0.01}
+    # nothing before, nothing learned: still nothing (a fresh install)
+    assert calc.run_keep_estimates(nothing, calc.RunState()) is nothing
+    # and it survives a restart with the rest of the state
+    restored = calc.run_state_from_restore(calc.run_restore_data(kept))
+    assert restored is not None and dict(restored.resolution) == dict(kept.resolution)
+
+
 def test_the_last_recorded_values_seed_only_what_is_missing() -> None:
     seeded = calc.drain_seed_estimate(calc.DrainState(), 1.7)
     assert seeded.estimate == 1.7

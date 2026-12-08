@@ -141,6 +141,7 @@ COUNTERS = (GRID_IMPORT, DISCHARGE, CHARGE, GRID_EXPORT)
 SOC = _const.CONF_SOC_SENSOR
 MIN_SOC = _const.CONF_MIN_SOC_SENSOR
 MAX_SOC = _const.CONF_MAX_SOC_SENSOR
+INSTALLED = _const.CONF_INSTALLED_CAPACITY_SENSOR
 EPS = _const.CONF_EPS_SENSOR
 
 
@@ -601,10 +602,46 @@ class TestBatteryOptionsValidation:
         assert ok["type"] == "create_entry"
         assert ok["data"][MAX_SOC] == "sensor.max"
 
+    def test_the_installed_capacity_sensor_is_saved_with_the_soc_sensor(self) -> None:
+        # ADR-023 decision 15: the BMS's installed capacity, any unit, any sensor
+        result = self._submit({SOC: "sensor.soc", INSTALLED: "sensor.installed"})
+        assert result["type"] == "create_entry"
+        assert result["options"][INSTALLED] == "sensor.installed"
+
+    def test_the_installed_capacity_sensor_needs_the_soc_sensor(self) -> None:
+        assert self._errors({INSTALLED: "sensor.installed"}) == {
+            INSTALLED: "installed_capacity_needs_soc"
+        }
+        assert self._errors({SOC: "", INSTALLED: "sensor.installed"}) == {
+            INSTALLED: "installed_capacity_needs_soc"
+        }
+        bad = self._submit({INSTALLED: "sensor.installed"}, step="init")
+        assert bad["errors"] == {INSTALLED: "installed_capacity_needs_soc"}
+
+    def test_the_installed_capacity_sensor_needs_no_state_class_and_may_be_a_number(self) -> None:
+        assert self._errors({SOC: "sensor.soc", INSTALLED: "sensor.unknown"}) == {}
+        assert self._errors({SOC: "sensor.soc", INSTALLED: "number.installed_capacity"}) == {}
+
+    def test_the_installed_capacity_sensor_has_one_role_like_every_sensor(self) -> None:
+        assert self._errors({SOC: "sensor.soc", INSTALLED: "sensor.soc"}) == {
+            INSTALLED: "sensor_in_two_roles"
+        }
+        assert self._errors({SOC: "sensor.soc", MIN_SOC: "sensor.x", INSTALLED: "sensor.x"}) == {
+            INSTALLED: "sensor_in_two_roles"
+        }
+        assert self._errors({PV: ["sensor.i"], SOC: "sensor.soc", INSTALLED: "sensor.i"}) == {
+            INSTALLED: "sensor_in_two_roles"
+        }
+
+    def test_the_options_flow_saves_the_installed_capacity_sensor(self) -> None:
+        ok = self._submit({SOC: "sensor.soc", INSTALLED: "sensor.installed"}, step="init")
+        assert ok["type"] == "create_entry" and ok["data"][INSTALLED] == "sensor.installed"
+
     def test_unset_battery_options_are_not_saved(self) -> None:
         # an entry without them is unchanged: nothing is invented for the battery options
         options = self._submit({SOC: "", MIN_SOC: None, MAX_SOC: ""})["options"]
         assert SOC not in options and MIN_SOC not in options and MAX_SOC not in options
+        assert INSTALLED not in self._submit({SOC: "", INSTALLED: ""})["options"]
         plain = self._submit({})["options"]
         assert options == plain
 
@@ -762,12 +799,16 @@ class TestTranslations:
             data = self._load(lang)
             for section, step in (("config", "user"), ("options", "init")):
                 fields = data[section]["step"][step]["data"]
-                for key in (SOC, MIN_SOC, MAX_SOC):
+                for key in (SOC, MIN_SOC, MAX_SOC, INSTALLED):
                     assert fields[key], (lang, section, key)
                 for old in ("capacity_entity", "valley_hysteresis"):
                     assert old not in fields, (lang, section, old)
                 errors = data[section]["error"]
-                for error in ("soc_needs_measurement", "soc_limit_needs_soc"):
+                for error in (
+                    "soc_needs_measurement",
+                    "soc_limit_needs_soc",
+                    "installed_capacity_needs_soc",
+                ):
                     assert errors[error], (lang, section, error)
                 for old in ("soc_and_capacity_together", "capacity_unit_not_energy"):
                     assert old not in errors, (lang, section, old)

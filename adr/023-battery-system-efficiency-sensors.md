@@ -3,11 +3,12 @@
 **Date:** 2026-10-23 **Status:** Accepted 2026-10-27 — by the human's
 instruction in chat to implement TASK-0017 to TASK-0027 (the ADR's Gate 2).
 Decisions 1 to 14 were taken by the human in a grill session on 2026-10-23.
-**Last revised:** 2026-12-06 (decision 15, the calculated battery capacity, is a
-**Draft** until the human has reviewed it; decisions 2, 11, 12 and 14 carry its
-consequences). Later amendments are merged into the decisions below; this text
-describes what is in force, and the history is in git. Terms follow
-`GLOSSARY.md`; ◇ marks my formalization of a decision.
+**Last revised:** 2026-12-06 (decision 15, the calculated battery capacity,
+accepted 2026-12-07, amended 2026-12-08: the resolution of the crossings' purity
+rule; decisions 2, 11, 12 and 14 carry its consequences). Later amendments are
+merged into the decisions below; this text describes what is in force, and the
+history is in git. Terms follow `GLOSSARY.md`; ◇ marks my formalization of a
+decision.
 
 ---
 
@@ -340,7 +341,11 @@ the product runs slightly high.
   sensor itself, worth the steady-state weight of an estimate (20 kWh), once per
   start and after each rebuild (ADR-018 does the same for standby). The bands
   have no seed: a band without a measurement has none until an episode closes in
-  it.
+  it. The calculated capacity (decision 15) is part of the battery machine and
+  stays the same way: a band the replay gave no rated capacity keeps the one
+  from before. So does the counters' **resolution** (human 2026-12-08): the
+  replay's own where it learned one, otherwise the value from before the
+  recalculation.
 
 ### 10. Structure (ADR-000 §3/§6)
 
@@ -397,13 +402,14 @@ upgrade (decision 15 adjusts the capacity estimate only); correcting the BMS's
 state of charge; any change in Shady or Chargy; separating efficiency by power
 level or temperature beyond the SoC bands.
 
-### 15. Calculated battery capacity per band (Draft)
+### 15. Calculated battery capacity per band
 
-**Status: Draft 2026-12-06.** Decided by the human on 2026-12-06: a rated
-capacity per band, the overall capacity weighted by kWh over the bands between
-the BMS's minimum and maximum SoC; the estimate is adjusted on a stack change,
-which Effy reads from the BMS's installed-capacity sensor; a sensor published
-like the battery efficiency; a crossing counts only when it is pure (below).
+**Status: Accepted 2026-12-07** (confirmed by the human after the review of the
+Draft of 2026-12-06). Decided by the human on 2026-12-06: a rated capacity per
+band, the overall capacity weighted by kWh over the bands between the BMS's
+minimum and maximum SoC; the estimate is adjusted on a stack change, which Effy
+reads from the BMS's installed-capacity sensor; a sensor published like the
+battery efficiency; a crossing counts only when it is pure (below).
 
 There is no declared capacity (decision 1): the sensor is the one capacity
 figure Effy has (the installed-capacity sensor of the BMS is read for its
@@ -437,9 +443,14 @@ episode (`BandRun`) but separate from it. `CROSSING_TOLERANCE` = 1 point ◇.
   rose by more than a single resolution step over it. The resolution of a
   counter is the one the efficiency machine has learned (decision 5,
   `RunState.resolution`, `async_read_counter_resolution`); the battery feed
-  hands it to the machine. An unknown resolution ◇ makes every crossing invalid
-  (nothing can be judged, as a run with an unknown resolution ends). What a pure
-  crossing's other counter did, up to one step, is counted, not dropped.
+  hands it to the machine. A resolution that is not known yet is **0** (human
+  2026-12-08, a fresh install): any reading of the other counter then
+  invalidates the crossing. Once it is learned, that value is used, and a
+  history recalculation keeps the value from before it for each counter whose
+  resolution the replay learned none for (`run_keep_estimates`); the replay's
+  own value wins where it has one. Without an efficiency machine (no pair of
+  counters) nothing learns it and it stays 0. What a pure crossing's other
+  counter did, up to one step, is counted, not dropped.
 - A closed crossing that is not tainted and is valid is one **measurement** of
   its band: ΔSoC = `s1 − s0` (negative for a fall), Σ charge and Σ discharge are
   the rises of the two counters over it, the net energy their difference, and
@@ -503,11 +514,15 @@ capacity. It follows a change of a limit sensor at once. It is **unavailable**
 and `installed_entity` are part of `BatteryState`, saved and restored with it
 (older data without them starts empty); a restart in the middle of a crossing
 equals uninterrupted operation. The history recalculation replays them with the
-battery rebuild (decision 9); a band that the replay measured no crossing in
-keeps its previous sums, as `battery_keep_estimate` does for the efficiency. The
-rebuild summary gains `capacity_kwh`, `capacity_crossings` and
-`capacity_loss_per_kwh`; stored fixtures without them keep comparing only what
-they hold.
+battery rebuild (decision 9), on both its entry points (the button and the
+recalculation after a change of the formula), and tells every sensor of the
+machine; a band that the replay gave no rated capacity (fewer than two rises and
+falls, or an unusable fit) keeps its previous sums, as `battery_keep_estimate`
+does for an efficiency that has no value; the kept sums are rewritten to the
+installed capacity the replay ends with, and the replay's `installed` is the
+previous one when it saw none. The rebuild summary gains `capacity_kwh`,
+`capacity_crossings` and `capacity_loss_per_kwh`; stored fixtures without them
+keep comparing only what they hold.
 
 **Ageing and a stack change.** The 5 % per kWh decay lets the estimate follow a
 slow change. A **stack change** (battery modules added or removed, which changes
@@ -541,14 +556,18 @@ history is available). Only ratios are used, so its unit does not matter.
 fall, a cancelled one, one beyond the tolerance, a tainted one, the last band,
 band 0), the fit against a simulated battery of known capacity and loss per kWh,
 the purity rule (a rise with more than one discharge step is invalid, one with
-exactly one step is valid; the mirror for a fall; an unknown resolution), the
-weighting, the stack rescale (`C` scales, `k` does not; a flicker and back
+exactly one step is valid; the mirror for a fall; an unknown resolution counts
+as 0, a set one is used, the one from before a recalculation is the fallback),
+the weighting, the stack rescale (`C` scales, `k` does not; a flicker and back
 changes nothing; open crossings are cancelled; a first level and another entity
 only record), a replay through a change equal to live operation through it, and
-restart equal to uninterrupted operation. A fixture of the 2026-12-04 export,
-made with `utils/import_debug_export.py`, pins the capacity and the bounds
-within a tolerance the Lead fixes after the first replay (the human supplies the
-file).
+restart equal to uninterrupted operation. The fixture `history_20261204.json.gz`
+(28 days, made with `utils/import_debug_export.py`; it holds the real stack
+change from 2.11 to 6.33 kWh, its `unavailable` flickers and a 56-second dip
+back to 2.11) pins the capacity, the bounds, the loss and the crossings per band
+within a tolerance the Lead fixes after the first replay; a prototype of these
+rules on it gives about 4.37 kWh and 6.9 % loss per kWh moved, from 416 pure of
+425 closed crossings.
 
 ## Consequences
 
@@ -586,6 +605,5 @@ Because nothing in the grill rejected or confirmed them explicitly: the derived
 power series (not the effective series) as the measurement basis; the gross
 energy as the decay weight (decision 7); for decision 15, the weight of a band
 (its counted kWh moved), the decay by kWh moved, the weighting of the bounds,
-the published values, the unknown-resolution rule, the installed level at the
-slot's start, the absence of a threshold, and the constants
-(`CROSSING_TOLERANCE`, `CAPACITY_MIN_CROSSINGS`).
+the published values, the installed level at the slot's start, the absence of a
+threshold, and the constants (`CROSSING_TOLERANCE`, `CAPACITY_MIN_CROSSINGS`).

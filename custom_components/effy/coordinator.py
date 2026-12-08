@@ -143,6 +143,8 @@ from .calculation import (
     run_seed_estimates,
     run_state_from_restore,
     battery_keep_estimate,
+    capacity_result,
+    CapacityResult,
     battery_state_from_restore,
 )
 from .const import (
@@ -527,6 +529,23 @@ class EffyCoordinator:
         return band_efficiency(
             state.bands, self._soc_limit(self._min_soc_id), self._soc_limit(self._max_soc_id)
         )
+
+    def battery_capacity(self, state: BatteryState | None) -> CapacityResult | None:
+        """The calculated battery capacity of ``state``: the mean of the rated capacities of the
+        SoC bands inside the BMS's current minimum and maximum (a limit that has no number is
+        no limit), weighted by their counted kWh moved; ``None`` while no band there has one
+        (ADR-023 decision 15)."""
+        if state is None:
+            return None
+        return capacity_result(
+            state.capacity, self._soc_limit(self._min_soc_id), self._soc_limit(self._max_soc_id)
+        )
+
+    def _learned_resolution(self) -> Mapping[str, float]:
+        """The resolution of the counters that the efficiency machine has learned (kWh), which
+        the battery machine's crossings need for their purity rule."""
+        state = self._efficiency_state
+        return state.resolution if state is not None else {}
 
     def subscribe_soc_limits(self, cb: Callable[[], None]) -> Callable[[], None]:
         """Call ``cb`` when the min or max SoC sensor changes; a no-op without either."""
@@ -1300,7 +1319,12 @@ class EffyCoordinator:
             return
         try:
             new_state = await async_update_battery(
-                self._hass, self._entry.options, state, now, storage=self._storage
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                storage=self._storage,
+                resolution=self._learned_resolution(),
             )
         except asyncio.CancelledError:
             raise
@@ -1542,7 +1566,11 @@ class EffyCoordinator:
             return
         try:
             rebuilt = await async_rebuild_battery(
-                self._hass, self._entry.options, self._now(), storage=self._storage
+                self._hass,
+                self._entry.options,
+                self._now(),
+                storage=self._storage,
+                resolution=self._learned_resolution(),
             )
         except asyncio.CancelledError:
             raise

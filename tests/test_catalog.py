@@ -226,6 +226,38 @@ class TestSystemDescriptors:
         ]
         assert descriptor["source_entity_id"] is None
 
+    def test_the_calculated_battery_capacity_is_an_output_of_the_system(self) -> None:
+        descriptor = catalog.describe_capacity("sensor.effy_battery_capacity_calculated")
+        assert _attributes(descriptor) == [
+            "capacity",
+            "capacity",
+            "system",
+            "slot",
+            "bms",
+            "output",
+            "capacity",
+            ["mean", "min", "max"],
+        ]
+        assert descriptor["source_entity_id"] is None
+        assert descriptor["entity_id"] == "sensor.effy_battery_capacity_calculated"
+
+    def test_the_recalculated_from_sensor_lists_the_capacity_in_its_own_group(self) -> None:
+        # the ``sensors`` attribute of sensor.effy_recalculated_from is the registered
+        # sensors, grouped by their descriptor; it has no source, so ``sources`` is empty
+        attributes = catalog.published_attributes(
+            [
+                catalog.describe_efficiency("sensor.effy_battery_efficiency", "battery"),
+                catalog.describe_capacity("sensor.effy_battery_capacity_calculated"),
+            ],
+            10,
+        )
+        groups = {group["series"]: group for group in attributes["sensors"]}
+        assert groups["capacity"]["sensors"] == ["sensor.effy_battery_capacity_calculated"]
+        assert groups["capacity"]["quantity"] == "capacity"
+        assert groups["battery"]["sensors"] == ["sensor.effy_battery_efficiency"]
+        assert attributes["sources"] == {}
+        assert attributes["schema_version"] == 2
+
     def test_the_pv_sum_is_the_combined_effective_power_of_all_pv(self) -> None:
         descriptor = catalog.describe_pv_sum("sensor.effy_effective_pv_sum_now")
         assert _attributes(descriptor) == [

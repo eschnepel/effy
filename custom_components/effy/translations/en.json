@@ -19,6 +19,7 @@
           "soc_sensor": "State of charge sensor (optional, for the battery efficiency)",
           "min_soc_sensor": "Minimum state of charge sensor (optional, the BMS's lower limit in %; the global battery efficiency only counts the state of charge bands above it; needs the state of charge sensor)",
           "max_soc_sensor": "Maximum state of charge sensor (optional, the BMS's upper limit in %; the global battery efficiency only counts the state of charge bands below it; needs the state of charge sensor)",
+          "installed_capacity_sensor": "Installed capacity sensor (optional, the BMS's installed battery capacity in any unit; only its changes are used, to adjust the calculated battery capacity when battery modules are added or removed; needs the state of charge sensor)",
           "max_history_days": "Maximum history (days)",
           "debug_export": "Write a debug export with every history recalculation (a file in effy_debug, for a bug report)"
         }
@@ -36,7 +37,8 @@
       "additional_unit_not_supported": "An additional sensor must report W, kW, Wh or kWh. Please remove it or fix its unit.",
       "household_export_needs_import": "A household export needs a household import. Please pick the household import sensor too, or remove the export.",
       "household_unit_not_supported": "A household sensor must report W, kW, Wh or kWh. Please pick a different sensor or fix its unit.",
-      "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one."
+      "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one.",
+      "installed_capacity_needs_soc": "An installed capacity sensor needs the state of charge sensor. Please set it too, or remove this one."
     }
   },
   "options": {
@@ -56,6 +58,7 @@
           "soc_sensor": "State of charge sensor (optional, for the battery efficiency)",
           "min_soc_sensor": "Minimum state of charge sensor (optional, the BMS's lower limit in %; the global battery efficiency only counts the state of charge bands above it; needs the state of charge sensor)",
           "max_soc_sensor": "Maximum state of charge sensor (optional, the BMS's upper limit in %; the global battery efficiency only counts the state of charge bands below it; needs the state of charge sensor)",
+          "installed_capacity_sensor": "Installed capacity sensor (optional, the BMS's installed battery capacity in any unit; only its changes are used, to adjust the calculated battery capacity when battery modules are added or removed; needs the state of charge sensor)",
           "max_history_days": "Maximum history (days)",
           "debug_export": "Write a debug export with every history recalculation (a file in effy_debug, for a bug report)"
         },
@@ -74,7 +77,8 @@
       "additional_unit_not_supported": "An additional sensor must report W, kW, Wh or kWh. Please remove it or fix its unit.",
       "household_export_needs_import": "A household export needs a household import. Please pick the household import sensor too, or remove the export.",
       "household_unit_not_supported": "A household sensor must report W, kW, Wh or kWh. Please pick a different sensor or fix its unit.",
-      "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one."
+      "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one.",
+      "installed_capacity_needs_soc": "An installed capacity sensor needs the state of charge sensor. Please set it too, or remove this one."
     }
   },
   "entity": {
@@ -95,6 +99,9 @@
       },
       "battery_efficiency": {
         "name": "Battery efficiency"
+      },
+      "battery_capacity_calculated": {
+        "name": "Battery capacity (calculated)"
       },
       "roundtrip_efficiency": {
         "name": "Roundtrip efficiency"

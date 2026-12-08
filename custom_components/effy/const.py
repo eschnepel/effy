@@ -40,6 +40,9 @@ CONF_SOC_SENSOR = "soc_sensor"
 # sensor): the global battery efficiency only counts the SoC bands inside this range.
 CONF_MIN_SOC_SENSOR = "min_soc_sensor"
 CONF_MAX_SOC_SENSOR = "max_soc_sensor"
+# The BMS's installed capacity (any unit): only its changes are used, to adjust the calculated
+# battery capacity on a stack change (ADR-023 decision 15).
+CONF_INSTALLED_CAPACITY_SENSOR = "installed_capacity_sensor"
 
 # The additional sensors (ADR-028): an optional list of any sensor that is neither an input, an
 # output, the EPS sensor nor the state of charge. Each gets the series an input gets
@@ -143,4 +146,6 @@ PV_DELTA_TOTAL_TRANSLATION_KEY = "pv_delta_integral_total"
 CHARGE_EFFICIENCY_KEY = "charge_efficiency"
 DISCHARGE_EFFICIENCY_KEY = "discharge_efficiency"
 BATTERY_EFFICIENCY_KEY = "battery_efficiency"
+# The calculated battery capacity (ADR-023 decision 15): the unique ID suffix and translation key.
+BATTERY_CAPACITY_KEY = "battery_capacity_calculated"
 ROUNDTRIP_EFFICIENCY_KEY = "roundtrip_efficiency"

@@ -131,6 +131,28 @@ def with_bridged_raw_reads(document: dict[str, Any]) -> dict[str, Any]:
     return {**document, "cache": {**cache, "raw": raw}}
 
 
+def with_installed_capacity(document: dict[str, Any]) -> dict[str, Any]:
+    """``document`` with the BMS's installed-capacity history where the battery machine reads
+    it (TASK-0051, ADR-023 decision 15).
+
+    An export from before the span method was removed holds that history under its own
+    ``cache["capacity"]`` key, which the cache no longer loads, and names the sensor
+    ``capacity_entity`` in the configuration. The entry has the shape of a raw one, so it is
+    moved under ``raw`` and the configuration gets ``installed_capacity_sensor``. A document
+    without one is returned as it is.
+    """
+    cache, config = document["cache"], document["config"]
+    held = cache.get("capacity") or {}
+    entity = config.get("installed_capacity_sensor") or config.get("capacity_entity")
+    if not entity or entity not in held:
+        return document
+    return {
+        **document,
+        "config": {**config, "installed_capacity_sensor": entity},
+        "cache": {**cache, "raw": {**cache["raw"], entity: held[entity]}},
+    }
+
+
 def _load_pure(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(f"effy_replay_{name}", _BASE / f"{name}.py")
     assert spec and spec.loader
@@ -243,7 +265,7 @@ async def replay_rebuilds(
     each, the shape of ``document["result"]["rebuilds"]``.
     """
     ran_at = rebuild_time(document)
-    document = with_bridged_raw_reads(with_estimated_soc_states(document))
+    document = with_bridged_raw_reads(with_installed_capacity(with_estimated_soc_states(document)))
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
     monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
@@ -260,12 +282,48 @@ async def replay_rebuilds(
         rebuilt["standby"] = summary(
             await _history.async_rebuild_standby(object(), config, ran_at, storage=cache)
         )
+    resolution: dict[str, float] = {}
     if _history.efficiency_enabled(config):
-        rebuilt["efficiency"] = summary(
-            await _history.async_rebuild_efficiency(object(), config, ran_at, storage=cache)
+        efficiency = await _history.async_rebuild_efficiency(
+            object(), config, ran_at, storage=cache
         )
+        rebuilt["efficiency"] = summary(efficiency)
+        resolution = dict(efficiency.resolution)  # what the coordinator hands the battery rebuild
     if _history.battery_enabled(config):
         rebuilt["battery"] = summary(
-            await _history.async_rebuild_battery(object(), config, ran_at, storage=cache)
+            await _history.async_rebuild_battery(
+                object(), config, ran_at, storage=cache, resolution=resolution
+            )
         )
     return rebuilt
+
+
+async def replay_battery(
+    document: dict[str, Any], monkeypatch: pytest.MonkeyPatch, *, installed: bool = True
+) -> Any:
+    """Run the efficiency and then the battery rebuild again from ``document`` alone, and
+    return the rebuilt ``BatteryState`` (TASK-0051).
+
+    The battery rebuild gets the counters' resolution that the efficiency rebuild learned, as
+    the coordinator hands it. ``installed=False`` leaves the BMS's installed-capacity history
+    out (see ``with_installed_capacity``): nothing is then adjusted for a stack change.
+    """
+    ran_at = rebuild_time(document)
+    document = with_estimated_soc_states(document)
+    if installed:
+        document = with_installed_capacity(document)
+    document = with_bridged_raw_reads(document)
+    recorder = StoredRecorder()
+    _install_ha_api(monkeypatch, recorder)
+    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
+    cache = _history.Cache.from_snapshot(
+        document["cache"],
+        RaisingStorage(),
+        clock=lambda: ran_at,
+        settle=_history.RECORDER_SETTLE,
+    )
+    config = document["config"]
+    efficiency = await _history.async_rebuild_efficiency(object(), config, ran_at, storage=cache)
+    return await _history.async_rebuild_battery(
+        object(), config, ran_at, storage=cache, resolution=dict(efficiency.resolution)
+    )

@@ -94,7 +94,8 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Household import** | Optional: the house meter's reading of the energy the house takes from the grid, any `sensor` in W, kW, Wh or kWh; it gets a derived power or a smoothed series and takes part in no calculation | – |
 | **Household export** | Optional, needs a household import: the house meter's reading of the energy the house gives to the grid, same rules | – |
 | **State of charge sensor** | Optional, for the battery efficiency: the battery's SoC in %, state class `measurement` | – |
-| **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in % (a sensor, number or input_number entity); the global battery efficiency only counts the SoC bands inside this range | – |
+| **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in % (a sensor, number or input_number entity); the global battery efficiency and the calculated battery capacity only count the SoC bands inside this range | – |
+| **Installed capacity sensor** | Optional, needs the SoC sensor: the BMS's installed battery capacity in any unit (a sensor, number or input_number entity). Only its changes are used: when battery modules are added or removed, the calculated battery capacity is adjusted instead of waiting for the old measurements to fade | – |
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
 
 The four BMS counters are one optional picker each. At least one input in total
@@ -169,7 +170,10 @@ sensor are the same with or without it. The optional **minimum** and **maximum
 state of charge sensors** (the BMS's own limits, in %) need the state of charge
 sensor; the global battery efficiency only counts the SoC bands that lie wholly
 inside the range they show right now. A limit that is unavailable is no limit.
-An entry without these options changes nothing.
+The optional **installed capacity sensor** (the BMS's own figure, in any unit;
+it needs the state of charge sensor too) is read for its *changes* only, never
+for its value; see "Calculated battery capacity". An entry without these options
+changes nothing.
 
 **Upgrading:** the former BMS input list and output list are ignored; nothing is
 migrated. Until you assign the charge or grid export counter in Effy's options,
@@ -516,14 +520,14 @@ list are sorted too.
 | -- | -- |
 | `schema_version` | Raised only when an existing key or its meaning changes; new keys and new values do not raise it. Version 2 is the grouped contract described here; version 1, a flat list with one entry per sensor, was never read by anybody |
 | `max_history_days` | The configured number of history days |
-| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip` (the estimates of the battery system), `pv` (the PV share) or `consumption` (the household's consumption). The value never repeats the quantity |
-| `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency` or `share` |
+| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share) or `consumption` (the household's consumption). The value never repeats the quantity |
+| `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency`, `capacity` (kWh the battery holds, an estimate) or `share` |
 | `scope` | How much of the system it covers: `source` (one configured sensor, listed under it in `sources`), `combined` (the addition over several sources of one kind, for example all PV inputs) or `system` (the system as a whole). `combined` and `system` sensors are in no `sources` list |
 | `span` | The time one value covers: `slot` (one slot), `today` (since local midnight) or `total` (since the running total began) |
 | `role` | `pv`, `bms`, `eps`, `other` or `household`; every output of the battery system is `bms`. `eps` is the EPS/UPS sensor, neither a PV string nor a BMS counter; `other` is an additional sensor; `household` is a household meter and everything computed from it |
 | `direction` | `input` or `output`. `both` is a *signed* series: the smoothed series of the EPS/UPS sensor (positive while energy leaves the system through the port, negative while it enters) and the smoothed series of a household import meter that has no household export sensor (positive from the grid, negative to it). `unknown` is a series of an additional sensor: Effy does not know which way its energy flows |
-| `function` | Which counter or kind of sensor it is: `grid_import`, `discharge`, `charge`, `grid_export` (the counters of the battery system; pick a counter by this), `pv` (a PV input and the sums and energies made from PV), `eps`, `household_import`, `household_export`, `consumption`, `standby`, `efficiency`, `share`, or `unknown` for an additional sensor |
-| `aggregations` | The aggregations the sensor's **short-term** statistics offer, i.e. the `types` to pass to `statistics_during_period`: `mean` and `state` for the series Effy writes, `mean`, `min` and `max` for the standby and efficiency sensors, `state`, `sum` and `change` for every energy sensor |
+| `function` | Which counter or kind of sensor it is: `grid_import`, `discharge`, `charge`, `grid_export` (the counters of the battery system; pick a counter by this), `pv` (a PV input and the sums and energies made from PV), `eps`, `household_import`, `household_export`, `consumption`, `standby`, `efficiency`, `capacity`, `share`, or `unknown` for an additional sensor |
+| `aggregations` | The aggregations the sensor's **short-term** statistics offer, i.e. the `types` to pass to `statistics_during_period`: `mean` and `state` for the series Effy writes, `mean`, `min` and `max` for the standby, efficiency and capacity sensors, `state`, `sum` and `change` for every energy sensor |
 | `sensors` | The sorted entity IDs of the sensors of the group |
 
 `sources` maps each configured source sensor to the Effy sensors that depend on
@@ -597,6 +601,7 @@ after the loss is distributed. An output has no `effective` series.
 | Discharge efficiency | discharge | efficiency | system | slot | bms | output | efficiency |
 | Battery efficiency | battery | efficiency | system | slot | bms | output | efficiency |
 | Roundtrip efficiency | roundtrip | efficiency | system | slot | bms | output | efficiency |
+| Calculated battery capacity | capacity | capacity | system | slot | bms | output | capacity |
 | Effective PV Sum now | effective | power | combined | slot | pv | input | pv |
 | PV energy today, per PV input | effective | energy | source | today | pv | input | pv |
 | PV energy today, all PV | effective | energy | combined | today | pv | input | pv |
@@ -697,11 +702,78 @@ The roundtrip estimate runs slightly high because battery-fed standby is counted
 as output by battery efficiency while discharge efficiency removes standby only
 inside pure discharge runs.
 
-A history recalculation also resets the battery efficiency and replays it over
-the same window, `min(max history days, recorder keep_days)`. Bands that the
-replay measured nothing in keep their earlier estimate. The roundtrip efficiency
-follows both rebuilt estimates. If the replay fails the previous estimate stays
-and the recalculation still succeeds.
+A history recalculation (the button, and the one that follows a change of the
+formula) also resets the battery efficiency and the calculated battery capacity,
+which are one machine, and replays them over the same window,
+`min(max history days, recorder keep_days)`. Bands that the replay measured
+nothing in, or found no capacity for, keep their earlier estimate. The roundtrip
+efficiency follows both rebuilt estimates. If the replay fails the previous
+estimate stays and the recalculation still succeeds.
+
+### Calculated battery capacity
+
+With the same inputs as the battery efficiency (charge and discharge counters
+and a SoC sensor), Effy creates `sensor.effy_battery_capacity_calculated`: the
+energy that 100 SoC points hold, in kWh, as Effy's own measurements imply. It is
+**not** read from the battery and it changes neither the battery efficiency nor
+any other sensor; the value is a measurement, recorded by Home Assistant with
+`mean`, `min` and `max`, and published like the battery efficiency (series,
+quantity and function `capacity`, see "For other integrations").
+
+**Why crossings.** The efficiency above is measured over episodes, which start
+and end at the same bar and therefore say nothing about capacity. The capacity
+is measured over **crossings**: the SoC going once through a whole 5-point band,
+bar to bar, in one direction (a *rise* or a *fall*), with the energy the
+counters count meanwhile. A rise opens when the SoC steps into the band from
+below its low bar (at most 1 point above it) and closes when a step reaches the
+upper bar (at most 1 point above it); it is cancelled if the SoC falls below the
+low bar first. A fall is the mirror image; 100 is the last band's upper bar, and
+band 0 has no crossing. A step that lands further away than that (the sensor
+sometimes goes 41 → 2 → 5 → 42 within a second), a gap and a counter that is
+unavailable or goes down cancel or discard it, as for the episodes.
+
+**Pure crossings only.** A rise counts only if the discharge counter rose by at
+most a single resolution step during it, a fall only if the charge counter did
+(the resolution is the one learned for the efficiency; until it is known it
+counts as 0, so on a fresh install any reading of the other counter invalidates,
+and a history recalculation keeps the value from before it where the replay
+learns none); otherwise the energy of both directions is mixed and tells
+nothing. On the real battery this matters: without the rule the high bands
+report a loss of 25 % per kWh and a capacity far too high.
+
+**The fit.** Every band keeps, faded at 5 % per kWh moved, the sums of
+`Σ charge − Σ discharge = C · ΔSoC/100 + k · (Σ charge + Σ discharge)`: `C` is
+the band's **rated capacity** (kWh per 100 points) and `k` the loss per kWh
+moved, the two unknowns of a small linear system. A band has a capacity once it
+has at least 2 rises and 2 falls. The sensor's value is the mean of the rated
+capacities of the bands that lie wholly inside the BMS's minimum and maximum SoC
+(all bands without those sensors), **weighted by each band's kWh moved**; it is
+unavailable until such a band has a capacity, and it follows a change of a limit
+at once. Its attributes: `capacity_per_band` and `loss_per_kwh_per_band` (`null`
+until a band has them), `crossings_per_band` (rises and falls),
+`counted_kwh_per_band`, `loss_per_kwh` (%), the bounds `capacity_from_discharge`
+(at least what the falls gave out per 100 points) and `capacity_from_charge` (at
+most what the rises took in), `counted_crossings`, `counted_kwh`,
+`first_processed_slot` and `last_processed_slot`. Expect the first days to be
+noisy: a crossing is 4 to 6 points of a sensor that moves in whole points; the
+kWh weights and the history recalculation (up to the same window as above) carry
+it.
+
+**A stack change.** When battery modules are added or removed the capacity
+changes at once. With the optional **installed capacity sensor**, every change
+of its value (compared at the start of each 5-minute slot, so a short flicker or
+an `unavailable` is ignored) cancels the crossings that are open and rewrites
+the sums as the new battery would have measured them: the capacity is multiplied
+by new ÷ old and the loss per kWh stays. The history holds the sensor's states,
+so a recalculation passes through a change at the right moment. Without that
+sensor nothing is adjusted and only the fading follows the change. The
+efficiency is never touched.
+
+The state (the open crossings, the sums, the last installed value) is stored
+with the battery state and restored after a restart. A history recalculation
+replays it with the battery efficiency; a band that the replay found no capacity
+for keeps its earlier sums, rewritten to the installed capacity the replay ends
+with.
 
 ### The contract as a file you can copy
 

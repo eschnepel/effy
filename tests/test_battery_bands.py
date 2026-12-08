@@ -460,7 +460,18 @@ class TestEfficiencyPerBand:
 
     def test_the_saved_state_has_the_estimates_and_the_episodes(self) -> None:
         data = dump(feed(walk()[:12]))
-        assert set(data) == {"last_slot", "first_slot", "bands", "band_runs", "band_soc"}
+        assert set(data) == {
+            "last_slot",
+            "first_slot",
+            "bands",
+            "band_runs",
+            "band_soc",
+            "capacity",
+            "rises",
+            "falls",
+            "installed",
+            "installed_entity",
+        }
         assert set(data["bands"][5]) == {"num", "den", "counted_kwh", "episodes"}
         assert len(data["band_runs"]) == 10 and isinstance(data["band_soc"], float)
         assert set(data["band_runs"][0]) == {"armed", "open", "kwh_in", "kwh_out", "tainted"}

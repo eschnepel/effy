@@ -26,6 +26,7 @@ from .const import (
     CONF_GRID_IMPORT_SENSOR,
     CONF_HOUSEHOLD_EXPORT_SENSOR,
     CONF_HOUSEHOLD_IMPORT_SENSOR,
+    CONF_INSTALLED_CAPACITY_SENSOR,
     CONF_MAX_SOC_SENSOR,
     CONF_MIN_SOC_SENSOR,
     CONF_PV_INPUT_SENSORS,
@@ -78,6 +79,11 @@ def min_soc_id(options: Mapping[str, Any]) -> str | None:
     return _role_id(options, CONF_MIN_SOC_SENSOR)
 
 
+def installed_capacity_id(options: Mapping[str, Any]) -> str | None:
+    """The BMS's installed-capacity sensor (ADR-023 decision 15), or ``None``."""
+    return _role_id(options, CONF_INSTALLED_CAPACITY_SENSOR)
+
+
 def max_soc_id(options: Mapping[str, Any]) -> str | None:
     """The BMS's maximum-state-of-charge sensor, or ``None``."""
     return _role_id(options, CONF_MAX_SOC_SENSOR)
@@ -106,6 +112,7 @@ def _roles_other_than_household(options: Mapping[str, Any]) -> set[str]:
                 soc_id(options),
                 min_soc_id(options),
                 max_soc_id(options),
+                installed_capacity_id(options),
             )
             if i
         ),

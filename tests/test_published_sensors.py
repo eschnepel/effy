@@ -855,6 +855,7 @@ class TestEveryEffySensorIsPublished:
             "EffyStandbyPowerSensor",
             "EffyEfficiencySensor",
             "EffyBatteryEfficiencySensor",
+            "EffyBatteryCapacitySensor",
             "EffyRoundtripEfficiencySensor",
         }
 

@@ -119,6 +119,7 @@ def _load() -> tuple[ModuleType, ModuleType]:
         POWER = "power"
         ENERGY = "energy"
         TIMESTAMP = "timestamp"
+        ENERGY_STORAGE = "energy_storage"
 
     class _StateClass:
         TOTAL_INCREASING = "total_increasing"

@@ -720,3 +720,100 @@ def test_the_float_helpers_of_this_file_are_not_the_thing_under_test() -> None:
     with pytest.raises(AssertionError):
         _close({"a": [1, 2]}, {"a": [1, 3]})
     _close({"a": [1.0, math.pi]}, {"a": [1.0 + 1e-12, math.pi]})
+
+
+# ---------------------------------------------------------------------------
+# The calculated capacity in the feed (TASK-0051, ADR-023 decision 15)
+# ---------------------------------------------------------------------------
+
+INSTALLED = "sensor.installed_capacity"
+
+
+class TestTheCapacityInTheFeed:
+    @pytest.mark.asyncio
+    async def test_the_installed_sensor_gives_each_slot_its_level_at_the_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slots = _slots_of([50.0] * 5)
+        rig = _install_rig(monkeypatch, slots)
+        # 2.0 before the data, 6.0 a minute into slot 3: slot 3 still starts at 2.0, slot 4 at 6.0
+        rig.world.energy[INSTALLED] = [
+            (when(0) - MINUTE, "2.0"),
+            (when(3) + MINUTE, "6.0"),
+        ]
+        options = _opts(installed_capacity_sensor=INSTALLED)
+        before = await _update(BatteryState(), _now_of(3), options)
+        assert (before.installed, before.installed_entity) == (2.0, INSTALLED)
+        after = await _update(before, _now_of(4), options)
+        assert (after.installed, after.installed_entity) == (6.0, INSTALLED)
+
+    @pytest.mark.asyncio
+    async def test_unavailable_states_of_the_installed_sensor_change_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slots = _slots_of([50.0] * 8)
+        rig = _install_rig(monkeypatch, slots)
+        rig.world.energy[INSTALLED] = [
+            (when(0) - MINUTE, "2.11"),
+            (when(2) + MINUTE, "unavailable"),
+            (when(5) + MINUTE, "2.11"),
+        ]
+        state = await _update(
+            BatteryState(), _now_of(7), _opts(installed_capacity_sensor=INSTALLED)
+        )
+        assert state.installed == 2.11  # recorded once, never rescaled by the outage
+        assert all(band.counted_kwh == 0.0 for band in state.capacity)
+
+    @pytest.mark.asyncio
+    async def test_without_the_option_the_sensor_is_not_read_and_nothing_is_recorded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_rig(monkeypatch, _slots_of([50.0] * 4))  # the world has no installed sensor
+        state = await _update(BatteryState(), _now_of(3))
+        assert (state.installed, state.installed_entity) == (None, None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("resolution", [None, {}, {CH: 0.01, DIS: 0.02}])
+    async def test_the_machine_gets_the_counters_resolution_and_the_installed_entity(
+        self, monkeypatch: pytest.MonkeyPatch, resolution: dict[str, float] | None
+    ) -> None:
+        rig = _install_rig(monkeypatch, _slots_of([50.0] * 4))
+        rig.world.energy[INSTALLED] = [(when(0) - MINUTE, "2.0")]
+        seen: list[Any] = []
+        real = _history.battery_feed
+
+        def spy(state: Any, slots: Any, now: Any, *args: Any, **kwargs: Any) -> Any:
+            seen.append(kwargs["context"])
+            return real(state, slots, now, *args, **kwargs)
+
+        monkeypatch.setattr(_history, "battery_feed", spy)
+        await _history.async_update_battery(
+            object(),
+            _opts(installed_capacity_sensor=INSTALLED),
+            BatteryState(),
+            _now_of(3),
+            resolution=resolution,
+        )
+        (context,) = seen
+        known = resolution or {}
+        assert context.charge_resolution == known.get(CH)
+        assert context.discharge_resolution == known.get(DIS)
+        assert context.installed_entity == INSTALLED
+
+    @pytest.mark.asyncio
+    async def test_a_rebuild_passes_the_resolution_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_rig(monkeypatch, _slots_of([50.0] * 4))
+        seen: list[Any] = []
+        real = _history.battery_feed
+
+        def spy(state: Any, slots: Any, now: Any, *args: Any, **kwargs: Any) -> Any:
+            seen.append(kwargs["context"])
+            return real(state, slots, now, *args, **kwargs)
+
+        monkeypatch.setattr(_history, "battery_feed", spy)
+        await _history.async_rebuild_battery(
+            object(), _opts(), _now_of(3), resolution={CH: 0.01, DIS: 0.01}
+        )
+        assert [(c.charge_resolution, c.discharge_resolution) for c in seen] == [(0.01, 0.01)]

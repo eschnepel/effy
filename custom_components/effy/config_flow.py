@@ -21,6 +21,7 @@ from .const import (
     CONF_HOUSEHOLD_EXPORT_SENSOR,
     CONF_HOUSEHOLD_IMPORT_SENSOR,
     CONF_MAX_HISTORY_DAYS,
+    CONF_INSTALLED_CAPACITY_SENSOR,
     CONF_MAX_SOC_SENSOR,
     CONF_MIN_SOC_SENSOR,
     CONF_PV_INPUT_SENSORS,
@@ -49,6 +50,8 @@ _BATTERY_KEYS = (CONF_SOC_SENSOR,)
 # The BMS's minimum and maximum state of charge: optional pickers that limit the SoC bands the
 # global battery efficiency counts; they need the SoC sensor.
 _SOC_LIMIT_KEYS = (CONF_MIN_SOC_SENSOR, CONF_MAX_SOC_SENSOR)
+# The BMS's installed capacity: a sensor of the battery like the limits (decision 15).
+_BATTERY_EXTRA_KEYS = (CONF_INSTALLED_CAPACITY_SENSOR,)
 # The EPS sensor is signed, so only a power sensor can be one: an energy counter cannot be negative
 # (ADR-026 decision 1).
 _EPS_DEVICE_CLASSES = ["power"]
@@ -92,6 +95,7 @@ def _build_schema(
     soc_sensor: str | None = None,
     min_soc_sensor: str | None = None,
     max_soc_sensor: str | None = None,
+    installed_capacity_sensor: str | None = None,
     max_history_days: int = DEFAULT_MAX_HISTORY_DAYS,
     debug_export: bool = False,
     household_import_sensor: str | None = None,
@@ -137,6 +141,7 @@ def _build_schema(
     for key, value in (
         (CONF_MIN_SOC_SENSOR, min_soc_sensor),
         (CONF_MAX_SOC_SENSOR, max_soc_sensor),
+        (CONF_INSTALLED_CAPACITY_SENSOR, installed_capacity_sensor),
     ):
         marker, picker = _picker(
             key, value, device_class=False, domains=["sensor", "number", "input_number"]
@@ -194,6 +199,8 @@ def _validate_battery_options(hass: Any, user_input: dict[str, Any]) -> dict[str
     for key in _SOC_LIMIT_KEYS:
         if user_input.get(key) and not soc:
             return {key: "soc_limit_needs_soc"}
+    if user_input.get(CONF_INSTALLED_CAPACITY_SENSOR) and not soc:
+        return {CONF_INSTALLED_CAPACITY_SENSOR: "installed_capacity_needs_soc"}
     return {}
 
 
@@ -285,7 +292,13 @@ def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str
     if len(seen) != len(pv):
         errors[CONF_PV_INPUT_SENSORS] = "sensor_in_two_roles"
         return errors
-    for key in (*_COUNTER_KEYS, *_BATTERY_KEYS, *_SOC_LIMIT_KEYS, CONF_EPS_SENSOR):
+    for key in (
+        *_COUNTER_KEYS,
+        *_BATTERY_KEYS,
+        *_SOC_LIMIT_KEYS,
+        *_BATTERY_EXTRA_KEYS,
+        CONF_EPS_SENSOR,
+    ):
         entity_id = user_input.get(key) or None
         if entity_id is None:
             continue
@@ -334,6 +347,7 @@ def _normalised(user_input: dict[str, Any]) -> dict[str, Any]:
         *_COUNTER_KEYS,
         *_BATTERY_KEYS,
         *_SOC_LIMIT_KEYS,
+        *_BATTERY_EXTRA_KEYS,
         CONF_EPS_SENSOR,
         *_HOUSEHOLD_KEYS,
     )
@@ -433,6 +447,7 @@ class EffyOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ignore[mis
                 soc_sensor=current.get(CONF_SOC_SENSOR),
                 min_soc_sensor=current.get(CONF_MIN_SOC_SENSOR),
                 max_soc_sensor=current.get(CONF_MAX_SOC_SENSOR),
+                installed_capacity_sensor=current.get(CONF_INSTALLED_CAPACITY_SENSOR),
                 max_history_days=current.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS),
                 debug_export=bool(current.get(CONF_DEBUG_EXPORT, False)),
                 household_import_sensor=current.get(CONF_HOUSEHOLD_IMPORT_SENSOR),

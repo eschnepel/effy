@@ -146,10 +146,10 @@ state of charge is inside a band, from when it comes back to the band's side of
 the band's bar until it passes the bar the other way. A closed episode is one
 measurement of the band. _Avoid_: Cycle (a cycle is a job run, ADR-014)
 
-**Crossing** (ADR-023 decision 15, Draft): The state of charge going once
-through a whole band, from one bar to the other in one direction (a **rise** or
-a **fall**), with the energy the counters count meanwhile. A closed crossing
-shows how much energy a band's points hold.
+**Crossing** (ADR-023 decision 15): The state of charge going once through a
+whole band, from one bar to the other in one direction (a **rise** or a
+**fall**), with the energy the counters count meanwhile. A closed crossing shows
+how much energy a band's points hold.
 
 **Rated capacity (of a band)**: The battery capacity (kWh per 100 points) that
 the crossings of one band imply, fitted together with the loss per kWh moved.
@@ -159,11 +159,11 @@ inside the BMS's range, weighted by each band's kWh moved.
 **Stack**: One battery module of the battery system (the human's battery: 2.11
 kWh each). Adding or removing stacks changes the capacity at once; the
 calculated battery capacity is adjusted by the new over the old value of the
-BMS's installed-capacity sensor (ADR-023 decision 15, Draft).
+BMS's installed-capacity sensor (ADR-023 decision 15).
 
 **Pure crossing**: A crossing that counts: a rise in which the discharge counter
 rose by at most one resolution step, a fall in which the charge counter rose by
-at most one.
+at most one. A resolution that is not known yet counts as 0.
 
 **Battery efficiency**: The discharge counter's energy divided by the charge
 counter's energy, measured in the episodes of the bands of the state of charge;

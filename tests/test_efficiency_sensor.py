@@ -122,6 +122,7 @@ def _load() -> tuple[ModuleType, ModuleType]:
         POWER = "power"
         ENERGY = "energy"
         TIMESTAMP = "timestamp"
+        ENERGY_STORAGE = "energy_storage"
 
     class _StateClass:
         TOTAL_INCREASING = "total_increasing"
@@ -273,6 +274,9 @@ class _FakeCoordinator:
     def battery_efficiency(self, state: Any) -> float | None:
         return None if state is None else _calc.band_efficiency(state.bands)
 
+    def battery_capacity(self, state: Any) -> Any:
+        return None if state is None else _calc.capacity_result(state.capacity)
+
     def subscribe_soc_limits(self, cb: Callable[[], None]) -> Callable[[], None]:
         self.soc_limit_subscribers.append(cb)
 
@@ -328,6 +332,23 @@ def _battery(value: float | None = 0.9) -> Any:
         last_slot=datetime(2026, 1, 11, 5, 0, tzinfo=UTC),
         first_slot=datetime(2026, 1, 10, 5, 0, tzinfo=UTC),
     )
+
+
+def _battery_with_capacity() -> Any:
+    """Band 50-55 has two rises and two falls of a battery of exactly 5 kWh and 5 % loss."""
+    band = _calc.CapacityBand()
+    for _ in range(2):
+        band = _calc._add_crossing(band, 0.05, 5 * 0.05 / 0.95, 0.0)
+        band = _calc._add_crossing(band, -0.05, 0.0, 5 * 0.05 / 1.05)
+    capacity = list(_calc.BatteryState().capacity)
+    capacity[10] = band
+    return replace(_battery(None), capacity=tuple(capacity), **_SLOTS)
+
+
+_SLOTS = {
+    "last_slot": datetime(2026, 1, 11, 5, 0, tzinfo=UTC),
+    "first_slot": datetime(2026, 1, 10, 5, 0, tzinfo=UTC),
+}
 
 
 class TestEntityShape:
@@ -623,6 +644,7 @@ class TestBatteryAndRoundtripSensors:
         ("sensor_class", "entity_id"),
         [
             ("EffyBatteryEfficiencySensor", "sensor.effy_battery_efficiency"),
+            ("EffyBatteryCapacitySensor", "sensor.effy_battery_capacity_calculated"),
             ("EffyRoundtripEfficiencySensor", "sensor.effy_roundtrip_efficiency"),
         ],
     )
@@ -773,11 +795,15 @@ class TestBatteryEntityExistence:
         _registry[0] = _Registry({})
         assert _battery_created(_FakeCoordinator()) == [
             "sensor.effy_battery_efficiency",
+            "sensor.effy_battery_capacity_calculated",
             "sensor.effy_roundtrip_efficiency",
         ]
         _registry[0] = _Registry({})
         partial = _FakeCoordinator(grid_import=None)
-        assert _battery_created(partial) == ["sensor.effy_battery_efficiency"]
+        assert _battery_created(partial) == [
+            "sensor.effy_battery_efficiency",
+            "sensor.effy_battery_capacity_calculated",
+        ]
         _registry[0] = _Registry({})
         assert _battery_created(_FakeCoordinator(battery_enabled=False)) == []
 
@@ -785,6 +811,9 @@ class TestBatteryEntityExistence:
         _registry[0] = _Registry(
             {
                 ("sensor", "effy", "entry1_battery_efficiency"): "sensor.effy_battery_efficiency",
+                ("sensor", "effy", "entry1_battery_capacity_calculated"): (
+                    "sensor.effy_battery_capacity_calculated"
+                ),
                 ("sensor", "effy", "entry1_roundtrip_efficiency"): (
                     "sensor.effy_roundtrip_efficiency"
                 ),
@@ -792,6 +821,7 @@ class TestBatteryEntityExistence:
         )
         assert _battery_created(_FakeCoordinator(battery_enabled=False)) == []
         assert sorted(_registry[0].removed) == [
+            "sensor.effy_battery_capacity_calculated",
             "sensor.effy_battery_efficiency",
             "sensor.effy_roundtrip_efficiency",
         ]
@@ -848,3 +878,88 @@ class TestExistsOnlyWithItsPair:
         _registry[0] = _Registry({})
         assert _created(_FakeCoordinator(grid_import=None, discharge=None)) == []
         assert _registry[0].removed == []
+
+
+class TestBatteryCapacitySensor:
+    """TASK-0051 (ADR-023 decision 15): the calculated battery capacity."""
+
+    def test_it_is_a_measurement_in_kwh_and_unavailable_before_a_capacity(self) -> None:
+        entity = _sensor.EffyBatteryCapacitySensor(object(), _Entry(), _FakeCoordinator())
+        assert entity.entity_id == "sensor.effy_battery_capacity_calculated"
+        assert entity.unique_id == "entry1_battery_capacity_calculated"
+        assert entity._attr_translation_key == "battery_capacity_calculated"
+        assert entity._attr_native_unit_of_measurement == "kWh"
+        assert entity._attr_device_class == "energy_storage"
+        assert entity._attr_state_class == "measurement"
+        assert entity.available is False and entity.native_value is None
+        assert entity.extra_state_attributes is None
+        entity._machine = _battery()  # efficiency but no crossings: still no capacity
+        assert entity.available is False and entity.native_value is None
+
+    def test_it_shows_the_capacity_the_bounds_and_the_bands(self) -> None:
+        entity = _sensor.EffyBatteryCapacitySensor(object(), _Entry(), _FakeCoordinator())
+        entity._machine = _battery_with_capacity()
+        assert entity.available and entity.native_value == 5.0
+        assert entity.extra_state_attributes == {
+            "first_processed_slot": "2026-01-10T05:00:00+00:00",
+            "last_processed_slot": "2026-01-11T05:00:00+00:00",
+            "capacity_per_band": {**dict.fromkeys(_BAND_LABELS), "50-55": 5.0},
+            "loss_per_kwh_per_band": {**dict.fromkeys(_BAND_LABELS), "50-55": 5.0},
+            "crossings_per_band": {
+                **{label: {"rises": 0, "falls": 0} for label in _BAND_LABELS},
+                "50-55": {"rises": 2, "falls": 2},
+            },
+            "counted_kwh_per_band": {**dict.fromkeys(_BAND_LABELS, 0.0), "50-55": 1.003},
+            "loss_per_kwh": 5.0,
+            "capacity_from_discharge": 4.76,
+            "capacity_from_charge": 5.26,
+            "counted_crossings": 4,
+            "counted_kwh": 1.003,
+        }
+
+    def test_it_follows_the_limits_of_the_bms(self) -> None:
+        coordinator = _FakeCoordinator()
+        entity = _sensor.EffyBatteryCapacitySensor(object(), _Entry(), coordinator)
+        entity._machine = _battery_with_capacity()
+        # the fake has no limit sensors: every band counts; the real coordinator's limits are
+        # tested with it (``capacity_result`` takes them)
+        assert _calc.capacity_result(entity._machine.capacity, 60, 100) is None
+        assert _calc.capacity_result(entity._machine.capacity, 50, 55) is not None
+
+    @pytest.mark.asyncio
+    async def test_it_restores_the_machine_subscribes_and_publishes_like_the_efficiency(
+        self,
+    ) -> None:
+        coordinator = _FakeCoordinator()
+        entity = _sensor.EffyBatteryCapacitySensor(object(), _Entry(), coordinator)
+        dump = _calc.battery_restore_data(_battery_with_capacity())
+        entity.restored = dump
+        await entity.async_added_to_hass()
+        assert coordinator.battery_restore_calls == [dump]
+        assert entity.available and entity.native_value == 5.0
+        assert entity.extra_restore_state_data.as_dict() == dump
+        descriptor = coordinator.published[0]
+        assert descriptor["series"] == "capacity" and descriptor["quantity"] == "capacity"
+        assert descriptor["function"] == "capacity" and descriptor["scope"] == "system"
+        assert descriptor["span"] == "slot" and descriptor["role"] == "bms"
+        assert descriptor["direction"] == "output"
+        assert descriptor["aggregations"] == ["mean", "min", "max"]
+        assert descriptor["entity_id"] == "sensor.effy_battery_capacity_calculated"
+        assert len(coordinator.battery_subscribers) == 1
+        assert len(coordinator.soc_limit_subscribers) == 1
+        await entity.async_will_remove_from_hass()
+        await entity.async_will_remove_from_hass()  # twice is harmless
+        assert coordinator.battery_unsubscribed == 1 and coordinator.unpublished == 1
+        assert coordinator.soc_limits_unsubscribed == 1
+
+    @pytest.mark.asyncio
+    async def test_a_new_state_from_the_coordinator_is_written(self) -> None:
+        coordinator = _FakeCoordinator()
+        entity = _sensor.EffyBatteryCapacitySensor(object(), _Entry(), coordinator)
+        writes: list[int] = []
+        entity.async_write_ha_state = lambda: writes.append(1)
+        await entity.async_added_to_hass()
+        coordinator.battery_subscribers[0](_battery_with_capacity())
+        assert entity.native_value == 5.0 and writes == [1]
+        coordinator.soc_limit_subscribers[0]()
+        assert writes == [1, 1]

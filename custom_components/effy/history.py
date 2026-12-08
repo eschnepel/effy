@@ -229,6 +229,7 @@ from .calculation import (
     trapezoidal_jump_windows,
     trapezoidal_slot_contributions,
     battery_feed,
+    BatteryContext,
     weighted_share,
 )
 from .const import (
@@ -264,6 +265,7 @@ from .inputs import (
     household_export_id,
     household_import_id,
     household_import_is_signed,
+    installed_capacity_id,
     pv_input_ids,
     series_only_ids,
     soc_id,
@@ -3401,8 +3403,9 @@ async def async_update_battery(
     now: datetime,
     window: timedelta = EFFICIENCY_CATCHUP_MAX,
     storage: Storage | None = None,
+    resolution: Mapping[str, float] | None = None,
 ) -> BatteryState:
-    """Feed the battery machine the slots it has not seen (ADR-023 decisions 6, 9).
+    """Feed the battery machine the slots it has not seen (ADR-023 decisions 6, 9, 15).
 
     Call after the efficiency update, under the same lock. The machine takes a slot only when
     it is 125 min old, so only the slots up to ``now - 125 min`` are read: the ones after
@@ -3416,6 +3419,11 @@ async def async_update_battery(
     that is missing is a missing slot (episodes begin again). The raw states of the SoC sensor
     and of the two counters give the efficiency per band its steps and energy
     (``soc_steps_by_slot``, ``counter_steps_by_slot``).
+
+    ``resolution`` maps the charge and discharge counters to the resolution the efficiency
+    machine has learned (``RunState.resolution``); the capacity crossings need it for their
+    purity rule, and without it none counts. The raw states of the installed-capacity sensor,
+    if one is configured, give each slot its ``installed_level`` (a stack change).
     """
     if not battery_enabled(entry_options):
         return state
@@ -3459,6 +3467,19 @@ async def async_update_battery(
             await storage.raw_states(entity, raw_start, raw_end) if is_energy else []
         )
         counter_steps[entity] = counter_steps_by_slot(counter_raw, starts, unit)
+    installed_entity = installed_capacity_id(entry_options)
+    installed_steps: dict[datetime, tuple[float | None, Any]] = {}
+    if installed_entity:
+        installed_raw: list[tuple[datetime, str]] = await storage.raw_states(
+            installed_entity, raw_start, raw_end
+        )
+        installed_steps = soc_steps_by_slot(installed_raw, starts)
+    known = resolution or {}
+    context = BatteryContext(
+        charge_resolution=known.get(charge_entity),
+        discharge_resolution=known.get(discharge_entity),
+        installed_entity=installed_entity,
+    )
     slots = [
         BatSlot(
             start=slot,
@@ -3469,10 +3490,11 @@ async def async_update_battery(
             charge_events=counter_steps[charge_entity][slot][1],
             discharge_level=counter_steps[discharge_entity][slot][0],
             discharge_events=counter_steps[discharge_entity][slot][1],
+            installed_level=installed_steps[slot][0] if installed_entity else None,
         )
         for slot in starts
     ]
-    return battery_feed(state, slots, now)
+    return battery_feed(state, slots, now, context=context)
 
 
 async def async_rebuild_battery(
@@ -3480,6 +3502,7 @@ async def async_rebuild_battery(
     entry_options: dict[str, Any],
     now: datetime,
     storage: Storage | None = None,
+    resolution: Mapping[str, float] | None = None,
 ) -> BatteryState:
     """Replay the battery machine from empty over the history window (ADR-023 decision 9).
 
@@ -3490,7 +3513,13 @@ async def async_rebuild_battery(
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     return await async_update_battery(
-        hass, entry_options, BatteryState(), now, window=window, storage=storage
+        hass,
+        entry_options,
+        BatteryState(),
+        now,
+        window=window,
+        storage=storage,
+        resolution=resolution,
     )
 
 

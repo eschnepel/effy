@@ -263,9 +263,9 @@ concise; ADRs in `adr/` are authoritative.
   TASK-0044 (acceptance test `tests/test_eps_capability.py`; README formula and
   ADR table updated).
 
-- **ADR-023 (Accepted, 2026-10-27; revised 2026-12-06; decision 15 is a
-  Draft):** four efficiency sensors (charge, battery, discharge, roundtrip) from
-  the BMS counters configured by function (four single pickers:
+- **ADR-023 (Accepted, 2026-10-27; revised 2026-12-06; decision 15 accepted
+  2026-12-07):** four efficiency sensors (charge, battery, discharge, roundtrip)
+  from the BMS counters configured by function (four single pickers:
   `grid_import_sensor`, `discharge_sensor`, `charge_sensor`,
   `grid_export_sensor`; the old lists are ignored, no migration; an entry
   without a charge or grid export counter refuses to set up; the entry is
@@ -281,8 +281,8 @@ concise; ADRs in `adr/` are authoritative.
   the BMS's minimum and maximum SoC (`band_efficiency`). Decayed sums at 5 % per
   kWh; an estimate above 100 % is published as it is. The machines are fed from
   the recorder (`history.async_update_battery`), restored, caught up (3 days)
-  and rebuilt after a history recalculation (`battery_keep_estimate`). **Draft
-  decision 15 (2026-12-06, pending the human's review):**
+  and rebuilt after a history recalculation (`battery_keep_estimate`).
+  **Decision 15 (accepted 2026-12-07):**
   `sensor.effy_battery_capacity_calculated`, the capacity the **crossings** of
   the bands imply (the SoC going once through a whole band, bar to bar): per
   band a two-unknown fit (rated capacity `C` per 100 points, loss `k` per kWh
@@ -294,10 +294,12 @@ concise; ADRs in `adr/` are authoritative.
   values `capacity` (series, quantity, function; no schema bump); it influences
   no other calculation; a crossing counts only if it is **pure** (a rise with at
   most one resolution step of discharge, a fall with at most one of charge; the
-  resolution is the efficiency machine's); a stack change adjusts the estimate:
-  the optional `installed_capacity_sensor` (the BMS's installed capacity, ratios
-  only) changes, the open crossings are cancelled and the band sums rescaled by
-  the new over the old (`C` scales, `k` does not), also in a history replay.
+  resolution is the efficiency machine's, 0 until it is known, kept through a
+  history recalculation where the replay learns none); a stack change adjusts
+  the estimate: the optional `installed_capacity_sensor` (the BMS's installed
+  capacity, ratios only) changes, the open crossings are cancelled and the band
+  sums rescaled by the new over the old (`C` scales, `k` does not), also in a
+  history replay.
 
 - **ADR-024 (Accepted, 2026-10-25):** the write phase is 98 % of a history
   recalculation (104 s of 107 s at 28 days on the Pi, about 1 ms per short-term

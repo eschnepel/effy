@@ -60,6 +60,7 @@ from .calculation import (
     LossDistribution,
     RunState,
     BatteryState,
+    band_fit,
     band_label,
     drain_restore_data,
     effective_in_original_unit,
@@ -69,6 +70,7 @@ from .calculation import (
 from .catalog import (
     EffyDescriptor,
     base_attributes,
+    describe_capacity,
     describe_efficiency,
     describe_household_consumption,
     describe_pv_energy,
@@ -80,6 +82,7 @@ from .catalog import (
 )
 from .const import (
     ADDITIONAL_UNIQUE_ID_MARKER,
+    BATTERY_CAPACITY_KEY,
     BATTERY_EFFICIENCY_KEY,
     CHARGE_EFFICIENCY_KEY,
     DISCHARGE_EFFICIENCY_KEY,
@@ -121,6 +124,7 @@ from .effy_exports import (
     EFFY_ATTR_SCHEMA_VERSION,
     EFFY_ATTR_SENSORS,
     EFFY_ATTR_SOURCES,
+    EFFY_BATTERY_CAPACITY_ENTITY_ID,
     EFFY_BATTERY_EFFICIENCY_ENTITY_ID,
     EFFY_CHARGE_EFFICIENCY_ENTITY_ID,
     EFFY_DISCHARGE_EFFICIENCY_ENTITY_ID,
@@ -498,10 +502,12 @@ def _battery_efficiency_entities(
     entities: list[SensorEntity] = []
     if battery_enabled:
         entities.append(EffyBatteryEfficiencySensor(hass, entry, coordinator))
+        entities.append(EffyBatteryCapacitySensor(hass, entry, coordinator))
     else:
-        stale = registry.async_get_entity_id("sensor", DOMAIN, _battery_efficiency_unique_id(entry))
-        if stale is not None:
-            registry.async_remove(stale)
+        for unique_id in (_battery_efficiency_unique_id(entry), _battery_capacity_unique_id(entry)):
+            stale = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+            if stale is not None:
+                registry.async_remove(stale)
     if roundtrip_enabled:
         entities.append(EffyRoundtripEfficiencySensor(hass, entry, coordinator))
     else:
@@ -1996,6 +2002,10 @@ def _battery_efficiency_unique_id(entry: ConfigEntry) -> str:
     return f"{entry.entry_id}_{BATTERY_EFFICIENCY_KEY}"
 
 
+def _battery_capacity_unique_id(entry: ConfigEntry) -> str:
+    return f"{entry.entry_id}_{BATTERY_CAPACITY_KEY}"
+
+
 def _roundtrip_efficiency_unique_id(entry: ConfigEntry) -> str:
     return f"{entry.entry_id}_{ROUNDTRIP_EFFICIENCY_KEY}"
 
@@ -2093,6 +2103,134 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
         self._unsub_limits = self._coordinator.subscribe_soc_limits(self._on_soc_limits)
         self._unregister_published = self._coordinator.register_published(
             describe_efficiency(self.entity_id, EFFY_SERIES_BATTERY)
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_limits is not None:
+            self._unsub_limits()
+            self._unsub_limits = None
+        if self._unsub_coordinator is not None:
+            self._unsub_coordinator()
+            self._unsub_coordinator = None
+        if self._unregister_published is not None:
+            self._unregister_published()
+            self._unregister_published = None
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_soc_limits(self) -> None:
+        """The BMS's min or max SoC changed: the bands that count changed with it."""
+        self.async_write_ha_state()
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_battery(self, state: BatteryState) -> None:
+        self._machine = state
+        self.async_write_ha_state()
+
+
+class EffyBatteryCapacitySensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
+    """The battery capacity the crossings of the SoC bands imply (ADR-023 decision 15).
+
+    The mean of the rated capacities of the bands inside the BMS's minimum and maximum SoC,
+    weighted by the kWh each moved; unavailable while no band there has one. Published like the
+    battery efficiency, and part of no other calculation.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_translation_key = BATTERY_CAPACITY_KEY
+    _attr_device_class = SensorDeviceClass.ENERGY_STORAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "kWh"
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        coordinator: EffyCoordinator,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._coordinator = coordinator
+        self._machine: BatteryState | None = coordinator.battery_state
+        self._unsub_coordinator: Callable[[], None] | None = None
+        self._unsub_limits: Callable[[], None] | None = None
+        self._unregister_published: Callable[[], None] | None = None
+
+    @property
+    def unique_id(self) -> str:
+        return _battery_capacity_unique_id(self._entry)
+
+    @property
+    def entity_id(self) -> str:
+        return EFFY_BATTERY_CAPACITY_ENTITY_ID
+
+    @entity_id.setter
+    def entity_id(self, value: str) -> None:
+        pass
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return _device_info(self._entry)
+
+    @property
+    def available(self) -> bool:
+        return self._coordinator.battery_capacity(self._machine) is not None
+
+    @property
+    def native_value(self) -> float | None:
+        result = self._coordinator.battery_capacity(self._machine)
+        return None if result is None else round(result.capacity, 2)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        result = self._coordinator.battery_capacity(self._machine)
+        machine = self._machine
+        if result is None or machine is None:
+            return None
+
+        def rounded(value: float | None, digits: int) -> float | None:
+            return None if value is None else round(value, digits)
+
+        fits = [band_fit(b) for b in machine.capacity]
+        return {
+            "first_processed_slot": machine.first_slot.isoformat() if machine.first_slot else None,
+            "last_processed_slot": machine.last_slot.isoformat() if machine.last_slot else None,
+            "capacity_per_band": {
+                band_label(i): rounded(fit[0] if fit else None, 2) for i, fit in enumerate(fits)
+            },
+            "loss_per_kwh_per_band": {
+                band_label(i): rounded(fit[1] * 100.0 if fit else None, 1)
+                for i, fit in enumerate(fits)
+            },
+            "crossings_per_band": {
+                band_label(i): {"rises": b.rises, "falls": b.falls}
+                for i, b in enumerate(machine.capacity)
+            },
+            "counted_kwh_per_band": {
+                band_label(i): round(b.counted_kwh, 3) for i, b in enumerate(machine.capacity)
+            },
+            "loss_per_kwh": rounded(None if result.loss is None else result.loss * 100.0, 1),
+            "capacity_from_discharge": rounded(result.from_discharge, 2),
+            "capacity_from_charge": rounded(result.from_charge, 2),
+            "counted_crossings": result.crossings,
+            "counted_kwh": round(result.counted_kwh, 3),
+        }
+
+    @property
+    def extra_restore_state_data(self) -> _BatteryEfficiencyExtraData | None:
+        if self._machine is None:
+            return None
+        return _BatteryEfficiencyExtraData(battery_restore_data(self._machine))
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_extra_data()
+        self._machine = self._coordinator.restore_battery(last.as_dict() if last else None)
+        self._unsub_coordinator = self._coordinator.subscribe_battery(self._on_battery)
+        self._unsub_limits = self._coordinator.subscribe_soc_limits(self._on_soc_limits)
+        self._unregister_published = self._coordinator.register_published(
+            describe_capacity(self.entity_id)
         )
 
     async def async_will_remove_from_hass(self) -> None:

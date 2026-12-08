@@ -92,6 +92,10 @@ class TestEntityMap:
         mapping = tool.entity_map({"capacity_entity": "number.acme_capacity"})
         assert mapping == {"number.acme_capacity": "number.battery_capacity"}
 
+    def test_the_installed_capacity_sensor_of_now_is_anonymized_too(self) -> None:
+        mapping = tool.entity_map({"installed_capacity_sensor": "sensor.acme_installed_kwh"})
+        assert mapping == {"sensor.acme_installed_kwh": "sensor.battery_installed_capacity"}
+
 
 class TestAnonymize:
     def _run(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -214,7 +218,7 @@ class TestFiles:
             generic = re.compile(
                 r"(effy_)?(pv_string_\d_power|additional_sensor_\d_power|eps_power|"
                 r"(grid|household)_(import|export)_energy|"
-                r"battery_(charge|discharge)_energy|battery_soc|battery_capacity)"
+                r"battery_(charge|discharge)_energy|battery_soc|battery_(installed_)?capacity)"
                 r"(_power|_smoothed)?|effy_standby_power"
             )
             assert all(generic.fullmatch(name.split(".", 1)[1]) for name in found), found

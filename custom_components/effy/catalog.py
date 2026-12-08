@@ -26,11 +26,13 @@ from .effy_exports import (
     EFFY_DIRECTION_INPUT,
     EFFY_DIRECTION_OUTPUT,
     EFFY_DIRECTION_UNKNOWN,
+    EFFY_CAPACITY_AGGREGATIONS,
     EFFY_EFFICIENCY_AGGREGATIONS,
     EFFY_ENERGY_AGGREGATIONS,
     EFFY_FUNCTION_CHARGE,
     EFFY_FUNCTION_CONSUMPTION,
     EFFY_FUNCTION_DISCHARGE,
+    EFFY_FUNCTION_CAPACITY,
     EFFY_FUNCTION_EFFICIENCY,
     EFFY_FUNCTION_EPS,
     EFFY_FUNCTION_GRID_EXPORT,
@@ -51,6 +53,7 @@ from .effy_exports import (
     EFFY_KEY_SERIES,
     EFFY_KEY_SPAN,
     EFFY_PUBLISHED_SCHEMA_VERSION,
+    EFFY_QUANTITY_CAPACITY,
     EFFY_QUANTITY_EFFICIENCY,
     EFFY_QUANTITY_ENERGY,
     EFFY_QUANTITY_POWER,
@@ -63,6 +66,7 @@ from .effy_exports import (
     EFFY_SCOPE_COMBINED,
     EFFY_SCOPE_SOURCE,
     EFFY_SCOPE_SYSTEM,
+    EFFY_SERIES_CAPACITY,
     EFFY_SERIES_CONSUMPTION,
     EFFY_SERIES_EFFECTIVE,
     EFFY_SERIES_PV,
@@ -250,6 +254,23 @@ def describe_efficiency(entity_id: str, series: EffySeries) -> EffyDescriptor:
         direction=EFFY_DIRECTION_OUTPUT,
         function=EFFY_FUNCTION_EFFICIENCY,
         aggregations=EFFY_EFFICIENCY_AGGREGATIONS,
+    )
+
+
+def describe_capacity(entity_id: str) -> EffyDescriptor:
+    """Describe the calculated battery capacity: an output of the system, with no single source,
+    published like the battery efficiency (ADR-023 decision 15)."""
+    return _descriptor(
+        entity_id,
+        source_entity_id=None,
+        series=EFFY_SERIES_CAPACITY,
+        quantity=EFFY_QUANTITY_CAPACITY,
+        scope=EFFY_SCOPE_SYSTEM,
+        span=EFFY_SPAN_SLOT,
+        role=EFFY_ROLE_BMS,
+        direction=EFFY_DIRECTION_OUTPUT,
+        function=EFFY_FUNCTION_CAPACITY,
+        aggregations=EFFY_CAPACITY_AGGREGATIONS,
     )
 
 

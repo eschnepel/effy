@@ -45,6 +45,7 @@ PINNED: dict[str, object] = {
     "EFFY_DISCHARGE_EFFICIENCY_ENTITY_ID": "sensor.effy_discharge_efficiency",
     "EFFY_BATTERY_EFFICIENCY_ENTITY_ID": "sensor.effy_battery_efficiency",
     "EFFY_ROUNDTRIP_EFFICIENCY_ENTITY_ID": "sensor.effy_roundtrip_efficiency",
+    "EFFY_BATTERY_CAPACITY_ENTITY_ID": "sensor.effy_battery_capacity_calculated",
     "EFFY_PV_SUM_ENTITY_ID": "sensor.effy_effective_pv_sum_now",
     "EFFY_PV_ENERGY_TODAY_ENTITY_ID": "sensor.effy_pv_deltasum_integral_today",
     "EFFY_PV_ENERGY_TOTAL_ENTITY_ID": "sensor.effy_pv_deltasum_integral_total",
@@ -75,11 +76,13 @@ PINNED: dict[str, object] = {
     "EFFY_SERIES_DISCHARGE": "discharge",
     "EFFY_SERIES_BATTERY": "battery",
     "EFFY_SERIES_ROUNDTRIP": "roundtrip",
+    "EFFY_SERIES_CAPACITY": "capacity",
     "EFFY_SERIES_PV": "pv",
     "EFFY_SERIES_CONSUMPTION": "consumption",
     "EFFY_QUANTITY_POWER": "power",
     "EFFY_QUANTITY_ENERGY": "energy",
     "EFFY_QUANTITY_EFFICIENCY": "efficiency",
+    "EFFY_QUANTITY_CAPACITY": "capacity",
     "EFFY_QUANTITY_SHARE": "share",
     "EFFY_SCOPE_SOURCE": "source",
     "EFFY_SCOPE_COMBINED": "combined",
@@ -105,6 +108,7 @@ PINNED: dict[str, object] = {
     "EFFY_FUNCTION_PV": "pv",
     "EFFY_FUNCTION_STANDBY": "standby",
     "EFFY_FUNCTION_EFFICIENCY": "efficiency",
+    "EFFY_FUNCTION_CAPACITY": "capacity",
     "EFFY_FUNCTION_SHARE": "share",
     "EFFY_FUNCTION_HOUSEHOLD_IMPORT": "household_import",
     "EFFY_FUNCTION_HOUSEHOLD_EXPORT": "household_export",
@@ -118,6 +122,7 @@ PINNED: dict[str, object] = {
     "EFFY_AGGREGATIONS": ("mean", "state"),
     "EFFY_STANDBY_AGGREGATIONS": ("mean", "min", "max"),
     "EFFY_EFFICIENCY_AGGREGATIONS": ("mean", "min", "max"),
+    "EFFY_CAPACITY_AGGREGATIONS": ("mean", "min", "max"),
     "EFFY_ENERGY_AGGREGATIONS": ("state", "sum", "change"),
 }
 
@@ -264,6 +269,7 @@ class TestTheTypesMatchTheConstants:
             exports.EFFY_SERIES_DISCHARGE,
             exports.EFFY_SERIES_BATTERY,
             exports.EFFY_SERIES_ROUNDTRIP,
+            exports.EFFY_SERIES_CAPACITY,
             exports.EFFY_SERIES_PV,
             exports.EFFY_SERIES_CONSUMPTION,
         }
@@ -271,6 +277,7 @@ class TestTheTypesMatchTheConstants:
             exports.EFFY_QUANTITY_POWER,
             exports.EFFY_QUANTITY_ENERGY,
             exports.EFFY_QUANTITY_EFFICIENCY,
+            exports.EFFY_QUANTITY_CAPACITY,
             exports.EFFY_QUANTITY_SHARE,
         }
         assert set(typing.get_args(exports.EffyScope)) == {
@@ -306,6 +313,7 @@ class TestTheTypesMatchTheConstants:
             exports.EFFY_FUNCTION_PV,
             exports.EFFY_FUNCTION_STANDBY,
             exports.EFFY_FUNCTION_EFFICIENCY,
+            exports.EFFY_FUNCTION_CAPACITY,
             exports.EFFY_FUNCTION_SHARE,
             exports.EFFY_FUNCTION_HOUSEHOLD_IMPORT,
             exports.EFFY_FUNCTION_HOUSEHOLD_EXPORT,

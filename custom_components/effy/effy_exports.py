@@ -56,6 +56,8 @@ EFFY_CHARGE_EFFICIENCY_ENTITY_ID: Final = "sensor.effy_charge_efficiency"
 EFFY_DISCHARGE_EFFICIENCY_ENTITY_ID: Final = "sensor.effy_discharge_efficiency"
 EFFY_BATTERY_EFFICIENCY_ENTITY_ID: Final = "sensor.effy_battery_efficiency"
 EFFY_ROUNDTRIP_EFFICIENCY_ENTITY_ID: Final = "sensor.effy_roundtrip_efficiency"
+# The battery capacity the measurements imply, in kWh (ADR-023 decision 15).
+EFFY_BATTERY_CAPACITY_ENTITY_ID: Final = "sensor.effy_battery_capacity_calculated"
 # The effective values of all PV inputs added up, per slot (ADR-027).
 EFFY_PV_SUM_ENTITY_ID: Final = "sensor.effy_effective_pv_sum_now"
 # The energy of all PV inputs, since local midnight and in total (ADR-027).
@@ -99,6 +101,7 @@ EFFY_KEY_SENSORS: Final = "sensors"
 # is distributed, and the energy booked from it; ``derived``: the power derived from an
 # energy counter; ``smoothed``: a power sensor with short gaps bridged; ``standby``,
 # ``charge``, ``discharge``, ``battery``, ``roundtrip``: the estimates of the battery system;
+# ``capacity``: the battery capacity the measurements imply, in kWh;
 # ``pv``: the PV share; ``consumption``: the household's consumption.
 EFFY_SERIES_EFFECTIVE: Final = "effective"
 EFFY_SERIES_DERIVED: Final = "derived"
@@ -108,6 +111,7 @@ EFFY_SERIES_CHARGE: Final = "charge"
 EFFY_SERIES_DISCHARGE: Final = "discharge"
 EFFY_SERIES_BATTERY: Final = "battery"
 EFFY_SERIES_ROUNDTRIP: Final = "roundtrip"
+EFFY_SERIES_CAPACITY: Final = "capacity"
 EFFY_SERIES_PV: Final = "pv"
 EFFY_SERIES_CONSUMPTION: Final = "consumption"
 
@@ -115,6 +119,7 @@ EFFY_SERIES_CONSUMPTION: Final = "consumption"
 EFFY_QUANTITY_POWER: Final = "power"
 EFFY_QUANTITY_ENERGY: Final = "energy"
 EFFY_QUANTITY_EFFICIENCY: Final = "efficiency"
+EFFY_QUANTITY_CAPACITY: Final = "capacity"
 EFFY_QUANTITY_SHARE: Final = "share"
 
 # ``scope``: how much of the system the sensor covers. ``source``: one configured sensor
@@ -162,10 +167,10 @@ EFFY_ROLE_HOUSEHOLD: Final = "household"
 # half (never negative), its ``smoothed`` series the signed value. ``pv`` marks a PV input
 # and the sums and energy sensors made from the PV inputs. ``unknown`` marks the series of an
 # additional sensor (ADR-028): its function is not known to Effy, and a reader that picks a
-# counter by function never selects it. ``standby``, ``efficiency`` and ``share`` mark the
-# sensors that are estimates of the system and no counter's series. ``household_import`` and
-# ``household_export`` mark the household meter sensors, ``consumption`` the household
-# consumption sensors (ADR-029).
+# counter by function never selects it. ``standby``, ``efficiency``, ``capacity`` and ``share``
+# mark the sensors that are estimates of the system and no counter's series.
+# ``household_import`` and ``household_export`` mark the household meter sensors,
+# ``consumption`` the household consumption sensors (ADR-029).
 EFFY_FUNCTION_GRID_IMPORT: Final = "grid_import"
 EFFY_FUNCTION_DISCHARGE: Final = "discharge"
 EFFY_FUNCTION_CHARGE: Final = "charge"
@@ -175,6 +180,7 @@ EFFY_FUNCTION_UNKNOWN: Final = "unknown"
 EFFY_FUNCTION_PV: Final = "pv"
 EFFY_FUNCTION_STANDBY: Final = "standby"
 EFFY_FUNCTION_EFFICIENCY: Final = "efficiency"
+EFFY_FUNCTION_CAPACITY: Final = "capacity"
 EFFY_FUNCTION_SHARE: Final = "share"
 EFFY_FUNCTION_HOUSEHOLD_IMPORT: Final = "household_import"
 EFFY_FUNCTION_HOUSEHOLD_EXPORT: Final = "household_export"
@@ -211,6 +217,9 @@ EFFY_EFFICIENCY_AGGREGATIONS: Final = (
     EFFY_AGGREGATION_MAX,
 )
 
+# The calculated battery capacity is recorded the same way (ADR-023 decision 15).
+EFFY_CAPACITY_AGGREGATIONS: Final = EFFY_EFFICIENCY_AGGREGATIONS
+
 # Every ``energy`` sensor: Home Assistant compiles its statistics from the states of a
 # ``total`` sensor (ADR-027 decision 4), so the sum and the change are there.
 EFFY_ENERGY_AGGREGATIONS: Final = (
@@ -228,10 +237,11 @@ EffySeries = Literal[
     "discharge",
     "battery",
     "roundtrip",
+    "capacity",
     "pv",
     "consumption",
 ]
-EffyQuantity = Literal["power", "energy", "efficiency", "share"]
+EffyQuantity = Literal["power", "energy", "efficiency", "capacity", "share"]
 EffyScope = Literal["source", "combined", "system"]
 EffySpan = Literal["slot", "today", "total"]
 EffyDirection = Literal["input", "output", "both", "unknown"]
@@ -246,6 +256,7 @@ EffyFunction = Literal[
     "pv",
     "standby",
     "efficiency",
+    "capacity",
     "share",
     "household_import",
     "household_export",

@@ -68,7 +68,10 @@ _ROLES: dict[str, str] = {
     "charge_sensor": "battery_charge_energy",
     "grid_export_sensor": "grid_export_energy",
     "soc_sensor": "battery_soc",
+    # an export of before the span method was removed names the BMS's capacity sensor so; one
+    # of now names it ``installed_capacity_sensor`` (ADR-023 decision 15)
     "capacity_entity": "battery_capacity",
+    "installed_capacity_sensor": "battery_installed_capacity",
     "eps_sensor": "eps_power",
     "household_import_sensor": "household_import_energy",
     "household_export_sensor": "household_export_energy",

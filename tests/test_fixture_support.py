@@ -117,7 +117,7 @@ class TestTheRunner:
 
     @staticmethod
     def _copy(tmp_path: Path, mutate: Any, name: str = "case.json.gz") -> Path:
-        source = next(iter(CURATED.glob("*.json.gz")))
+        source = sorted(CURATED.glob("*.json.gz"))[0]
         document = debug_export.loads(source.read_bytes())
         mutate(document)
         target = tmp_path / "curated" / name
