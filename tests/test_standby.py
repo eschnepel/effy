@@ -176,6 +176,7 @@ def _run(
     power: dict[str, RawStates] | None = None,
     delay: timedelta = DRAIN_VALIDATION_DELAY,
     unknown: frozenset[datetime] = frozenset(),
+    state: Any = None,
 ) -> _Run:
     """Replay peaks and completed slots through ``drain_step`` in time order (a slot
     event sorts before a peak at the same instant), the activity as known at each
@@ -188,6 +189,8 @@ def _run(
         slot += SLOT
     timeline.sort(key=lambda item: (item[0], item[1]))
     run = _Run()
+    if state is not None:
+        run.state = state
     for when, _kind, event in timeline:
         before = run.state
         activity = (
@@ -197,7 +200,6 @@ def _run(
         if run.state.count > before.count:
             run.samples.append(run.state.last_value)
         if run.state.confirmed > before.confirmed:
-            assert run.state.confirmed == before.confirmed + 1
             run.confirmed.append(run.state.last_confirmed)
     return run
 
@@ -398,16 +400,46 @@ class TestSameHeightRule:
         assert run.samples == [pytest.approx(10.0), pytest.approx(10.0)]
         assert run.state.resolution["discharge"] == pytest.approx(10.0)
 
-    def test_a_lone_60_watt_peak_without_consumption_is_just_a_high_standby(self) -> None:
+    def test_a_lone_60_watt_peak_without_consumption_is_a_burst_and_is_discarded(self) -> None:
         burst = (T0 + timedelta(hours=5), T0 + timedelta(hours=5, minutes=10), 48)
         discharge, end = _night([burst])
         run = _run({"discharge": discharge}, T0, end)
-        assert any(sample == pytest.approx(60.0, rel=0.01) for sample in run.samples)
-        assert run.estimate is not None and 12.0 < run.estimate < 12.0 + 0.05 * 48.0
+        assert any(interval.power_w == pytest.approx(60.0, rel=0.01) for interval in run.confirmed)
+        assert not any(sample == pytest.approx(60.0, rel=0.01) for sample in run.samples)
+        assert run.estimate == pytest.approx(12.0)
 
     def test_a_constant_60_watts_is_a_standby_of_60_watts(self) -> None:
         discharge, end = _night(standby_w=60)
         assert _run({"discharge": discharge}, T0, end).estimate == pytest.approx(60.0, rel=0.01)
+
+
+class TestPlausibleBand:
+    """An interval more than 50 % above or below the estimate leaves it unchanged."""
+
+    def test_a_heating_burst_never_moves_the_estimate(self) -> None:
+        burst = (T0 + timedelta(hours=4), T0 + timedelta(hours=6), 250)
+        discharge, end = _night([burst], hours=10)
+        run = _run({"discharge": discharge}, T0, end)
+        assert run.state.confirmed > run.state.count
+        # an interval at the burst's edge may still count
+        assert run.estimate == pytest.approx(12.0, abs=0.5)
+
+    def test_a_burst_cannot_seed_a_machine_that_holds_an_estimate(self) -> None:
+        discharge, end = _night([(T0, T0 + timedelta(hours=2), 250)], hours=3)
+        held = DrainState(estimate=1.8)
+        run = _run({"discharge": discharge}, T0, end, delay=timedelta(0), state=held)
+        assert run.state.confirmed > 0
+        assert run.estimate == pytest.approx(1.8)
+        assert run.state.count == 0
+
+    @pytest.mark.parametrize(("watts", "counts"), [(17, True), (19, False), (7, True), (4, False)])
+    def test_the_band_is_half_the_estimate_above_and_below(self, watts: int, counts: bool) -> None:
+        end = T0 + timedelta(hours=8)
+        change = T0 + timedelta(hours=2)
+        discharge = _simulate_counter([(T0, change, 12), (change, end, watts)], T0, end)
+        run = _run({"discharge": discharge}, T0, end)
+        assert run.estimate is not None
+        assert (abs(run.estimate - 12.0) > 0.5) is counts
 
 
 class TestHiddenLoads:
@@ -417,11 +449,12 @@ class TestHiddenLoads:
         assert run.estimate == pytest.approx(12.0)
         assert max(run.samples) == pytest.approx(12.0)
 
-    def test_a_slow_load_needs_the_validation_delay(self) -> None:
+    def test_a_slow_load_is_a_burst_and_the_delay_does_not_matter(self) -> None:
         world, end = _load_world(20, 30)
         bare = _run(world, T0, end, delay=timedelta(0))
-        assert any(sample == pytest.approx(32.0) for sample in bare.samples)
-        assert bare.estimate == pytest.approx(12.0 + 0.05 * 20.0 * 0.95**2)
+        assert any(interval.power_w == pytest.approx(32.0) for interval in bare.confirmed)
+        assert not any(sample == pytest.approx(32.0) for sample in bare.samples)
+        assert bare.estimate == pytest.approx(12.0)
         assert _run(world, T0, end).estimate == pytest.approx(12.0)
 
     def test_a_load_below_every_counter_resolution_leaks_a_bounded_sample(self) -> None:

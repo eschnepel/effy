@@ -938,6 +938,10 @@ def effective_in_original_unit(
 DRAIN_VALIDATION_DELAY = timedelta(minutes=TRAPEZOID_MAX_MINUTES + 5)
 # Weight of one counted interval in the live estimate (ADR-018 §3).
 DRAIN_ESTIMATE_WEIGHT = 0.05
+# A confirmed interval counts only if its power equivalent lies within this share of the
+# estimate above or below it; otherwise it is a burst (a battery heater, for example) and
+# the estimate stays as it is (ADR-018 Amendment 2026-12-08).
+DRAIN_PLAUSIBLE_BAND = 0.5
 # An armed turn or pending interval whose first peak is older than this before
 # the slot being processed is dropped. It is the replay lookback of ADR-018 §5:
 # what the live machine may still hold is exactly what a restart can rebuild.
@@ -1183,7 +1187,9 @@ def _drain_seen(state: DrainState, seen: DrainSeen) -> DrainState:
 def _drain_confirm(state: DrainState, interval: DrainInterval, slot: datetime) -> DrainState:
     """Quiet over its span and old enough. It counts only if its peaks have the same
     height (they differ by less than the learned resolution) and, for an
-    energy-family sensor, both are exactly one step (ADR-018 §3, D1/D2)."""
+    energy-family sensor, both are exactly one step (ADR-018 §3, D1/D2). Once there is an
+    estimate, an interval more than ``DRAIN_PLAUSIBLE_BAND`` away from it, above or below, is
+    discarded and leaves the estimate unchanged."""
     state = replace(state, confirmed=state.confirmed + 1, last_confirmed=interval)
     resolution = state.resolution.get(interval.source)
     if resolution is None:
@@ -1196,6 +1202,10 @@ def _drain_confirm(state: DrainState, interval: DrainInterval, slot: datetime) -
             and interval.end_height < 1.5 * resolution
         )
     if not same or (state.suppress_until is not None and slot <= state.suppress_until):
+        return state
+    if state.estimate is not None and (
+        abs(interval.power_w - state.estimate) > DRAIN_PLAUSIBLE_BAND * state.estimate
+    ):
         return state
     estimate = (
         interval.power_w

@@ -133,7 +133,8 @@ also be **exactly one step** (human: yes): the crossing time of a multi-step
 jump is not known, so the time between peaks would not be exact. 10 Wh followed
 by 20 Wh disqualifies the interval, and so do two equal 20 Wh peaks. The rule is
 about heights, not about the time between peaks: a short time between two
-one-step peaks is a high standby, not an outlier.
+one-step peaks is a high standby, not an outlier (amended 2026-12-08: once there
+is an estimate, an interval far from it is discarded, see the Amendment below).
 
 **Validation delay (human accepted my recommendation).** An interval is
 confirmed only 125 min (redistribution cap plus margin) after its last peak, so
@@ -150,19 +151,20 @@ What the delay buys in prototype runs (12 W standby, estimate in W):
 | Load 4 W for 4 h, output counter jumps every 150 min | 12.74 | 12.33 |
 
 A load that no counter shows leaks a sample whose effect is bounded by the 5 %
-weight (the residuals above). The BMS-internal burst is by this design a high
-standby, not an error.
+weight (the residuals above). The BMS-internal burst was by this design a high
+standby, not an error; the 2026-12-08 amendment discards such a burst once an
+estimate exists (the table's 14.06 and 14.40 become 12.00).
 
 ### 4. Cases
 
 - **C1** *Given* a start peak of 10 Wh and an end peak of 20 Wh *then* the
   interval does not count.
 - **C2** *Given* a lone 60 W interval (10 Wh in 10 min) between 12 W intervals
-  with no consumption anywhere, because the BMS itself drew it, *then* it counts
-  as a high standby and moves the estimate by at most 5 % of its excess.
-- **C3** *Given* every interval shows 60 W *then* the estimate moves to 60 W at
-  5 % per value; there is no plausibility cap (human: high standby is just a
-  lower time delta).
+  with no consumption anywhere, because the BMS itself drew it, *then* it is
+  discarded (amended 2026-12-08; it was counted as a high standby that moved the
+  estimate by at most 5 % of its excess).
+- **C3** *Given* every interval shows 60 W *then* the first seeds the estimate
+  at 60 W and the following ones are within the band, so it stays at 60 W.
 - **C4** *Given* a power sensor with two consecutive readings above 0 *then*
   there is no peak and the chain breaks.
 - **C5** *Given* a 20 W load whose output counter jumps late *then* the delay
@@ -311,3 +313,34 @@ seeded with the last 5-minute `mean` of its own statistics, once per start and
 after each rebuild (`async_read_last_recorded_means`); the standby seed counts
 no interval and adapts at 5 % per interval counted from there. The same holds
 for the efficiency sensors (ADR-023 decision 9).
+
+## Amendment — 2026-12-08
+
+**Reason:** A debug export showed the discharge efficiency rising above 100 %
+(100.4 %). On 2026-12-06, 17:09–17:58 UTC, the discharge counter ticked 19 times
+(about 190 Wh, the state of charge fell from 60 to 56 %) while the grid export,
+PV and EPS stayed silent: 18 drain intervals of 200–600 W, most likely the
+battery heating itself. Each was a valid drain interval (same height, one step,
+quiet) and was counted, so the estimate went from 1.8 W to 233 W. Charge and
+discharge efficiency subtract the standby energy of each slot (ADR-023 decision
+5), which at 233 W is nearly the whole discharge of a low-power slot, and the
+ratio of such slots (export ÷ a tiny remainder) pulled the estimate above 100 %.
+
+**Decision (human):** once the machine holds an estimate, a confirmed interval
+whose power equivalent differs from the estimate by more than 50 % of it, above
+or below (`DRAIN_PLAUSIBLE_BAND`), is discarded: it does not count and the
+estimate, its count and its last-value attributes stay as they are. The first
+interval still seeds the estimate. Replayed over the export with the held
+estimate of 1.8 W, all 18 intervals are discarded.
+
+**Consequences:**
+
+- A real change of the standby by more than 50 % is no longer learned; it
+  needs the estimate to be reset.
+- A fresh machine (a history rebuild, which starts without an estimate, decision
+  1 of 2026-11-01) is seeded by its first interval, so a window whose first
+  interval is a burst still takes it as the standby.
+- A burst inside the band, or its edge intervals, still moves the estimate by
+  at most 5 % of the difference, as before.
+
+**Decided by:** human (2026-12-08)
