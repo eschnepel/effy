@@ -1046,6 +1046,9 @@ class DrainState:
     # The first slot this machine took since its state began (a reset or a first start):
     # what the estimate can contain reaches back to here. Kept for good, saved and restored.
     first_slot: datetime | None = None
+    # The estimate held before a history rebuild. Until the replay has an estimate of its own
+    # it judges the intervals instead (ADR-018 Amendment 2026-12-09). Never saved or restored.
+    reference: float | None = None
 
 
 def energy_drain_events(
@@ -1187,9 +1190,10 @@ def _drain_seen(state: DrainState, seen: DrainSeen) -> DrainState:
 def _drain_confirm(state: DrainState, interval: DrainInterval, slot: datetime) -> DrainState:
     """Quiet over its span and old enough. It counts only if its peaks have the same
     height (they differ by less than the learned resolution) and, for an
-    energy-family sensor, both are exactly one step (ADR-018 §3, D1/D2). Once there is an
-    estimate, an interval more than ``DRAIN_PLAUSIBLE_BAND`` away from it, above or below, is
-    discarded and leaves the estimate unchanged."""
+    energy-family sensor, both are exactly one step (ADR-018 §3, D1/D2). An interval more than
+    ``DRAIN_PLAUSIBLE_BAND`` away from the estimate, above or below, is discarded and leaves
+    the estimate unchanged; where the replay has no estimate yet, the ``reference`` (the
+    estimate held before a rebuild) takes its place for the judgement only."""
     state = replace(state, confirmed=state.confirmed + 1, last_confirmed=interval)
     resolution = state.resolution.get(interval.source)
     if resolution is None:
@@ -1203,9 +1207,8 @@ def _drain_confirm(state: DrainState, interval: DrainInterval, slot: datetime) -
         )
     if not same or (state.suppress_until is not None and slot <= state.suppress_until):
         return state
-    if state.estimate is not None and (
-        abs(interval.power_w - state.estimate) > DRAIN_PLAUSIBLE_BAND * state.estimate
-    ):
+    basis = state.estimate if state.estimate is not None else state.reference
+    if basis is not None and abs(interval.power_w - basis) > DRAIN_PLAUSIBLE_BAND * basis:
         return state
     estimate = (
         interval.power_w

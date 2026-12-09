@@ -1516,7 +1516,11 @@ class EffyCoordinator:
             return
         try:
             rebuilt = await async_rebuild_standby(
-                self._hass, self._entry.options, self._now(), storage=self._storage
+                self._hass,
+                self._entry.options,
+                self._now(),
+                storage=self._storage,
+                reference=self._standby_state.estimate,
             )
         except asyncio.CancelledError:
             raise

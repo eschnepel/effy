@@ -432,6 +432,17 @@ class TestPlausibleBand:
         assert run.estimate == pytest.approx(1.8)
         assert run.state.count == 0
 
+    def test_a_reference_judges_a_machine_without_an_estimate_and_is_then_replaced(self) -> None:
+        discharge, end = _night([(T0, T0 + timedelta(hours=2), 250)], hours=3)
+        run = _run(
+            {"discharge": discharge}, T0, end, delay=timedelta(0), state=DrainState(reference=1.8)
+        )
+        assert run.state.confirmed > 0 and run.estimate is None and run.state.count == 0
+        near = _run(
+            {"discharge": discharge}, T0, end, delay=timedelta(0), state=DrainState(reference=250)
+        )
+        assert near.estimate is not None and near.state.count > 0
+
     @pytest.mark.parametrize(("watts", "counts"), [(17, True), (19, False), (7, True), (4, False)])
     def test_the_band_is_half_the_estimate_above_and_below(self, watts: int, counts: bool) -> None:
         end = T0 + timedelta(hours=8)

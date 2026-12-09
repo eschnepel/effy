@@ -150,7 +150,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from itertools import chain
 from operator import itemgetter
@@ -3341,6 +3341,7 @@ async def async_rebuild_standby(
     entry_options: dict[str, Any],
     now: datetime,
     storage: Storage | None = None,
+    reference: float | None = None,
 ) -> DrainState:
     """The standby machine as a history recalculation would leave it (ADR-018 Amendment).
 
@@ -3348,13 +3349,16 @@ async def async_rebuild_standby(
     recalculation lock held: a fresh machine replays the whole rebuild window (the
     same ``min(max_history_days, keep_days)`` the efficiency rebuild uses), so what it
     counts is what the rewritten statistics and the recorded counters say now. It is not
-    the restart replay: nothing is restored, so nothing is suppressed.
+    the restart replay: nothing is restored, so nothing is suppressed. ``reference`` is the
+    estimate held before: until the replay has an estimate of its own, the intervals are
+    judged against it (ADR-018 Amendment 2026-12-09); it is not part of the result.
     """
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
-    return await async_update_standby(
-        hass, entry_options, DrainState(), now, storage=storage, window=window
+    rebuilt = await async_update_standby(
+        hass, entry_options, DrainState(reference=reference), now, storage=storage, window=window
     )
+    return replace(rebuilt, reference=None)
 
 
 def efficiency_rebuild_window(entry_options: dict[str, Any], keep_days: int) -> timedelta:

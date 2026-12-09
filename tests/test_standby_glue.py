@@ -380,6 +380,17 @@ class TestTheButtonRebuild:
         assert world.raw_calls and min(s for _eid, s, _e in world.raw_calls) >= earliest
         assert world.stats_calls and min(s for s, _e in world.stats_calls) >= earliest
 
+    async def test_the_reference_judges_the_replay_until_it_has_an_estimate_of_its_own(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world, now = await self._six_days(monkeypatch)
+        plain = await _history.async_rebuild_standby(object(), _opts(), now)
+        near = await _history.async_rebuild_standby(object(), _opts(), now, reference=10.0)
+        assert near == plain and near.reference is None
+        far = await _history.async_rebuild_standby(object(), _opts(), now, reference=1.8)
+        assert far.estimate is None and far.count == 0 and far.confirmed > 0
+        assert far.reference is None
+
     async def test_without_a_bms_input_a_rebuild_changes_nothing_and_reads_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

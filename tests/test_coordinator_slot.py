@@ -355,12 +355,14 @@ async def _fake_async_rebuild_efficiency(
 _rebuild_standby_calls: list[tuple[Any, datetime, bool]] = []
 _rebuild_standby_raise_next: list[bool] = [False]
 _rebuild_standby_empty_next: list[bool] = [False]  # the next replay counts nothing
+_rebuild_standby_references: list[Any] = []  # the ``reference`` each rebuild was handed
 
 
 async def _fake_async_rebuild_standby(
-    hass: Any, entry_options: Any, now: datetime, storage: Any = None
+    hass: Any, entry_options: Any, now: datetime, storage: Any = None, reference: Any = None
 ) -> Any:
     _storage_seen.append(("rebuild_standby", storage))
+    _rebuild_standby_references.append(reference)
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _rebuild_standby_calls.append((entry_options, now, lock_held))
     if _job_hook[0] is not None:
@@ -1090,7 +1092,7 @@ def _reset_slot_job_fakes() -> None:
     _rebuild_standby_calls.clear()
     _rebuild_standby_raise_next[0] = False
     _rebuild_standby_empty_next[0] = False
-    _rebuild_raise_next[0] = False
+    _rebuild_standby_references.clear()
     _recorded_means[0] = {}
     _recorded_means_calls.clear()
     _recorded_means_raise_next[0] = False
@@ -3281,6 +3283,16 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         assert state.last_value == 11.0 and state.last_source == "sensor.grid_import"
         assert state.last_slot == _ts(1, 0)  # the replay's own progress
         assert seen == [state]
+
+    @pytest.mark.asyncio
+    async def test_the_estimate_held_before_is_handed_to_the_rebuild_as_the_reference(
+        self,
+    ) -> None:
+        coord = self._battery_coordinator()
+        coord._standby_state = _calc_mod.DrainState(estimate=1.8, count=3)
+        self._full_result()
+        await coord.async_recalculate_history_and_report()
+        assert _rebuild_standby_references == [1.8]
 
     @pytest.mark.asyncio
     async def test_a_replay_that_counts_nothing_leaves_no_estimate_without_an_earlier_one(

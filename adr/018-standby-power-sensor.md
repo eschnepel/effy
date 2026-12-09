@@ -335,12 +335,25 @@ estimate of 1.8 W, all 18 intervals are discarded.
 
 **Consequences:**
 
-- A real change of the standby by more than 50 % is no longer learned; it
-  needs the estimate to be reset.
+- A real change of the standby by more than 50 % is no longer learned; it needs
+  the estimate to be reset.
 - A fresh machine (a history rebuild, which starts without an estimate, decision
   1 of 2026-11-01) is seeded by its first interval, so a window whose first
-  interval is a burst still takes it as the standby.
-- A burst inside the band, or its edge intervals, still moves the estimate by
-  at most 5 % of the difference, as before.
+  interval is a burst still takes it as the standby (see the addition below).
+- A burst inside the band, or its edge intervals, still moves the estimate by at
+  most 5 % of the difference, as before.
 
 **Decided by:** human (2026-12-08)
+
+**Addition (human, 2026-12-09):** the history button rebuilds with a fresh
+machine that has no estimate, so a burst at the start of the window would still
+seed it (the human recovered with 60 days of history). The rebuild is therefore
+handed the estimate held before as a `reference` (`DrainState.reference`, set by
+`async_rebuild_standby(..., reference=...)`, the coordinator passes
+`standby_state.estimate`). Until the replay has an estimate of its own, the
+reference judges each confirmed interval with the same 50 % band; an interval
+that passes still seeds the replay's estimate (it is not blended with the
+reference), one that fails is discarded. The reference is not saved or restored
+and is cleared from the rebuilt state. A replay that counts nothing keeps the
+held estimate as before (Amendment 2026-11-29). The rebuild is still a fresh
+start in every other respect.
