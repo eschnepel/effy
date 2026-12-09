@@ -977,14 +977,9 @@ class TestAdditionalSensorsValidation:
         errors = self._errors({ADDITIONAL: ["sensor.a", "sensor.b", "sensor.a"]})
         assert errors == {ADDITIONAL: "sensor_in_two_roles"}
 
-    @pytest.mark.parametrize("unit", ["W", "kW", "Wh", "kWh", None])
-    def test_a_unit_of_power_or_energy_or_no_unit_is_accepted(self, unit: str | None) -> None:
+    @pytest.mark.parametrize("unit", ["W", "kW", "Wh", "kWh", "°C", "%", "V", "A", "MWh", None])
+    def test_any_unit_or_no_unit_is_accepted(self, unit: str | None) -> None:
         assert self._errors({ADDITIONAL: ["sensor.a"]}, hass=self._hass(a=unit)) == {}
-
-    @pytest.mark.parametrize("unit", ["°C", "%", "V", "A", "MWh"])
-    def test_another_unit_is_refused(self, unit: str) -> None:
-        errors = self._errors({ADDITIONAL: ["sensor.a"]}, hass=self._hass(a=unit))
-        assert errors == {ADDITIONAL: "additional_unit_not_supported"}
 
     def test_a_sensor_without_a_state_cannot_be_judged_and_is_accepted(self) -> None:
         assert self._errors({ADDITIONAL: ["sensor.nowhere"]}) == {}

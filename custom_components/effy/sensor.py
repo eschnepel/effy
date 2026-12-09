@@ -114,6 +114,7 @@ from .const import (
     PV_SUM_ENTITY_ID,
     PV_SUM_TRANSLATION_KEY,
     PV_SUM_UNIQUE_ID_SUFFIX,
+    POWER_FAMILY_UNITS,
 )
 from .coordinator import EffyCoordinator
 from .delta_integrals import TODAY, TOTAL, DeltaIntegral, Kind
@@ -169,6 +170,22 @@ def household_consumption_unique_id(entry: ConfigEntry) -> str:
 def pv_sum_unique_id(entry: ConfigEntry) -> str:
     """Unique ID of the Effective PV Sum now sensor of one config entry."""
     return f"{entry.entry_id}_{PV_SUM_UNIQUE_ID_SUFFIX}"
+
+
+def _series_device_class(
+    hass: HomeAssistant, source_entity_id: str, additional: bool
+) -> SensorDeviceClass | None:
+    """The device class of a derived power or smoothed entity.
+
+    POWER, except for an additional sensor (ADR-028) whose unit is not W, kW, Wh or kWh: its
+    series is in that unit (or a rate of it), and Home Assistant refuses a unit that does not
+    fit the class. A source without a unit counts as W, as everywhere else in Effy.
+    """
+    if not additional:
+        return SensorDeviceClass.POWER
+    state = hass.states.get(source_entity_id)
+    unit = state.attributes.get("unit_of_measurement", "W") if state else "W"
+    return SensorDeviceClass.POWER if unit in POWER_FAMILY_UNITS else None
 
 
 def _device_info(entry: ConfigEntry) -> DeviceInfo:
@@ -910,6 +927,7 @@ class EffyDerivedPowerSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
             else ""
         )
         self._attr_unique_id = f"{entry.entry_id}_{marker}{self._slug}_power"
+        self._attr_device_class = _series_device_class(hass, source_entity_id, additional)
         self._attr_native_value: float | None = None
         self._attr_native_unit_of_measurement: str | None = None
         self._attr_state_class = SensorStateClass.MEASUREMENT
@@ -1046,6 +1064,7 @@ class EffySmoothedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
             else ""
         )
         self._attr_unique_id = f"{entry.entry_id}_{marker}{self._slug}_smoothed"
+        self._attr_device_class = _series_device_class(hass, source_entity_id, additional)
         self._attr_native_value: float | None = None
         self._attr_native_unit_of_measurement: str | None = None
         self._attr_state_class = SensorStateClass.MEASUREMENT

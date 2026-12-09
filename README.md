@@ -90,7 +90,7 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Charge counter** | BMS output: energy into the battery (battery side) | – |
 | **Grid export counter** | BMS output: energy the BMS gives to the grid | – |
 | **EPS/UPS sensor** | Optional: one signed power sensor of the inverter's EPS/UPS port, state class `measurement`, in W or kW: positive while energy leaves through the port, negative while another inverter feeds it | – |
-| **Additional sensors** | Optional: a list of any other sensor in W, kW, Wh or kWh; each gets a derived power or a smoothed series, and takes part in no calculation | – |
+| **Additional sensors** | Optional: a list of any other sensor, in any unit; each gets a derived power (energy counter) or a smoothed series, and takes part in no calculation | – |
 | **Household import** | Optional: the house meter's reading of the energy the house takes from the grid, any `sensor` in W, kW, Wh or kWh; it gets a derived power or a smoothed series and takes part in no calculation | – |
 | **Household export** | Optional, needs a household import: the house meter's reading of the energy the house gives to the grid, same rules | – |
 | **State of charge sensor** | Optional, for the battery efficiency: the battery's SoC in %, state class `measurement` | – |
@@ -132,11 +132,14 @@ power sensor gets `sensor.effy_<name>_smoothed` (a gap of up to two 5-minute
 slots is bridged, a longer one stays a gap). There is **no effective sensor**
 and the sensor is in no formula: the loss, the shares, the PV sums, the standby
 and efficiency sensors are the same with or without the list. A sensor that has
-another role, or is listed twice, is refused; if it reports a unit, the unit
-must be W, kW, Wh or kWh. Taking a sensor out of the list removes its Effy
-sensor from the entity registry; its statistics stay. The history of a newly
-added sensor is filled by the full history recalculation: the list is part of
-Effy's formula signature, so adding or removing a sensor starts that
+another role, or is listed twice, is refused. The unit is not restricted, so
+that any sensor (a temperature, a voltage, a weather value, ...) can be
+correlated with the others in the downloaded data: the smoothed series keeps the
+unit of the sensor, and an energy counter in a unit other than Wh or kWh gets a
+rate in `<unit>/h` instead of W. Taking a sensor out of the list removes its
+Effy sensor from the entity registry; its statistics stay. The history of a
+newly added sensor is filled by the full history recalculation: the list is part
+of Effy's formula signature, so adding or removing a sensor starts that
 recalculation by itself once the entry is set up (the history button does the
 same by hand). An entry without the list changes nothing.
 

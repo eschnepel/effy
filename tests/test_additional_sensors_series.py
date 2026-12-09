@@ -164,6 +164,23 @@ class TestTheSeriesOfAnAdditionalSensor:
         assert not any(slot in values for slot in _slots(20, 3))  # 3 slots: a gap
         assert smooth[POWER_SMOOTHED]["unit"] == "W"
 
+    async def test_a_sensor_in_any_other_unit_gets_its_series_in_that_unit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A temperature is smoothed as measured; a counter in m3 becomes a rate in m3/h."""
+        world = _world()
+        world.units[POWER] = "°C"
+        world.units[GRID] = "m³"
+        _eff, power, smooth = await _compute(
+            monkeypatch, world, _with(_options([PV], [OUT]), GRID, POWER)
+        )
+        assert smooth[POWER_SMOOTHED]["unit"] == "°C"
+        assert dict(smooth[POWER_SMOOTHED]["slot_values"])[_ts(9, 0)] == 100.0  # no conversion
+        info = power[GRID_POWER]
+        assert info["unit"] == "m³/h"
+        # the counter's steps are conserved: the rate times the slot hours adds up to them
+        assert sum(value * 5 / 60 for _slot, value in info["slot_values"]) == pytest.approx(30.0)
+
     async def test_the_effective_rows_are_identical_with_and_without_additional_sensors(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

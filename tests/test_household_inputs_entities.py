@@ -12,6 +12,7 @@ with role ``household``. ``sensor.py`` is the real module loaded by
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -263,7 +264,8 @@ class TestIdentityAndPublication:
     def _make(
         self, cls: str, source: str, coordinator: _Coordinator, entry: Any = None, **flags: bool
     ) -> Any:
-        return getattr(_sensor, cls)(object(), entry or _Entry(), coordinator, source, **flags)
+        hass = SimpleNamespace(states=SimpleNamespace(get=lambda _entity_id: None))
+        return getattr(_sensor, cls)(hass, entry or _Entry(), coordinator, source, **flags)
 
     @pytest.mark.parametrize(
         ("cls", "source", "entity_id", "unique_id", "series", "direction", "function"),

@@ -10,6 +10,7 @@ list cannot touch the entity of an input. ``sensor.py`` is the real module loade
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -73,6 +74,28 @@ class TestSetup:
             ("EffySmoothedSensor", HOUSE),
         ]
         assert tracker.calls == []  # nothing is waiting
+
+    async def test_a_sensor_in_another_unit_has_no_power_device_class(
+        self, tracker: _Tracker
+    ) -> None:
+        """Any unit is accepted; Home Assistant would refuse a temperature as a power."""
+        temperature = {"state_class": "measurement", "unit_of_measurement": "°C"}
+        platform = _platform(
+            {
+                PV: _state(ENERGY),
+                OUT: _state(POWER),
+                GRID: _state(ENERGY),
+                HOUSE: _state(temperature),
+            }
+        )
+        await platform.setup()
+        classes = {
+            e._source_entity_id: e._attr_device_class
+            for e in platform.added[0]
+            if getattr(e, "_source_entity_id", None) in EXTRAS
+        }
+        assert classes[HOUSE] is None
+        assert classes[GRID] is not None  # a kWh counter keeps the power class
 
     async def test_no_effective_sensor_is_built_for_them(self, tracker: _Tracker) -> None:
         platform = _platform(
@@ -185,7 +208,8 @@ class TestRegistryCleanup:
 
 class TestIdentityAndDescriptor:
     def _make(self, cls: str, source: str, coordinator: _Coordinator, *, additional: bool) -> Any:
-        return getattr(_sensor, cls)(object(), _Entry(), coordinator, source, additional=additional)
+        hass = SimpleNamespace(states=SimpleNamespace(get=lambda _entity_id: None))
+        return getattr(_sensor, cls)(hass, _Entry(), coordinator, source, additional=additional)
 
     @pytest.mark.parametrize(
         ("cls", "source", "entity_id", "unique_id", "series"),
@@ -300,5 +324,5 @@ class TestTranslations:
         data = json.loads((path / "translations" / f"{lang}.json").read_text("utf-8"))
         for part, step in (("config", "user"), ("options", "init")):
             assert data[part]["step"][step]["data"]["additional_sensors"]
-            assert data[part]["error"]["additional_unit_not_supported"]
+            assert "additional_unit_not_supported" not in data[part]["error"]
             assert data[part]["error"]["sensor_in_two_roles"]  # the existing role message

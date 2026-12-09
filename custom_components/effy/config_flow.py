@@ -10,7 +10,6 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
-    ADDITIONAL_UNITS,
     CONF_ADDITIONAL_SENSORS,
     CONF_CHARGE_SENSOR,
     CONF_DEBUG_EXPORT,
@@ -226,26 +225,13 @@ def _validate_eps_option(hass: Any, user_input: dict[str, Any]) -> dict[str, str
     return {}
 
 
-def _validate_additional_option(hass: Any, user_input: dict[str, Any]) -> dict[str, str]:
-    """The unit check of the additional sensors (ADR-028 decision 3, ADR-002).
-
-    A sensor that reports a unit must report W, kW, Wh or kWh: Effy turns it into a power in
-    W. A sensor without a unit, or without a state yet, cannot be judged here and is accepted.
-    """
-    for entity_id in user_input.get(CONF_ADDITIONAL_SENSORS) or []:
-        unit = _entity_attribute(hass, entity_id, "unit_of_measurement")
-        if unit is not None and unit not in ADDITIONAL_UNITS:
-            return {CONF_ADDITIONAL_SENSORS: "additional_unit_not_supported"}
-    return {}
-
-
 def _validate_household_option(hass: Any, user_input: dict[str, Any]) -> dict[str, str]:
     """The checks of the household meter sensors (ADR-029 decision 1, ADR-002).
 
     A household export needs a household import (the error sits on the export picker). A sensor
     that reports a unit must report W, kW, Wh or kWh: Effy turns it into a power in W. A sensor
-    without a unit, or without a state yet, cannot be judged here and is accepted, as for the
-    additional sensors. That a sensor has one role is checked by ``_validate_user_input``.
+    without a unit, or without a state yet, cannot be judged here and is accepted. That a
+    sensor has one role is checked by ``_validate_user_input``.
     """
     household_import = user_input.get(CONF_HOUSEHOLD_IMPORT_SENSOR) or None
     household_export = user_input.get(CONF_HOUSEHOLD_EXPORT_SENSOR) or None
@@ -272,9 +258,9 @@ def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str
     on the later field, so a sensor in the additional list that is also chosen as household import
     is refused on the household picker, and the household export is the last); at least one
     output (charge or grid export); every output has a device class; then the battery options
-    (``_validate_battery_options``), the EPS sensor (``_validate_eps_option``), the unit of the
-    additional sensors (``_validate_additional_option``) and the household meter
-    (``_validate_household_option``: an export needs an import, the unit). Each
+    (``_validate_battery_options``), the EPS sensor (``_validate_eps_option``) and the household
+    meter (``_validate_household_option``: an export needs an import, the unit). The additional
+    sensors have no unit check: any unit is accepted (ADR-028 amendment 2026-12-09). Each
     picker alone is optional. The EPS sensor counts for neither minimum: only the PV list and
     the grid import and discharge counters are inputs here, only charge and grid export
     outputs (ADR-026 decision 1).
@@ -331,9 +317,6 @@ def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str
     if errors:
         return errors
     errors = _validate_eps_option(hass, user_input)
-    if errors:
-        return errors
-    errors = _validate_additional_option(hass, user_input)
     if errors:
         return errors
     return _validate_household_option(hass, user_input)

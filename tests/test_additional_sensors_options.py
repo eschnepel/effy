@@ -57,9 +57,9 @@ def _options(**changes: Any) -> dict[str, Any]:
 
 
 class TestTheConstants:
-    def test_the_option_key_and_the_accepted_units(self) -> None:
+    def test_the_option_key_and_the_power_family_units(self) -> None:
         assert ADDITIONAL == "additional_sensors"
-        assert _const.ADDITIONAL_UNITS == ("W", "kW", "Wh", "kWh")
+        assert _const.POWER_FAMILY_UNITS == ("W", "kW", "Wh", "kWh")
 
     def test_the_unique_id_marker_cannot_be_part_of_a_slug(self) -> None:
         # a slug holds letters, digits and underscores; the marker holds a hyphen

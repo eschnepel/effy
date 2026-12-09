@@ -1342,6 +1342,11 @@ async def _fetch_energy_raw_with_anchor(
     return raw_states
 
 
+def _derived_rate_unit(unit: str) -> str:
+    """The unit of a derived series: W or kW for a Wh or kWh counter, ``<unit>/h`` otherwise."""
+    return effective_unit_for(unit) if unit in ("Wh", "kWh") else f"{unit}/h"
+
+
 def _additional_series(
     extra_ids: list[str],
     energy_ids: list[str],
@@ -1369,10 +1374,15 @@ def _additional_series(
         for reading in _readings_for_slot(
             slot, SLOT_MINUTES, list(power_results), indexed, state_classes, units
         ):
-            power_results[reading.entity_id].append((slot, reading.raw_value))
+            value = reading.raw_value
+            if units[reading.entity_id] not in ("Wh", "kWh"):
+                # a counter in any other unit (an additional sensor accepts any): the step of
+                # the slot as a rate per hour, like the Wh to W conversion
+                value *= 60.0 / SLOT_MINUTES
+            power_results[reading.entity_id].append((slot, value))
     per_sensor_power: dict[str, dict[str, Any]] = {
         _effy_power_entity_id(eid): {
-            "unit": effective_unit_for(units[eid]),
+            "unit": _derived_rate_unit(units[eid]),
             "slot_values": slot_values,
         }
         for eid, slot_values in power_results.items()

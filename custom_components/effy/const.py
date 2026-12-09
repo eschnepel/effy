@@ -49,8 +49,9 @@ CONF_INSTALLED_CAPACITY_SENSOR = "installed_capacity_sensor"
 # before the loss is distributed (a derived power series for an energy-family sensor, a smoothed
 # series for a power-family one) and takes part in no formula.
 CONF_ADDITIONAL_SENSORS = "additional_sensors"
-# Their unit, if they report one, is one of these (ADR-002, ADR-028 decision 3).
-ADDITIONAL_UNITS = ("W", "kW", "Wh", "kWh")
+# Their unit is not restricted (ADR-028 amendment 2026-12-09): the series is meant for the
+# correlation analysis of any sensor. Only these four are power or energy units that Effy converts.
+POWER_FAMILY_UNITS = ("W", "kW", "Wh", "kWh")
 # The unique ID of an additional sensor's Effy entity is ``<entry_id>_additional-<slug>_power`` (or
 # ``_smoothed``). The hyphen cannot be part of a slug, so no input's entity can have such an ID,
 # and the registry cleanup of a sensor taken out of the list finds exactly the additional ones.
@@ -63,9 +64,8 @@ ADDITIONAL_UNIQUE_ID_MARKER = "additional-"
 # part in no formula; TASK-0049 reads the series for the household consumption.
 CONF_HOUSEHOLD_IMPORT_SENSOR = "household_import_sensor"
 CONF_HOUSEHOLD_EXPORT_SENSOR = "household_export_sensor"
-# Their unit, if they report one, is one of these (ADR-002, ADR-029 decision 1): the same as the
-# additional sensors'.
-HOUSEHOLD_UNITS = ADDITIONAL_UNITS
+# Their unit, if they report one, is one of these (ADR-002, ADR-029 decision 1).
+HOUSEHOLD_UNITS = POWER_FAMILY_UNITS
 # The unique ID of a household sensor's Effy entity is ``<entry_id>_household-<slug>_power`` (or
 # ``_smoothed``). Like ``additional-`` the hyphen cannot be part of a slug, so the registry cleanup
 # of a sensor taken out of the options finds exactly the household entities and never an input's

@@ -96,3 +96,22 @@ ID until the old entity is removed by hand. The cleanup deliberately touches
 additional entities only.
 
 **Decided by:** Lead Agent (◇ formalization), to be confirmed by the human
+
+## Amendment — 2026-12-09 (unit check removed)
+
+**Reason:** the human wants any sensor among the additional sensors, to have it
+in the downloaded dataset for correlation analysis.
+
+**Decision:**
+
+1. **No unit check.** Decision 3's unit rule and the amendment's
+   `additional_unit_not_supported` are removed: a sensor in any unit is
+   accepted. The household sensors (ADR-029) keep theirs.
+1. **Series.** A power-family sensor's smoothed series keeps the unit of the
+   sensor. An energy-family counter in Wh or kWh gets W or kW as before; in any
+   other unit it gets the step of each slot times 12 as a rate, in `<unit>/h`.
+1. **Entity.** The device class of the derived power and smoothed entity is
+   `power` only for a source in W, kW, Wh or kWh; otherwise it has none, since
+   Home Assistant refuses a unit that does not fit the class.
+
+**Decided by:** the human, in chat
