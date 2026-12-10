@@ -383,6 +383,8 @@ class EffyCoordinator:
         self._max_soc_id: str | None = max_soc_id(entry.options)
         self._battery_state: BatteryState | None = None
         self._battery_subscribers: list[BatteryCallback] = []
+        # The last number each min/max SoC sensor had, by entity id (see ``_soc_limit``).
+        self._last_soc_limits: dict[str, float] = {}
         # Whether the estimates that were missing have been looked for in the recorder.
         self._estimates_recovered = False
         # The PV delta integrals (ADR-027 decisions 3 to 5, TASK-0045d): the live states the
@@ -508,17 +510,29 @@ class EffyCoordinator:
         return self._battery_state
 
     def _soc_limit(self, entity_id: str | None) -> float | None:
-        """The current number of a min/max SoC sensor; ``None`` when unset or not a number."""
+        """The number of a min/max SoC sensor; ``None`` when unset or never seen as a number.
+
+        The BMS's connection drops about three times a day and takes the limit entities with
+        it (and they are missing at startup). A limit that is not a number holds its last
+        number: reading it as no limit would add the bands outside the BMS's range for the
+        duration and make the efficiency spike (ADR-023 decision 6)."""
         if entity_id is None:
             return None
         state = self._hass.states.get(entity_id)
-        if state is None:
-            return None
-        try:
-            value = float(state.state)
-        except ValueError:
-            return None
-        return value if math.isfinite(value) else None
+        if state is not None:
+            try:
+                value = float(state.state)
+            except ValueError:
+                value = math.nan
+            if math.isfinite(value):
+                self._last_soc_limits[entity_id] = value
+                return value
+        return self._last_soc_limits.get(entity_id)
+
+    def soc_limits_restore_data(self) -> dict[str, Any]:
+        """The last numbers of the limit sensors, for a battery sensor to store with its machine
+        so that a restart does not start without them."""
+        return {"soc_limits": dict(self._last_soc_limits)}
 
     def battery_efficiency(self, state: BatteryState | None) -> float | None:
         """The global battery efficiency (a fraction) of ``state``: the combination of the SoC
@@ -566,6 +580,7 @@ class EffyCoordinator:
         Returns the state it starts from; from now on slot jobs feed it.
         """
         restored = battery_state_from_restore(data) if data else None
+        self._restore_soc_limits(data)
         current = self._battery_state
         if restored is not None and (
             current is None
@@ -577,6 +592,23 @@ class EffyCoordinator:
             self._battery_state = BatteryState()
         assert self._battery_state is not None
         return self._battery_state
+
+    def _restore_soc_limits(self, data: Mapping[str, Any] | None) -> None:
+        """Take the limits a sensor stored for the configured limit sensors, unless a number
+        has been seen since the start."""
+        stored = data.get("soc_limits") if data else None
+        if not isinstance(stored, Mapping):
+            return
+        for entity_id in (self._min_soc_id, self._max_soc_id):
+            value = stored.get(entity_id) if entity_id else None
+            if (
+                entity_id
+                and entity_id not in self._last_soc_limits
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+            ):
+                self._last_soc_limits[entity_id] = float(value)
 
     def subscribe_battery(self, cb: BatteryCallback) -> Callable[[], None]:
         """Register a battery sensor's callback; it gets the state after every slot job."""

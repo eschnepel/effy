@@ -2161,14 +2161,40 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         coord._hass.states = SimpleNamespace(
             get=lambda eid: SimpleNamespace(state=limits[eid]) if eid in limits else None
         )
-        assert coord.battery_efficiency(state) == pytest.approx(13 / 20)  # no usable minimum
+        assert coord.battery_efficiency(state) == pytest.approx(13 / 20)  # no minimum seen yet
         limits["sensor.min"] = "5"  # the band 0-5 is below it
         assert coord.battery_efficiency(state) == pytest.approx(0.8)
-        limits["sensor.min"] = "50"
+        # the BMS drops out: the limits hold their last number, no band outside comes back
+        limits["sensor.min"], limits["sensor.max"] = "unavailable", "unavailable"
+        assert coord.battery_efficiency(state) == pytest.approx(0.8)
+        coord._hass.states = SimpleNamespace(get=lambda eid: None)  # missing, as at startup
+        assert coord.battery_efficiency(state) == pytest.approx(0.8)
+        limits["sensor.min"], limits["sensor.max"] = "50", "100"
+        coord._hass.states = SimpleNamespace(
+            get=lambda eid: SimpleNamespace(state=limits[eid]) if eid in limits else None
+        )
         assert coord.battery_efficiency(state) is None
         # without limit sensors every band counts
         assert self._battery_coordinator().battery_efficiency(state) == pytest.approx(13 / 20)
         assert self._battery_coordinator().battery_efficiency(None) is None
+
+    def test_the_limits_survive_a_restart_in_the_restore_data(self) -> None:
+        bands = [_calc_mod.BandEstimate()] * _calc_mod.EFFICIENCY_BAND_COUNT
+        bands[0] = _calc_mod.BandEstimate(ratio=_calc_mod.DecayedRatio(5.0, 10.0), episodes=1)
+        bands[4] = _calc_mod.BandEstimate(ratio=_calc_mod.DecayedRatio(8.0, 10.0), episodes=1)
+        state = _calc_mod.BatteryState(bands=tuple(bands))
+        before = self._battery_coordinator(min_soc_sensor="sensor.min", max_soc_sensor="sensor.max")
+        before._hass.states = SimpleNamespace(
+            get=lambda eid: SimpleNamespace(state={"sensor.min": "5", "sensor.max": "100"}[eid])
+        )
+        assert before.battery_efficiency(state) == pytest.approx(0.8)
+        stored = before.soc_limits_restore_data()
+        after = self._battery_coordinator(
+            min_soc_sensor="sensor.min", max_soc_sensor="sensor.max"
+        )  # the BMS is not there yet
+        after._hass.states = SimpleNamespace(get=lambda eid: None)
+        after.restore_battery(stored)
+        assert after.battery_efficiency(state) == pytest.approx(0.8)
 
     @staticmethod
     def _capacity_band(capacity: float, loss: float = 0.05) -> Any:

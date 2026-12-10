@@ -277,6 +277,9 @@ class _FakeCoordinator:
     def battery_capacity(self, state: Any) -> Any:
         return None if state is None else _calc.capacity_result(state.capacity)
 
+    def soc_limits_restore_data(self) -> dict[str, Any]:
+        return {}
+
     def subscribe_soc_limits(self, cb: Callable[[], None]) -> Callable[[], None]:
         self.soc_limit_subscribers.append(cb)
 

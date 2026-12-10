@@ -2112,7 +2112,9 @@ class EffyBatteryEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[
     def extra_restore_state_data(self) -> _BatteryEfficiencyExtraData | None:
         if self._machine is None:
             return None
-        return _BatteryEfficiencyExtraData(battery_restore_data(self._machine))
+        return _BatteryEfficiencyExtraData(
+            {**battery_restore_data(self._machine), **self._coordinator.soc_limits_restore_data()}
+        )
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -2240,7 +2242,9 @@ class EffyBatteryCapacitySensor(RestoreEntity, SensorEntity):  # type: ignore[mi
     def extra_restore_state_data(self) -> _BatteryEfficiencyExtraData | None:
         if self._machine is None:
             return None
-        return _BatteryEfficiencyExtraData(battery_restore_data(self._machine))
+        return _BatteryEfficiencyExtraData(
+            {**battery_restore_data(self._machine), **self._coordinator.soc_limits_restore_data()}
+        )
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -2382,7 +2386,10 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         return _RoundtripExtraData(
             {
                 "efficiency": run_restore_data(self._run_machine),
-                "battery": battery_restore_data(self._battery_machine),
+                "battery": {
+                    **battery_restore_data(self._battery_machine),
+                    **self._coordinator.soc_limits_restore_data(),
+                },
             }
         )
 

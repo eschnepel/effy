@@ -279,10 +279,14 @@ the counted episodes) and `episodes_per_band`, keyed as above.
 
 **The global value** is the sum of the decayed sums of the bands that lie wholly
 inside the BMS's current minimum and maximum SoC (`band_efficiency`); a limit
-sensor that is unset, or has no number, is no limit, so with no limit sensors
-every band counts. The sensor and the roundtrip efficiency follow a change of
-the limit sensors at once. It is unavailable while no band in range has a
-measurement.
+sensor that is unset, or has never had a number, is no limit, so with no limit
+sensors every band counts. A limit sensor that stops being a number
+(`unavailable` when the BMS connection drops, about three times a day, or
+missing at startup) **holds its last number**, which is kept in the battery
+sensors' restore data: reading it as no limit made the bands outside the BMS's
+range count for the duration and the efficiency, and the roundtrip with it,
+spike. The sensor and the roundtrip efficiency follow a change of the limit
+sensors at once. It is unavailable while no band in range has a measurement.
 
 ### 7. Adaptation: 5 % per kWh
 
