@@ -566,8 +566,15 @@ class EffyCoordinator:
         entity_ids = [i for i in (self._min_soc_id, self._max_soc_id) if i]
         if not entity_ids:
             return lambda: None
+
+        # Without @callback, Home Assistant runs the listener in an executor thread, where
+        # the sensors' async_write_ha_state is not allowed.
+        @callback  # type: ignore[untyped-decorator]
+        def _on_change(_event: Any) -> None:
+            cb()
+
         unsubscribe: Callable[[], None] = async_track_state_change_event(
-            self._hass, entity_ids, lambda _event: cb()
+            self._hass, entity_ids, _on_change
         )
         return unsubscribe
 
