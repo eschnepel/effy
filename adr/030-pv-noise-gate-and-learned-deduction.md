@@ -1,0 +1,518 @@
+# ADR-030 – PV Noise: a Noise Level per String and a Noise-Deducted Series
+
+**Date:** 2026-12-11 **Status:** Accepted by the human on 2026-12-14. Decisions marked *(human)* were taken by the human in a grill session on
+2026-12-11, in review comments on 2026-12-12 and 2026-12-13, and in a second grill
+session on 2026-12-14 with live data. On the last turn of 2026-12-13 the human also declared the remaining open
+questions settled; they are recorded as accepted as proposed and marked
+*(human, as proposed)*. Decisions marked *(proposed)* are the Lead Agent's
+recommendation. Evidence comes from the curated fixture
+`tests/fixtures/debug_export/curated/history_20261204.json.gz` (28 days of
+5-minute means, anonymised, real period November to early December), from one
+screenshot of raw readings supplied by the human, and from the live recorder of
+the human's site (28 days of 5-minute `mean`, `min` and `max`, 2026-11-16 to
+2026-12-14; see *Live evidence* under decision 6). Terms follow `GLOSSARY.md`;
+the new terms of decision 11 are in the glossary.
+
+---
+
+## Context
+
+**What Effy does with a PV reading today.** A PV input is a power-family sensor
+and goes through the smoothed series (gaps bridged). `distribute_loss`
+(`calculation.py`) treats every input whose value is above exactly 0 W as
+*active* and gives it an equal loss share (ADR-001). ADR-023 decision 4 made the
+same choice for the pure-slot test: any non-zero PV or EPS reading disqualifies
+a slot, "no new tolerance".
+
+**What the strings report.** The human's screenshot of raw readings (one
+morning) shows what the 5-minute means only hint at. Whenever its MPPT is awake,
+a string with no real power toggles between 0 W and a ceiling: about 17 to 18 W
+for strings 1 and 2, about 9 to 10 W for strings 3 and 4. A string that carries
+real power rises smoothly above its ceiling (up to 66 W that morning) with no
+toggling. Strings 3 and 4 keep toggling all the time, also while strings 1 and 2
+carry real PV; during the morning one of strings 1 and 2 carried the load while
+the other toggled. The 5-minute means of that toggling look like a constant
+plateau.
+
+| String | Plateau in 5-minute means, median / p95 of silent-slot readings | Raw ceiling (screenshot) | Real PV above it (fixture) |
+|---|---|---|---|
+| 1 | 14 W / 16.0 W | about 17–18 W | up to about 98 W |
+| 2 | 13.5 W / 16.1 W | about 17–18 W | up to about 114 W |
+| 3 | 8 W / 8.7 W (about 6 W at night on 11 % of slots) | about 9–10 W | up to about 24 W |
+| 4 | 8.4 W / 8.9 W | about 9–10 W | never above about 11 W |
+
+*Silent slot* (glossary): in the derived series no output has flow and the EPS
+sensor is silent; the definition differs by the source it looks at. For the noise
+logic (used here) the source is the PV inputs and at most one BMS input (discharge,
+grid import) has flow; the standby logic uses the BMS inputs as its source, requires
+exactly one of them to have flow and no PV input to be active, and calls a span of
+such slots a drain interval. 1,734 of 8,089 slots (1,658 with
+all four series 0); the levels below change by at most 0.2 W between the two
+definitions of the noise logic (derived series or counter jumps). A percentile of the 5-minute means
+is below the raw ceiling, because a toggling reading averages below its ceiling.
+The upper edge of the plateau is stable within ±0.3 W from week to week; its
+extreme maximum is not (real PV in the tail), so a percentile is used, not the
+maximum.
+
+**The toggling has to be removed to close the energy balance.** In the 657 slots
+where only PV feeds the outputs, `charge + export` against the PV sum crosses
+zero at about 40 W (hinge fit 40.0 W, 95 % CI 38.5 to 41.0, slope 1.016).
+Without a deduction the slope is 0.545 and the residual is four times larger.
+All four strings contribute, including string 4. The screenshot suggests the
+offset in the sum is mostly the toggling of the strings that do not carry power
+at that moment, not an offset inside a string that does. That favours clipping
+each string at its own noise level over deducting a fraction of it.
+
+**Effect on Effy's own series if the rest of Effy reads the noise-deducted values
+(verbatim waterfall, 28 days, 5-minute means).**
+
+| | Raw PV readings | Effective PV | Total loss | Mean PV share |
+|---|---|---|---|---|
+| Today | 15.02 kWh | 5.96 kWh | 17.95 kWh | 23.2 % |
+| Each string clipped at the p95 of its 5-minute means (16.0 / 16.1 / 8.7 / 8.9 W) | | 2.85 kWh | 8.23 kWh | 9.3 % |
+| Each string clipped at the live ceiling (screenshot proxy 17.5 / 17.5 / 9.5 / 9.5 W) | | 2.68 kWh | 8.15 kWh | 8.9 % |
+
+About half of today's Loss figure and more than half of today's effective PV
+energy in this window is the toggling.
+
+**Effect on the ADR-023 estimators.** With the noise level as the threshold,
+their pure-slot test would count 720 more slots (2,064 instead of 1,344), mostly
+daytime discharge. **The current implementation of these estimators is not
+reliable** (they show efficiencies above 100 % that are not physically
+explainable), so this is reported as an effect on the counting, not as a
+validation. Once the loss fit of decision 5 is validated, it should replace the
+ADR-023 estimators *(human, 2026-12-14)*; this ADR does not do the replacement. Slots
+admitted 5 to 10 W above the plateau carry real PV (the export exceeds the
+discharge by 16 %), which is why the threshold must not be set higher.
+
+**Effect on the loss allocation.** The human states that the equal absolute
+share of ADR-001 was introduced to mitigate this noise (ADR-001 itself records
+it as a requirement). On the fixture (28 days, the same total loss to
+distribute) the choice of allocation rule matters a lot with noisy inputs and
+little with noise-deducted inputs:
+
+| Inputs | Allocation | Effective PV | PV loss share |
+|---|---|---|---|
+| raw | equal absolute (ADR-001) | 5.96 kWh | 60 % |
+| raw | proportional to input | 8.76 kWh | 42 % |
+| noise-deducted | equal absolute | 2.85 kWh | 13 % |
+| noise-deducted | proportional to input | 3.08 kWh | 6 % |
+
+A third rule, weighted by each input's loss, was tested with the ADR-023 efficiencies
+and is left out because the human does not rely on them; it would use the fitted
+`aᵢ` instead. Whether the equal rule is still needed is not decided here; it is
+raised separately (open questions).
+
+**Why the human wants it.** The noise-deducted PV is needed for the surplus
+calculation anyway.
+
+## Decision
+
+**The logic in the human's words** *(human, 2026-12-13; where the numbered
+decisions below differ from this, this wins; the notes in italics are the Lead
+Agent's)*:
+
+- **Silent slots:** slots without non-PV counter movements. *Defined on the
+  derived (smoothed) series, in one glossary term whose source differs by use (the
+  standby logic looks at the BMS inputs and needs exactly one with flow and no PV
+  active; the noise logic looks at the PV inputs and allows at most one BMS input
+  with flow): no output has flow, and the EPS sensor is silent. Defined on counter jumps instead, 2,437 more slots qualify in which the
+  smoothed series show real flows between two jumps (683 of them above 20 W), and
+  the gate of strings 1 and 2 rises from 16 W to 37 and 41 W because real PV is in
+  the subset; the p20 hardly moves (12.7 against 12.3 W).*
+- **Noise level gate:** take all PV raw readings of the silent slots, excluding
+  slots with a heating burst. From that subset take the maximum reading per slot,
+  of the slots in which the string is awake (maximum above 0). From all those
+  maxima build a histogram in 1 W bins; the bin with the highest count is the
+  noise level gate *(human, 2026-12-14)*. *Live data: 17 / 16 / 10 / 10 W, with 91
+  to 99 % of the awake silent slots in that bin.*
+- **Noise level offset:** the p20 *(setting `d`, default 20)* of the per-slot
+  **means** of the same slots *(human, 2026-12-14, on the live evidence of
+  decision 6; the p20 of the per-slot maxima is rejected: they sit at the gate and
+  over-deduct)*.
+- **Noise-deducted series:** for the past, all raw PV readings are first gated,
+  then deducted by the offset, aggregated per slot and pushed to the cache. Live
+  readings are gated and deducted and aggregated per slot into the cache. The raw
+  series needs only the two noise levels and the current raw reading; the HA
+  recorder writes the short-term and long-term statistics.
+- **When the levels are refitted** *(human, 2026-12-14)*: with the switch off, once
+  a day, together with a push of the noise-deducted series, until 28 days are
+  available; once the switch is on, the levels freeze and are recalculated only on
+  Re-calculate History (decisions 3 and 7).
+- **Effectiveness fit:** take all derived power series, the PV noise-deducted
+  series and a virtual standby output, and fit on all slots, silent and
+  non-silent, excluding heating bursts. Fit `a` and `c` per series (not for the
+  virtual one), constrained to what is physically possible. Fit on the slot
+  aggregated mean values. Bootstrap with a random seed.
+
+1. **Scope** *(human, as proposed; the loss fit extended by the human on
+   2026-12-12)*. The noise levels apply to the **PV inputs** only
+   (ADR-019). The loss fit of decision 5 applies to every PV string, **to the
+   grid import and the battery discharge, and to the charge and the export**. The EPS input (ADR-026) and the
+   additional sensors (ADR-028) are not covered; EPS was silent in the fixture.
+1. **Two noise levels per PV input** *(human, 2026-12-13 and 2026-12-14)*. A string
+   with no real power toggles between 0 W and a raw ceiling. Effy learns, per PV
+   input, over a rolling 28-day window, from the **silent slots** (see above;
+   heating-burst slots excluded) in which the string is awake, two **noise
+   levels**: the **noise level gate**, the modal 1 W bin of the maxima of the raw
+   readings per slot (the ceiling; a bin has the upper edge as its value, and a
+   tie goes to the higher bin), and the **noise level offset**, the `d`-th
+   percentile of the per-slot means of the raw readings. `d` is the only
+   parameter of the site (an option in the config flow, next to the switch of
+   decision 8); its default is 20 (decision 6). There is no gate
+   percentile. The levels are stored **per config entry** with the date of the
+   last discovery, and are applied to the live readings and to the noise-deducted
+   series of the calculation. The per-slot maximum and mean of the
+   raw readings come from the recorder's statistics of the PV sensor (`max`, `mean`)
+   for as long as the recorder keeps them (the human's setting is 60 days; the
+   retention setting is the HA user's responsibility, and only long-term
+   statistics, hourly, survive it). The fixture holds only means: their p95 is
+   16.0 / 16.1 / 8.7 / 8.9 W and their p20 12.3 / 11.6 / 4.9 / 7.2 W; the live
+   recorder gives gates of 17 / 16 / 10 / 10 W and offsets (p20 of the means) of
+   12.5 / 12.2 / 7.8 / 7.9 W. **There is no
+   minimum number of readings: Effy takes what is available.** An input with no
+   silent reading has no noise levels yet, and its noise-deducted value equals its
+   source reading.
+1. **Daily fit while the switch is off, frozen once it is on** *(human,
+   2026-12-14)*. With the switch off (decision 8) and fewer than 28 days available,
+   both noise levels are refitted once a day from the days available, and the
+   noise-deducted series is pushed for the whole available window, so it stays
+   consistent with the current levels; the push touches only
+   `sensor.effy_<slug>_noise_deducted` and nothing that Effy computes while the
+   switch is off. When the window reaches 28 days with the switch still off, the
+   daily refit stops and the levels stay until Re-calculate History. When the
+   switch is turned on, at any fill level, the levels freeze at their current
+   values; from then on they change only when the human presses Re-calculate
+   History, so the effective energy counters get no new noise. A level learned from
+   a partial window stays until that recalculation.
+1. **Gate, then deduct, per string** *(human: two live levels; the rule is
+   proposed from the test of decision 6)*. A reading at or below the noise level gate of
+   its string counts as exactly 0. A reading above it counts as
+   `reading − noise level offset`. The result is the **noise-deducted value**. What
+   the deduction would give at or below the noise level gate does not matter.
+1. **The loss is measured per input and per output, not deducted** *(human,
+   settled; the per-string clip, the per-string loss, the extension to grid import
+   and battery discharge, the standby as a virtual output, no resolution rule, the
+   exclusion of heating bursts, the single diagnostic sensor and the constraints
+   are the human's review comments of 2026-12-12; on 2026-12-13 the human
+   clarified that there are only inputs and outputs, each with its own `a`, and
+   no paths)*. The inputs are each PV string, the grid import and the battery
+   discharge; the outputs are the charge and the export. PV is PV and discharge is
+   discharge: an input has the same `a` whichever output it feeds. Each input i
+   has a loss factor `aᵢ ≤ 1` and a constant loss `cᵢ ≥ 0`; each output o has a
+   loss factor `a_o ≤ 1` and a constant loss `c_o ≥ 0` (*human*: "give it a try",
+   2026-12-13). The balance of a slot, in the system's internal energy:
+   `Σᵢ (aᵢ·xᵢ − cᵢ) = Σ_o (y_o / a_o + c_o) + standby`. For a PV string
+   `xᵢ` is the noise-deducted value of decision 4 (its own noise level gate and noise level offset). For the grid
+   import and the discharge `xᵢ` is the derived power of the input, and `y_o` the
+   derived power of the charge or the export; the grid import and the discharge
+   have no noise level and no clip. `1 − aᵢ` is the proportional loss of input i's
+   stage, `1 − a_o` that of output o's stage, and `cᵢ`, `c_o` the constant loss of
+   input i or output o, which counts only in slots in which that element is
+   active (a PV string above its noise level gate; a BMS input or an output above 0 W). The **standby** is a **virtual
+   output**: the standby power of ADR-018 for the slot (W), which leaves the
+   balance as the system's own consumption. It is part of the output of every slot
+   and has no factor, so the constants `cᵢ` measure only the constant loss that the
+   standby does not explain.
+
+   **Which slots count.** Every slot in which at least one input is active
+   counts, silent or not (the derived series are smoothed, so a silent slot still
+   carries the smeared flows; on the fixture 2,378 of the 6,340 active slots are
+   silent by the counters, and the fit is the same with and without them: grid
+   import `a` 0.930 and 0.930, discharge 0.975 and 0.976). The fit is made on the
+   slot aggregated mean values of the derived series, the noise-deducted PV series
+   and the virtual standby. No slot is dropped for being at or below the counter
+   resolution.
+   **Heating bursts disqualify:** a slot covered by a drain interval that ADR-018
+   discards as a burst (a battery heater, for example: its power equivalent
+   differs from the standby estimate by more than 50 %, `DRAIN_PLAUSIBLE_BAND`)
+   does not count. The standby ignores the same bursts. Fixture: 19 quiet drain
+   intervals, all bursts of about 300 W between 04:00 and 07:00 UTC, covering 25
+   slots (0.19 kWh).
+
+   **How it is solved.** With `b_o = 1/a_o ≥ 1` the balance is linear in the
+   unknowns: `Σᵢ aᵢ·xᵢ − Σᵢ cᵢ·[input i active] − Σ_o b_o·y_o − Σ_o c_o·[output o
+   active] = standby`, with `0 ≤ aᵢ ≤ 1`, `cᵢ ≥ 0`, `b_o ≥ 1`, `c_o ≥ 0`: a bounded linear least squares. Effy
+   accumulates the normal equations with decay like the other estimates (ADR-023
+   decision 7), with no minimum amount of evidence, and solves the small bounded
+   problem on them. An input that was never active has no fit. The fits are **not
+   applied** to any value. The standby is the only term with a fixed coefficient,
+   so it sets the scale: without it only the products of an input's and an
+   output's factor would be measured.
+
+   **Intervals.** The interval of each parameter is a bootstrap over whole days with
+   a random seed. The seed is derived from a hash of the date string of the run, so
+   the interval can be reproduced from the date *(human, 2026-12-14)*. It resamples the per-day sufficient statistics
+   (`X'X`, `X'z`), which Effy keeps per day next to the accumulated ones, and
+   solves the bounded problem for each resample.
+
+   **How it is published.** One diagnostic sensor carries all the fit parameters
+   as structured attributes (entity `sensor.effy_loss_fit`, name *proposed*; state:
+   the number of elements with a fit, *human, as proposed*; no unconstrained fit):
+   per input its `a`, its `c`, the
+   number of slots it rests on, the interval of each, and whether `a` or `c` sits
+   at its bound; per output its `a` in the same way; for a PV string also its
+   **noise level gate and noise level offset** (the noise levels go into this sensor, *human, review comment
+   2026-12-13*) and the **histogram of the per-slot maxima** of its awake silent
+   slots (1 W bins from 0 to 60 W and one overflow bin, *human, as proposed*), from
+   which the gate is taken. The fit, the levels and the histogram are refreshed on
+   the schedule of decision 3 *(human, 2026-12-14)*.
+
+   **Fixture** (6,340 slots; noise levels: the screenshot's ceilings
+   17.5 / 17.5 / 9.5 / 9.5 W as the proxy for the live level; standby 1.7 to
+   1.8 W; day-block bootstrap of 200 resamples): PV strings 1 and 2 `a = 1.000`;
+   charge `a = 1.000`; export `a = 1.000`; grid import `a = 0.932` (CI 0.925 to
+   0.939); discharge `a = 0.976` (CI 0.964 to 0.985); all four input constants `c = 0`,
+   and both output constants `c_o = 0`, at the bound in every resample, with a
+   residual identical to the fit without them. The PV, charge and export factors sit at the bound in every resample, the grid
+   import and discharge factors in none. Without factors on the outputs the fit is
+   the same (0.932 and 0.976), and an unconstrained fit, which cost 5.0 % less in
+   residual, gave values the human regards as physically impossible (string 1
+   `a = 1.21`, string 2 `a = 0.945` with `c = −13.3 W`, discharge `c = −4.5 W`).
+   The constants at 0 mean the standby as a virtual output explains the constant
+   losses within the data.
+
+   *What the data identify.* The balance measures the product of an input's and an
+   output's factor: grid import to charge 0.932, discharge to export 0.976, PV to
+   charge and to export about 1. The split between the two sides comes from the PV
+   pairs and the bounds: pinning the charge factor at 0.97 (`b = 1.03`) forces the
+   grid import factor to 0.961 and costs 4.1 % in residual; pinning it at 0.93
+   forces 0.999 and costs 9.8 %; pinning the export factor at 0.97 forces the
+   discharge factor to 1.000 and costs 2.6 %. Because PV is bounded at 1 and pairs
+   with both outputs, the outputs come out lossless and the whole loss sits on the
+   grid import and the discharge. If the offset removes more PV than the
+   toggling (decision 6 puts the live offset at about the plateau mean), part of a
+   PV loss is hidden and the split is less certain.
+   Strings 3 and 4 are not identified. The strings share one output and are
+   identified only through slots in which they differ: of 943 slots with two or
+   more strings active, a string is active alone in 13 (string 1), 66 (2), 141 (3)
+   and 66 (4) slots.
+
+   The measured efficiencies of ADR-023 are **not** used as a reference: the human
+   does not rely on them, because they show values above 100 % that are not
+   physically explainable. The fit stands on its own. Regressing the output on the
+   inputs, the inputs on the output, or weighting for noise on both sides was
+   evaluated on the isolated flows of the fixture and made no measurable
+   difference to the reliability (the factor moved by at most 0.012, about one
+   interval width); the weighting is therefore not a decision of this ADR.
+1. **The gate is the mode, the offset percentile is a site parameter**
+   *(human, 2026-12-13 and 2026-12-14: the percentiles that fit this BMS are
+   probably wrong for another site; the gate comes from the maximum entry of the
+   histogram; the offset was evaluated on live data)*. Both levels are observed,
+   not fitted. Searching a percentile together with a second parameter was not
+   identifiable on the fixture (a flat ridge) and overfit out of sample.
+   - The **gate is the modal bin, not a percentile** *(human, 2026-12-14)*. The
+     per-slot maxima of a toggling string pile up at its ceiling; the most frequent
+     1 W bin is the ceiling, and it does not depend on a tolerance. A percentile did
+     not work: about 8 % of the silent slots (smoothing at the edge of a real
+     flow) hold a real reading above the ceiling, so the p95 of the maxima lands
+     in that tail (19 W against a ceiling of 17 W and 16 W, live), whereas the mode
+     is stable.
+   - The **offset percentile `d` is the one site parameter**, default 20, on the
+     per-slot **means** (decision 2). Each day Effy
+     scores a grid of candidates walk-forward: for each candidate the levels and
+     the balance fit of decision 5 come from the days before, and the residual is
+     measured on the day, in all slots with a PV reading or a BMS input, noise-only
+     slots included, so that a level that is too low pays for the noise it lets
+     through. The unconstrained fit of each PV string, `a` near 1 and `c` near 0,
+     is evaluated for the score but not published (decision 5). The scores go onto
+     the diagnostic sensor of decision 5.
+
+   Effy **reports** the best-scoring candidate; the `d` in use is the setting
+   *(human, 2026-12-14)*. What is applied automatically is the noise-deducted series:
+   it is applied to the effective series, and to everything that reads it, only
+   when the switch of decision 8 is on, and that switch is off by default.
+
+   **Live evidence, 2026-12-14** (the human's recorder, 28 days, 7,833 slots, 2,221
+   silent; the recorder holds `mean`, `min` and `max` per 5-minute slot, not raw
+   states, so the noise-deducted values are proxies: a slot with `max` at or below
+   the gate is 0, a slot with `min` above the gate is its `mean` less the offset,
+   a mixed slot its `mean` less the plateau mean). The strings toggle between 0 W
+   and an integer ceiling, and a slot that carries real power has its `min`
+   above the ceiling:
+
+   | String | Gate (modal bin) | Share of awake silent slots | Offset p20 of means | Mode of means |
+   |---|---|---|---|---|
+   | 1 | 17 W | 569 of 614 | 12.5 W | 13 W |
+   | 2 | 16 W | 568 of 627 | 12.2 W | 14 W |
+   | 3 | 10 W | 617 of 626 | 7.8 W | 9 W |
+   | 4 | 10 W | 563 of 568 | 7.9 W | 9 W |
+
+   Gate only does not close the balance. In the slots where only PV feeds the
+   outputs (`charge + export = s · ΣPV + c`, 226 slots):
+
+   | Rule | Slope `s` (95 % CI) | `c` | PV sum | Output sum |
+   |---|---|---|---|---|
+   | raw readings | 0.90 (0.77 to 0.95) | −27 W | 1.97 kWh | 1.13 kWh |
+   | gate only | 0.78 (0.64 to 0.85) | −3 W | 1.45 kWh | 1.07 kWh |
+   | gate, offset p20 of the means | 0.91 (0.77 to 0.995) | +7 W | 1.03 kWh | 1.07 kWh |
+   | gate, offset mode of the means | 0.93 (0.79 to 1.00) | +9 W | 0.98 kWh | 1.07 kWh |
+   | gate, offset p20 of the maxima | 0.96 (0.80 to 1.04) | +12 W | 0.89 kWh | 1.07 kWh |
+
+   Gate only leaves about a third of the PV energy without a destination; the
+   offset closes it, and the p20 of the maxima, which sits at the gate, over-deducts.
+   In the full bounded fit of decision 5, gate only gives `a` of 0.50 (CI 0.39 to
+   0.72) for string 1; with the offset, strings 1 and 2 sit at `a = 1` with all
+   constants 0, as on the fixture. The offset is therefore kept, although the
+   diagram shows a reading continuous at the ceiling: about 12 W of a string's
+   reading does not reach the outputs. All variants differ by about 1 % in the
+   residual of the full fit (dominated by high-power grid and battery slots), so
+   the pair of tests above, not the residual, carries this. String 4 is not
+   identified. The p95 of the maxima, `g` of the earlier draft, is rejected by the
+   mode (above).
+
+   **Evidence on the fixture.** The fixture holds only 5-minute means, so the levels
+   are percentiles of the silent-slot means. *Cross-validation, four folds of days,
+   levels from three folds, scored on the fourth:* the residual in the PV-affected
+   slots is lowest from p10 to p40 (p20: 77 k, p50: 84 k, p75: 89 k, p90: 92 k,
+   p95: 117 k, p99: 215 k); the best percentile of the four held-out folds is p10,
+   p20, p20, p10. At p20 the unconstrained PV-only fit gives `a` of 1.04 and 1.02
+   and `c` of +0.9 and −0.8 W, against `c` of −3.9 and −5.9 W at p95 and −5.8 and
+   −6.9 W at the screenshot's ceiling of 17.5 W: a single level at p95 over-deducts.
+   *Walk-forward, days 8 to 28, 27 candidate pairs, each day from earlier days
+   only:* the earlier default pair (gate p95, deduction p20) ranks 4th (53 k against 51 k
+   for the best, a single level at p20) and lies within 3 to 7 % of the best in
+   each of three periods; offset percentiles p10 to p30 score 53 to 55 k, p50
+   59 k, p95 70 k. A single level at p20 scores best but lets the toggling through
+   (PV share 14.3 % against 9.7 to 10.2 %), so the residual alone cannot judge the gate.
+
+   | Variant (28 days, equal rule) | Residual | `c` string 1 / 2 | Eff. PV | Loss | PV share |
+   |---|---|---|---|---|---|
+   | one level at the live ceiling | 127 k | −5.8 / −6.9 W | 2.68 kWh | 7.96 kWh | 8.9 % |
+   | one level at p95 | 108 k | −3.9 / −5.9 W | 2.85 kWh | 8.04 kWh | 9.3 % |
+   | one level at p20 | 77 k | +0.9 / −0.8 W | 3.89 kWh | 9.41 kWh | 14.3 % |
+   | gate at the live ceiling, deduct p20 | 80 k | −0.6 / −1.0 W | 3.28 kWh | 8.34 kWh | 9.7 % |
+   | gate at p95, deduct p20 | 80 k | −0.2 / −1.4 W | 3.33 kWh | 8.41 kWh | 10.2 % |
+
+   The fixture cannot test the noise level gate taken from raw maxima or the rule on
+   live readings.
+1. **The noise logic always runs, and the noise-deducted series is live**
+   *(human; the schedule human, 2026-12-14)*. Whatever the switch says, Effy
+   calculates the noise levels and the loss fit and always writes a
+   **noise-deducted series** per PV input
+   (entity `sensor.effy_<slug>_noise_deducted`, W), on the schedule of decision 3:
+   with the switch off the levels are refitted daily until 28 days are available,
+   with it on they change only on Re-calculate History. The series needs only the two noise
+   levels and the current raw reading: a live reading at or below the noise level gate
+   is 0, above it `reading − noise level offset`. The HA recorder writes the
+   statistics of that entity, but Effy calculates the live slot means itself from
+   its own 5-minute short-term cache, with the same code as the past, because the
+   recorder compiles late and not at all if it is disabled *(human, as proposed)*.
+   For the past, if Effy's noise-deducted series covers the whole configured
+   history window, Effy uses it. If not, it reads the raw states of the PV sensor that the recorder still holds, gates and
+   deducts every reading, aggregates it per slot (time-weighted, because states
+   are change events) and pushes the 5-minute means into its history as a one-time
+   write *(human, 2026-12-14)*. A fresh install runs this discovery and write once
+   by itself, from whatever the recorder holds, which will most probably not fill the
+   window; until then a PV input without levels has its source reading as
+   noise-deducted value *(human, as proposed)*. Before the recorder's
+   retention there is nothing to read and the smoothed series stand. This fills
+   Effy's cache and the noise-deducted series only: stored effective rows change only when the human presses
+   Re-calculate History (next decision). The noise levels and the loss fit are not
+   attributes of the series; they are on the diagnostic sensor of decision 5. The
+   series serves the surplus calculation.
+1. **A switch decides what the rest of Effy reads, and the calculation deducts
+   internally** *(human)*. One switch, **off by default**, in the config flow
+   (the options flow of the config entry, `EffyOptionsFlow`, *human, 2026-12-14*;
+   working name "raw or noise-deducted"; the offset percentile `d` is set there
+   too). Off: the
+   waterfall, the Loss, the PV share, the effective PV series and sum, the PV
+   delta integrals, the pure-slot test (ADR-023) and the standby activity test
+   (ADR-018) read the smoothed series, as today; no existing series changes. On:
+   the same consumers apply the rule of decision 4 **internally**, with the
+   noise levels, to the smoothed value of every slot they compute. They
+   do not read the stored noise-deducted series, need no stored row and no
+   fallback, and there is no step at the deployment date. Saving the switch
+   starts no recalculation (as ADR-027).
+1. **History follows the existing mechanism** *(proposed; falls out of ADR-024 and
+   ADR-027, no new code)*. With the switch on, slots computed from then on are
+   written noise-deducted; no PV delta is booked for them, because they have no
+   old stored value. Stored slots change only when the human presses
+   Re-calculate History; the run then computes each PV delta from the old stored
+   values (ADR-027 decision 1) and books the difference once, a negative step in
+   the PV delta integrals. Not pressing the button leaves the history as it is,
+   which the human judged sufficient.
+1. **ADR-023 decision 4 is amended** *(human, as proposed)*: with the switch on,
+   the purity test uses the noise-deducted PV value; with it off, no tolerance, as
+   today.
+1. **Terms** *(human, as proposed)*. *noise level gate*, *noise level offset*, *silent slot* (glossary,
+   shared with the standby logic),
+   *loss factor* (aᵢ for an input, a_o for an output), *constant loss (cᵢ)*, *virtual output*, *noise-deducted series*, *noise-deducted value*, and
+   *source reading* for what the user's sensor reports.
+
+## Consequences
+
+- **Pro:** with the switch on, the Loss figure and the PV share stop counting the
+  toggling of idle strings, and the effective PV sum is closer to what the panels
+  produce.
+- **Pro:** the noise-deducted PV is a clean input for a surplus calculation, with
+  the switch on or off.
+- **Pro:** with the switch off (the default) nothing existing changes, so the
+  statements of ADR-018 decision 7, ADR-019 decision 2 and ADR-023 decision 12
+  that the loss model and the existing series stay unchanged, and the regression
+  test that asserts it, still hold for the default. They must say "with the
+  switch off".
+- **Pro:** the calculation does not depend on the stored noise-deducted series; no
+  fallback rule and no step at the deployment date.
+- **Con:** the offset percentile is a site parameter, and the gate is learned from
+  the data of the site. A wrong pair
+  lets phantom PV through or removes real PV, and only the live system can say
+  which; this ADR provides the evaluation (decision 6), not the numbers.
+- **Con:** with no minimum number of readings, the first noise levels rest on
+  whatever silent readings exist, and a level learned from few readings can be too
+  low (toggling leaks through as PV) or too high (real PV hidden). The daily fit
+  refines it while the switch is off, and the default-off switch protects the rest
+  of Effy meanwhile. With the switch on, a level learned from a partial window
+  stays until the next Re-calculate History.
+- **Pro:** the fit shows, without relying on the ADR-023 efficiencies, that the
+  standby explains the constant losses within the data, and the bounds show where
+  the model is stretched (both PV strings, the charge and the export at `a = 1`).
+- **Con:** more estimates to explain and to publish (inputs and outputs), most
+  of them with wide intervals on 28 days of data.
+- **Con:** with the switch on, pressing Re-calculate History books one negative
+  step in the PV delta integrals.
+
+## Not shown by the evidence
+
+- One system, one 28-day window in November and December, real PV only up to
+  about 135 W in the balance slots. Summer behaviour and any temperature drift
+  of the noise level are untested.
+- The fixture holds only 5-minute means. The loss fit is tested on it with the p95
+  of the means as noise level and, as a proxy for the noise level gate, with the
+  screenshot's ceilings (unchanged: `a` of 1, 1, 0.932 and 0.976, all `c` 0, on
+  6,340 slots); the toggling, the smooth real signal above the ceiling and the raw
+  ceilings rest on one screenshot (one morning), and the live noise levels
+  themselves are not tested numerically.
+- On the fixture both PV strings sit at the bound `a = 1` and all constants at 0;
+  the unconstrained fit gives values the human regards as impossible, and the
+  constraints cost 5 % in residual. That suggests a p95 deduction removes
+  more than the toggling (decision 6), but the data do not separate it from a
+  lossless PV input.
+- Strings 3 and 4 are not identified by the per-input fit; the one output they
+  share with strings 1 and 2 hides them.
+- The standby is a constant 1.7 to 1.8 W in the fixture, so the virtual output is
+  only as good as the ADR-018 standby; the split of the standby between PV and BMS
+  when PV is active (ADR-018) is not modelled. Slots at or below the counter
+  resolution stay in the fit with their quantization noise. The heating bursts of
+  the fixture were found here from the raw discharge counter with the ADR-018
+  band; Effy uses its own drain machine.
+- The percentiles and the walk-forward evaluation are tested on one site; the
+  offset percentile that fits this BMS is not expected to fit another, and the
+  modal gate is tested on one BMS whose strings toggle between 0 W and an integer
+  ceiling.
+- The live evidence of decision 6 uses the recorder's `mean`, `min` and `max`, not
+  raw states: the noise-deducted values are proxies (the mixed slots in
+  particular), the PV-only test rests on 226 slots, heating bursts were not
+  excluded from it, and the walk-forward scoring and the gate from raw maxima of
+  the real implementation are not tested numerically.
+- Learning the noise levels from very few silent readings (decision 2) is not
+  tested; the fixture has 280 to 395 per string, the live recorder 568 to 627
+  awake silent slots over 28 days.
+
+## Open questions
+
+All questions of the grill sessions of 2026-12-11 to 2026-12-14 are answered and
+recorded in the decisions above; nothing is left open. Raised separately, not part
+of this ADR and not drafted: whether the equal absolute loss allocation of ADR-001
+is still needed once the noise is removed; the allocation table in the Context is
+only the input for that question.

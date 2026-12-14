@@ -84,6 +84,15 @@ Conversion loss
 
 **Active input**: An active sensor that is an input.
 
+**Silent slot**: A slot in which no output has flow and the EPS sensor is
+silent, judged on the derived series, plus a condition on the source that the
+logic looks at. The source differs by use. For the standby logic the source is
+the BMS inputs (discharge, grid import): exactly one of them has flow and no PV
+input is active, and a span of such slots is a drain interval. For the noise
+logic the source is the PV inputs: their raw readings are what is examined, and
+at most one BMS input has flow. A slot in which nothing moves is silent with no
+input. _Avoid_: Quiet slot
+
 **Waterfall distribution**: The rule that gives every active input an equal loss
 share and passes any share an input cannot carry on to the others.
 
@@ -187,6 +196,18 @@ the loss is distributed (`effy_*_power`).
 
 **Smoothed series**: A power-family input with short gaps bridged by
 interpolation (`effy_*_smoothed`). _Avoid_: Smoothing (for redistribution)
+
+**Noise level gate**: Per PV input, the most frequent value (the modal 1 W bin)
+of the maxima of its raw readings per silent slot in which the input is awake,
+heating bursts excluded. A reading at or below it counts as 0.
+
+**Noise level offset**: Per PV input, a percentile (a setting, default 20) of
+the means of its raw readings per slot, over the same slots as the noise level
+gate. It is deducted from a reading above the noise level gate.
+
+**Noise-deducted series**: A PV input's raw readings with the noise level gate
+applied first and the noise level offset deducted after
+(`effy_*_noise_deducted`), aggregated per slot. _Avoid_: Noise-reduced series
 
 **Redistribution**: Spreading one jump's energy over the time it took to
 accumulate, so a low-resolution counter yields a smooth power instead of spikes.
@@ -302,9 +323,10 @@ smallest step between two distinct non-zero readings seen. Neighbouring peaks
 have the same height when they differ by less than it.
 
 **Drain interval**: The span between two consecutive peaks of the same BMS input
-that have the same height, during which no other sensor is active; its power
-equivalent is one value of the standby power. A high standby is a shorter drain
-interval, not a different kind. _Avoid_: Quiet interval, idle run
+that have the same height, during which every slot is silent (see Silent slot)
+and no PV or EPS sensor is active; its power equivalent is one value of the
+standby power. A high standby is a shorter drain interval, not a different kind.
+_Avoid_: Quiet interval, idle run
 
 **Idle sensor**: An energy-family sensor that shows no jump over a stretch of
 time. _Avoid_: Idle (for the battery system)
