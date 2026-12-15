@@ -301,7 +301,8 @@ with the one the entry stored. If they differ, or none is stored (every existing
 entry once, after the update that brought these sensors), Effy runs the full
 history recalculation and the derivation in the background and stores the new
 signature last. Changing anything else (the history days, the SoC sensor and its
-limits, the noise switch and its offset percentile, the debug export) starts nothing.
+limits, the noise switch and its offset percentile, the debug export) starts
+nothing.
 
 When the PV inputs change, the two combined sensors are written again as the
 addition of the configured inputs' per-input statistics, and the per-input ones

@@ -8,7 +8,8 @@
 - **Dependencies:** \[TASK-0060-loss-fit-pure-solver,
   TASK-0054-learn-and-keep-noise-levels\]. Shares `coordinator.py`, `history.py`
   and `storage.py`.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

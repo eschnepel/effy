@@ -6,7 +6,8 @@
   recalculation)\]
 - **Dependencies:** none. Shares `config_flow.py`, `inputs.py`, `const.py`, the
   translations and `README.md` with the other option tasks.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Implemented 2026-12-15.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Implemented 2026-12-15.
 
 ## Goal
 
