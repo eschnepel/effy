@@ -367,3 +367,33 @@ the system's grid counters.
 `config_flow.py`, `inputs.py`, `history.py`, `coordinator.py`, `sensor.py`,
 `calculation.py`, the translations), then TASK-0045f and TASK-0045g of CAP-13,
 which publish and document them.
+
+## CAP-16 — PV noise: noise levels, the noise-deducted series and the loss fit *(proposed 2026-12-14 from the accepted ADR-030; Gate 1 and Gate 2 approved by the human 2026-12-15 after review; tasks not started)*
+
+**What the user sees:** each PV string that has no real power toggles between 0
+W and a ceiling, which inflates the Loss and the effective PV. Effy learns, per
+PV input, a **noise level gate** and a **noise level offset**, and shows a
+**noise-deducted series** `sensor.effy_<slug>_noise_deducted` per input, always.
+One option, **off by default**, makes the rest of Effy (the waterfall, Loss, PV
+share, effective PV, PV delta integrals, the pure-slot and standby activity
+tests) read the noise-deducted values; another sets the offset percentile `d`
+(default 20). A diagnostic sensor `sensor.effy_loss_fit` shows the measured loss
+factor and constant loss of every input and output, with intervals, the noise
+levels and the histogram they come from. Nothing is applied from the fit.
+
+**End-to-end demonstration:** on the curated fixture with the switch off every
+existing value is as before; with it on and Re-calculate History pressed, the
+Loss falls to about half and the PV share to 9 to 10 %; the fit gives PV, charge
+and export `a = 1`, grid import 0.932 and discharge 0.976, all `c = 0`.
+
+**Scope (in):** `TASK-0052` (pure levels), `TASK-0053` (options), `TASK-0054`
+(learn and keep the levels), `TASK-0055` and `TASK-0056` (the series, live and
+past), `TASK-0057` to `TASK-0059` (the switch: waterfall, purity and activity
+tests, the button), `TASK-0060` to `TASK-0063` (the loss fit and the scoring of
+`d`), `TASK-0064` (acceptance, documentation). **Scope (out):** replacing the
+ADR-023 efficiency estimators by the fit; the surplus calculation; the EPS input
+and the additional sensors; whether the equal absolute loss allocation of
+ADR-001 is still needed (raised separately in ADR-030).
+
+**Order:** see the CAP-16 note under the task table of `tasks/INDEX.md`; three
+chains (series, switch, fit) share only the start. TASK-0060 adds numpy.
