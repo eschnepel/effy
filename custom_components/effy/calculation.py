@@ -23,7 +23,7 @@ Algorithm (full rationale in ADR-001):
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Literal
@@ -1049,6 +1049,23 @@ class DrainState:
     # The estimate held before a history rebuild. Until the replay has an estimate of its own
     # it judges the intervals instead (ADR-018 Amendment 2026-12-09). Never saved or restored.
     reference: float | None = None
+    # The intervals ADR-018 discarded as a burst, in the order they were confirmed. A reader
+    # that must leave them out (the noise levels, ADR-030) takes them from the replayed
+    # state with ``drain_burst_slots``. Never saved or restored.
+    bursts: tuple[DrainInterval, ...] = ()
+
+
+def drain_burst_slots(state: DrainState) -> frozenset[datetime]:
+    """The starts of the slots covered by an interval that was discarded as a burst: every
+    slot from the one of its first peak to the one of its second peak."""
+    slots: set[datetime] = set()
+    for interval in state.bursts:
+        current = _slot_aligned(interval.t1, _DRAIN_SLOT)
+        last = _slot_aligned(interval.t2, _DRAIN_SLOT)
+        while current <= last:
+            slots.add(current)
+            current += _DRAIN_SLOT
+    return frozenset(slots)
 
 
 def energy_drain_events(
@@ -1209,7 +1226,7 @@ def _drain_confirm(state: DrainState, interval: DrainInterval, slot: datetime) -
         return state
     basis = state.estimate if state.estimate is not None else state.reference
     if basis is not None and abs(interval.power_w - basis) > DRAIN_PLAUSIBLE_BAND * basis:
-        return state
+        return replace(state, bursts=(*state.bursts, interval))
     estimate = (
         interval.power_w
         if state.estimate is None
@@ -1400,6 +1417,125 @@ def drain_keep_estimate(rebuilt: DrainState, previous: DrainState | None) -> Dra
         last_end=previous.last_end,
         last_source=previous.last_source,
     )
+
+
+# ---------------------------------------------------------------------------
+# PV noise levels (ADR-030 decisions 1, 2 and 4)
+# ---------------------------------------------------------------------------
+# A PV string with no real power toggles between 0 W and a raw ceiling. Per string two
+# noise levels are learned from the raw readings of the awake silent slots: the gate (the
+# ceiling) and the offset (what the toggling averages to). Pure functions, no clock; the
+# per-slot maximum and mean of the raw readings are the caller's to supply.
+
+# Percentile ``d`` of the noise level offset when the setting does not say (ADR-030 D2).
+NOISE_DEFAULT_PERCENTILE = 20.0
+# 1 W bins, the first one (0, 1] W, up to this edge; a maximum above it is in the overflow bin.
+NOISE_HISTOGRAM_MAX_W = 60
+
+
+@dataclass(frozen=True)
+class NoiseLevels:
+    """The two noise levels of one PV input, in its own unit."""
+
+    gate: float
+    offset: float
+
+
+def noise_silent_slot(
+    active: frozenset[str] | None,
+    bms_inputs: Collection[str],
+    outputs: Collection[str],
+    eps_sensor: str | None,
+) -> bool:
+    """Whether a slot is silent for the noise logic (glossary: silent slot), judged on the
+    derived series: no output has flow, the EPS sensor is silent and at most one BMS input
+    has flow. ``active`` holds the source entity IDs with flow in the slot (the PV inputs
+    are the ones examined, so they are not asked); ``None`` is a slot that is not known,
+    which is never silent. The standby logic's test (exactly one BMS input, no PV input
+    active) is a different one."""
+    if active is None:
+        return False
+    if any(source in active for source in outputs) or (
+        eps_sensor is not None and eps_sensor in active
+    ):
+        return False
+    return sum(1 for source in bms_inputs if source in active) <= 1
+
+
+def noise_silent_slots(
+    activity: DrainActivity,
+    bms_inputs: Collection[str],
+    outputs: Collection[str],
+    eps_sensor: str | None,
+    bursts: Collection[datetime] = (),
+) -> frozenset[datetime]:
+    """The slots of ``activity`` that are silent for the noise logic and not covered by a
+    heating burst (``drain_burst_slots`` of the replayed standby machine, ADR-018)."""
+    excluded = frozenset(bursts)
+    return frozenset(
+        slot
+        for slot, active in activity.items()
+        if slot not in excluded and noise_silent_slot(active, bms_inputs, outputs, eps_sensor)
+    )
+
+
+def noise_histogram(maxima: Iterable[float]) -> tuple[int, ...]:
+    """The counts of the per-slot maxima (of the awake silent slots) in 1 W bins: index ``k``
+    holds the maxima in ``(k - 1, k]`` W for ``k`` from 1 to ``NOISE_HISTOGRAM_MAX_W``, index
+    0 a maximum of exactly 0 W (the string was asleep, so it has none when the caller filters),
+    and the last index the maxima above ``NOISE_HISTOGRAM_MAX_W``."""
+    counts = [0] * (NOISE_HISTOGRAM_MAX_W + 2)
+    for value in maxima:
+        index = min(max(math.ceil(value), 0), NOISE_HISTOGRAM_MAX_W + 1)
+        counts[index] += 1
+    return tuple(counts)
+
+
+def noise_gate(histogram: Sequence[int]) -> float | None:
+    """The noise level gate: the upper edge of the 1 W bin with the highest count, a tie
+    going to the higher bin. The overflow bin has no edge and is not a candidate; ``None``
+    when no other bin holds a count."""
+    best: int | None = None
+    for index in range(1, NOISE_HISTOGRAM_MAX_W + 1):
+        if histogram[index] > 0 and (best is None or histogram[index] >= histogram[best]):
+            best = index
+    return None if best is None else float(best)
+
+
+def percentile(values: Sequence[float], d: float) -> float | None:
+    """The ``d``-th percentile (0 to 100) of ``values`` by linear interpolation between the
+    closest ranks; ``None`` for no values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * min(max(d, 0.0), 100.0) / 100.0
+    below = math.floor(position)
+    above = min(below + 1, len(ordered) - 1)
+    return ordered[below] + (ordered[above] - ordered[below]) * (position - below)
+
+
+def noise_levels(
+    slots: Iterable[tuple[float, float]], d: float = NOISE_DEFAULT_PERCENTILE
+) -> NoiseLevels | None:
+    """The noise levels of one PV input from its silent slots, heating bursts already
+    excluded by the caller: ``(maximum, mean)`` of its raw readings per slot. A slot with a
+    maximum of 0 or less is a slot where the string is asleep and does not count. The gate is
+    read from the histogram of the maxima, the offset is the ``d``-th percentile of the means.
+    ``None`` when no awake slot is left: there is no minimum number of readings."""
+    awake = [(maximum, mean) for maximum, mean in slots if maximum > 0.0]
+    gate = noise_gate(noise_histogram(maximum for maximum, _mean in awake))
+    offset = percentile([mean for _maximum, mean in awake], d)
+    if gate is None or offset is None:
+        return None
+    return NoiseLevels(gate, offset)
+
+
+def noise_deducted(reading: float, levels: NoiseLevels | None) -> float:
+    """The noise-deducted value of a raw reading: exactly 0 at or below the gate, the reading
+    less the offset above it. An input with no levels yet keeps its source reading."""
+    if levels is None:
+        return reading
+    return 0.0 if reading <= levels.gate else reading - levels.offset
 
 
 # ---------------------------------------------------------------------------

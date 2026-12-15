@@ -1,12 +1,12 @@
 # Task: Pure noise levels and the noise-deducted value
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-15)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 1, 2, 4), ADR-018 (silent slot, heating
   bursts), ADR-019 (PV inputs), ADR-000 §3/§6\]
 - **Dependencies:** none. Shares `calculation.py` with TASK-0060.
 - **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
-  approved by the human on 2026-12-15 after review. Not started.
+  approved by the human on 2026-12-15 after review. Implemented 2026-12-15.
 
 ## Goal
 
