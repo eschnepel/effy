@@ -138,9 +138,9 @@ Agent's)*:
   raw series needs only the two noise levels and the current raw reading; the HA
   recorder writes the short-term and long-term statistics.
 - **When the levels are refitted** *(human, 2026-12-14)*: with the switch off,
-  once a day, together with a push of the noise-deducted series, until 28 days
-  are available; once the switch is on, the levels freeze and are recalculated
-  only on Re-calculate History (decisions 3 and 7).
+  once a day, together with a push of the noise-deducted series, until the
+  history days are available; once the switch is on, the levels freeze and are
+  recalculated only on Re-calculate History (decisions 3 and 7).
 - **Effectiveness fit:** take all derived power series, the PV noise-deducted
   series and a virtual standby output, and fit on all slots, silent and
   non-silent, excluding heating bursts. Fit `a` and `c` per series (not for the
@@ -156,39 +156,40 @@ Agent's)*:
 
 1. **Two noise levels per PV input** *(human, 2026-12-13 and 2026-12-14)*. A
    string with no real power toggles between 0 W and a raw ceiling. Effy learns,
-   per PV input, over a rolling 28-day window, from the **silent slots** (see
-   above; heating-burst slots excluded) in which the string is awake, two
-   **noise levels**: the **noise level gate**, the modal 1 W bin of the maxima
-   of the raw readings per slot (the ceiling; a bin has the upper edge as its
-   value, and a tie goes to the higher bin), and the **noise level offset**, the
-   `d`-th percentile of the per-slot means of the raw readings. `d` is the only
-   parameter of the site (an option in the config flow, next to the switch of
-   decision 8); its default is 20 (decision 6). There is no gate percentile. The
-   levels are stored **per config entry** with the date of the last discovery,
-   and are applied to the live readings and to the noise-deducted series of the
-   calculation. The per-slot maximum and mean of the raw readings come from the
-   recorder's statistics of the PV sensor (`max`, `mean`) for as long as the
-   recorder keeps them (the human's setting is 60 days; the retention setting is
-   the HA user's responsibility, and only long-term statistics, hourly, survive
-   it). The fixture holds only means: their p95 is 16.0 / 16.1 / 8.7 / 8.9 W and
-   their p20 12.3 / 11.6 / 4.9 / 7.2 W; the live recorder gives gates of 17 / 16
-   / 10 / 10 W and offsets (p20 of the means) of 12.5 / 12.2 / 7.8 / 7.9 W.
-   **There is no minimum number of readings: Effy takes what is available.** An
-   input with no silent reading has no noise levels yet, and its noise-deducted
-   value equals its source reading.
+   per PV input, over a rolling window of the **history days** (the setting,
+   default 28), from the **silent slots** (see above; heating-burst slots
+   excluded) in which the string is awake, two **noise levels**: the **noise
+   level gate**, the modal 1 W bin of the maxima of the raw readings per slot
+   (the ceiling; a bin has the upper edge as its value, and a tie goes to the
+   higher bin), and the **noise level offset**, the `d`-th percentile of the
+   per-slot means of the raw readings. `d` is the only parameter of the site (an
+   option in the config flow, next to the switch of decision 8); its default is
+   20 (decision 6). There is no gate percentile. The levels are stored **per
+   config entry** with the date of the last discovery, and are applied to the
+   live readings and to the noise-deducted series of the calculation. The
+   per-slot maximum and mean of the raw readings come from the recorder's
+   statistics of the PV sensor (`max`, `mean`) for as long as the recorder keeps
+   them (the human's setting is 60 days; the retention setting is the HA user's
+   responsibility, and only long-term statistics, hourly, survive it). The
+   fixture holds only means: their p95 is 16.0 / 16.1 / 8.7 / 8.9 W and their
+   p20 12.3 / 11.6 / 4.9 / 7.2 W; the live recorder gives gates of 17 / 16 / 10
+   / 10 W and offsets (p20 of the means) of 12.5 / 12.2 / 7.8 / 7.9 W. **There
+   is no minimum number of readings: Effy takes what is available.** An input
+   with no silent reading has no noise levels yet, and its noise-deducted value
+   equals its source reading.
 
 1. **Daily fit while the switch is off, frozen once it is on** *(human,
-   2026-12-14)*. With the switch off (decision 8) and fewer than 28 days
-   available, both noise levels are refitted once a day from the days available,
-   and the noise-deducted series is pushed for the whole available window, so it
-   stays consistent with the current levels; the push touches only
+   2026-12-14)*. With the switch off (decision 8) and fewer than the history
+   days available, both noise levels are refitted once a day from the days
+   available, and the noise-deducted series is pushed for the whole available
+   window, so it stays consistent with the current levels; the push touches only
    `sensor.effy_<slug>_noise_deducted` and nothing that Effy computes while the
-   switch is off. When the window reaches 28 days with the switch still off, the
-   daily refit stops and the levels stay until Re-calculate History. When the
-   switch is turned on, at any fill level, the levels freeze at their current
-   values; from then on they change only when the human presses Re-calculate
-   History, so the effective energy counters get no new noise. A level learned
-   from a partial window stays until that recalculation.
+   switch is off. When the window reaches the history days with the switch still
+   off, the daily refit stops and the levels stay until Re-calculate History.
+   When the switch is turned on, at any fill level, the levels freeze at their
+   current values; from then on they change only when the human presses
+   Re-calculate History, so the effective energy counters get no new noise. A
+   level learned from a partial window stays until that recalculation.
 
 1. **Gate, then deduct, per string** *(human: two live levels; the rule is
    proposed from the test of decision 6)*. A reading at or below the noise level
@@ -406,28 +407,28 @@ Agent's)*:
    calculates the noise levels and the loss fit and always writes a
    **noise-deducted series** per PV input (entity
    `sensor.effy_<slug>_noise_deducted`, W), on the schedule of decision 3: with
-   the switch off the levels are refitted daily until 28 days are available,
-   with it on they change only on Re-calculate History. The series needs only
-   the two noise levels and the current raw reading: a live reading at or below
-   the noise level gate is 0, above it `reading − noise level offset`. The HA
-   recorder writes the statistics of that entity, but Effy calculates the live
-   slot means itself from its own 5-minute short-term cache, with the same code
-   as the past, because the recorder compiles late and not at all if it is
-   disabled *(human, as proposed)*. For the past, if Effy's noise-deducted
-   series covers the whole configured history window, Effy uses it. If not, it
-   reads the raw states of the PV sensor that the recorder still holds, gates
-   and deducts every reading, aggregates it per slot (time-weighted, because
-   states are change events) and pushes the 5-minute means into its history as a
-   one-time write *(human, 2026-12-14)*. A fresh install runs this discovery and
-   write once by itself, from whatever the recorder holds, which will most
-   probably not fill the window; until then a PV input without levels has its
-   source reading as noise-deducted value *(human, as proposed)*. Before the
-   recorder's retention there is nothing to read and the smoothed series stand.
-   This fills Effy's cache and the noise-deducted series only: stored effective
-   rows change only when the human presses Re-calculate History (next decision).
-   The noise levels and the loss fit are not attributes of the series; they are
-   on the diagnostic sensor of decision 5. The series serves the surplus
-   calculation.
+   the switch off the levels are refitted daily until the history days are
+   available, with it on they change only on Re-calculate History. The series
+   needs only the two noise levels and the current raw reading: a live reading
+   at or below the noise level gate is 0, above it
+   `reading − noise level offset`. The HA recorder writes the statistics of that
+   entity, but Effy calculates the live slot means itself from its own 5-minute
+   short-term cache, with the same code as the past, because the recorder
+   compiles late and not at all if it is disabled *(human, as proposed)*. For
+   the past, if Effy's noise-deducted series covers the whole configured history
+   window, Effy uses it. If not, it reads the raw states of the PV sensor that
+   the recorder still holds, gates and deducts every reading, aggregates it per
+   slot (time-weighted, because states are change events) and pushes the
+   5-minute means into its history as a one-time write *(human, 2026-12-14)*. A
+   fresh install runs this discovery and write once by itself, from whatever the
+   recorder holds, which will most probably not fill the window; until then a PV
+   input without levels has its source reading as noise-deducted value *(human,
+   as proposed)*. Before the recorder's retention there is nothing to read and
+   the smoothed series stand. This fills Effy's cache and the noise-deducted
+   series only: stored effective rows change only when the human presses
+   Re-calculate History (next decision). The noise levels and the loss fit are
+   not attributes of the series; they are on the diagnostic sensor of decision
+   5\. The series serves the surplus calculation.
 
 1. **A switch decides what the rest of Effy reads, and the calculation deducts
    internally** *(human)*. One switch, **off by default**, in the config flow
