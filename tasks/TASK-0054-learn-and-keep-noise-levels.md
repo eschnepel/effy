@@ -7,7 +7,8 @@
 - **Dependencies:** \[TASK-0052-pv-noise-levels-pure,
   TASK-0053-noise-switch-and-offset-percentile-options\]. Shares
   `coordinator.py`, `history.py` and `storage.py` with the later CAP-16 tasks.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

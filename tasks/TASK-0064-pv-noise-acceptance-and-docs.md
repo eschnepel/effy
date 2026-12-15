@@ -8,7 +8,8 @@
   TASK-0058-switch-on-purity-and-standby-activity,
   TASK-0059-recalculate-history-with-switch-on,
   TASK-0063-walk-forward-offset-scoring\]. Shares `README.md` and the ADR texts.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

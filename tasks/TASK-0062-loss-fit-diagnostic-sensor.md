@@ -6,7 +6,8 @@
   contract)\]
 - **Dependencies:** [TASK-0061-loss-fit-feed-restore-and-rebuild]. Shares
   `sensor.py`, `catalog.py`, `effy_exports.py` and the translations.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

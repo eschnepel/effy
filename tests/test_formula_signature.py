@@ -116,6 +116,8 @@ class TestFormulaSignature:
             {_const.CONF_MIN_SOC_SENSOR: "sensor.other_min_soc"},
             {_const.CONF_MAX_SOC_SENSOR: None},
             {_const.CONF_DEBUG_EXPORT: True},
+            {_const.CONF_PV_NOISE_DEDUCTION: True},  # TASK-0053
+            {_const.CONF_NOISE_OFFSET_PERCENTILE: 35},
         ],
     )
     def test_the_other_options_do_not_change_it(self, change: dict[str, Any]) -> None:

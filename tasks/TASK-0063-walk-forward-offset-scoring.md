@@ -5,7 +5,8 @@
 - **Related ADRs:** [ADR-030 (decision 6)]
 - **Dependencies:** [TASK-0062-loss-fit-diagnostic-sensor]. Shares
   `calculation.py`, `coordinator.py` and `sensor.py`.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

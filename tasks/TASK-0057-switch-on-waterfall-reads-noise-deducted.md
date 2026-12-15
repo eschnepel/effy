@@ -7,7 +7,8 @@
 - **Dependencies:** [TASK-0054-learn-and-keep-noise-levels]. Shares
   `history.py`, `coordinator.py` and `calculation.py` with TASK-0058 and
   TASK-0059.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

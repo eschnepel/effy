@@ -97,6 +97,8 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in % (a sensor, number or input_number entity); the global battery efficiency and the calculated battery capacity only count the SoC bands inside this range | – |
 | **Installed capacity sensor** | Optional, needs the SoC sensor: the BMS's installed battery capacity in any unit (a sensor, number or input_number entity). Only its changes are used: when battery modules are added or removed, the calculated battery capacity is adjusted instead of waiting for the old measurements to fade | – |
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
+| **Deduct the PV noise** | One switch for the whole of Effy, "raw or noise-deducted" (ADR-030): off, Effy works with the raw PV readings; on, with the noise-deducted ones. The switch only exists as an option so far: nothing reads it yet. Changing it starts no recalculation | off |
+| **Noise level offset percentile** | The percentile `d` of the noise level offset, a whole number from 0 to 100 (ADR-030 decision 2); a value outside the range is refused. Like the switch it starts no recalculation and nothing reads it yet | 20 |
 
 The four BMS counters are one optional picker each. At least one input in total
 is required (a PV sensor, the grid import or the discharge counter) and at least
@@ -299,7 +301,8 @@ with the one the entry stored. If they differ, or none is stored (every existing
 entry once, after the update that brought these sensors), Effy runs the full
 history recalculation and the derivation in the background and stores the new
 signature last. Changing anything else (the history days, the SoC sensor and its
-limits, the debug export) starts nothing.
+limits, the noise switch and its offset percentile, the debug export) starts
+nothing.
 
 When the PV inputs change, the two combined sensors are written again as the
 addition of the configured inputs' per-input statistics, and the per-input ones

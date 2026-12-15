@@ -23,13 +23,18 @@ from .const import (
     CONF_INSTALLED_CAPACITY_SENSOR,
     CONF_MAX_SOC_SENSOR,
     CONF_MIN_SOC_SENSOR,
+    CONF_NOISE_OFFSET_PERCENTILE,
     CONF_PV_INPUT_SENSORS,
+    CONF_PV_NOISE_DEDUCTION,
     CONF_SOC_SENSOR,
     DEFAULT_MAX_HISTORY_DAYS,
+    DEFAULT_NOISE_OFFSET_PERCENTILE,
+    DEFAULT_PV_NOISE_DEDUCTION,
     DOMAIN,
     EPS_UNITS,
     HOUSEHOLD_UNITS,
 )
+from .inputs import noise_offset_percentile, pv_noise_deduction_on
 
 # The four BMS counters, one optional picker each (ADR-023 decision 1), in the
 # order they are validated. The two outputs must have a device class (power or
@@ -57,6 +62,9 @@ _EPS_DEVICE_CLASSES = ["power"]
 # The household meter (ADR-029 decision 1): the import first, then the export. Two optional single
 # pickers of any sensor, no device class filter; the export needs the import.
 _HOUSEHOLD_KEYS = (CONF_HOUSEHOLD_IMPORT_SENSOR, CONF_HOUSEHOLD_EXPORT_SENSOR)
+# The offset percentile d is a whole number from 0 to 100 (ADR-030 decision 2).
+_PERCENTILE_MIN = 0
+_PERCENTILE_MAX = 100
 
 
 def _picker(
@@ -99,6 +107,8 @@ def _build_schema(
     debug_export: bool = False,
     household_import_sensor: str | None = None,
     household_export_sensor: str | None = None,
+    pv_noise_deduction: bool = DEFAULT_PV_NOISE_DEDUCTION,
+    noise_offset_percentile: int = DEFAULT_NOISE_OFFSET_PERCENTILE,
 ) -> vol.Schema:
     # The PV list is an optional key with a *suggested* value: a PV-less system
     # must be able to clear it. "At least one input in total" and "at least one
@@ -156,6 +166,22 @@ def _build_schema(
                 "unit_of_measurement": "days",
             }
         }
+    )
+    schema[vol.Optional(CONF_PV_NOISE_DEDUCTION, default=pv_noise_deduction)] = selector.selector(
+        {"boolean": {}}
+    )
+    schema[vol.Optional(CONF_NOISE_OFFSET_PERCENTILE, default=noise_offset_percentile)] = (
+        selector.selector(
+            {
+                "number": {
+                    "min": _PERCENTILE_MIN,
+                    "max": _PERCENTILE_MAX,
+                    "step": 1,
+                    "mode": "box",
+                    "unit_of_measurement": "%",
+                }
+            }
+        )
     )
     schema[vol.Optional(CONF_DEBUG_EXPORT, default=debug_export)] = selector.selector(
         {"boolean": {}}
@@ -247,6 +273,25 @@ def _validate_household_option(hass: Any, user_input: dict[str, Any]) -> dict[st
     return {}
 
 
+def _validate_noise_option(user_input: dict[str, Any]) -> dict[str, str]:
+    """The offset percentile ``d`` must be a whole number from 0 to 100 (ADR-030 decision 2).
+
+    The number selector enforces the range in the frontend; this re-checks it at submit time. An
+    unset value is no error: the default (20) applies.
+    """
+    value = user_input.get(CONF_NOISE_OFFSET_PERCENTILE)
+    if value is None:
+        return {}
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value != int(value)
+        or not _PERCENTILE_MIN <= value <= _PERCENTILE_MAX
+    ):
+        return {CONF_NOISE_OFFSET_PERCENTILE: "noise_offset_percentile_out_of_range"}
+    return {}
+
+
 def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str]:
     """Validate one submit of the config or the options flow (ADR-019, ADR-023).
 
@@ -319,7 +364,10 @@ def _validate_user_input(hass: Any, user_input: dict[str, Any]) -> dict[str, str
     errors = _validate_eps_option(hass, user_input)
     if errors:
         return errors
-    return _validate_household_option(hass, user_input)
+    errors = _validate_household_option(hass, user_input)
+    if errors:
+        return errors
+    return _validate_noise_option(user_input)
 
 
 def _normalised(user_input: dict[str, Any]) -> dict[str, Any]:
@@ -345,6 +393,8 @@ def _normalised(user_input: dict[str, Any]) -> dict[str, Any]:
     for key in optional:
         if user_input.get(key):
             result[key] = user_input[key]
+    if result.get(CONF_NOISE_OFFSET_PERCENTILE) is not None:
+        result[CONF_NOISE_OFFSET_PERCENTILE] = int(result[CONF_NOISE_OFFSET_PERCENTILE])
     return result
 
 
@@ -435,6 +485,8 @@ class EffyOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ignore[mis
                 debug_export=bool(current.get(CONF_DEBUG_EXPORT, False)),
                 household_import_sensor=current.get(CONF_HOUSEHOLD_IMPORT_SENSOR),
                 household_export_sensor=current.get(CONF_HOUSEHOLD_EXPORT_SENSOR),
+                pv_noise_deduction=pv_noise_deduction_on(current),
+                noise_offset_percentile=noise_offset_percentile(current),
             ),
             errors=errors,
         )

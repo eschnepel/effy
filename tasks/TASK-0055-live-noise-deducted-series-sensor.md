@@ -8,7 +8,8 @@
   TASK-0054-learn-and-keep-noise-levels\]. Shares `sensor.py`, `catalog.py`,
   `effy_exports.py`, `coordinator.py` and the translations with the other CAP-16
   sensors.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

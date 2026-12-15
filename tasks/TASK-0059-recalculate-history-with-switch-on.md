@@ -6,7 +6,8 @@
   rows), ADR-027 (PV delta of a run, derivation, hand-over)\]
 - **Dependencies:** [TASK-0057-switch-on-waterfall-reads-noise-deducted]. Shares
   `history.py`, `coordinator.py` and `button.py`.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Not started.
 
 ## Goal
 

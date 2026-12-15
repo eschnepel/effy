@@ -21,7 +21,9 @@
           "max_soc_sensor": "Maximaler-Ladezustand-Sensor (optional, die obere Grenze des BMS in %; der globale Batterie-Wirkungsgrad zählt nur Ladezustand-Bänder darunter; braucht den Ladezustand-Sensor)",
           "installed_capacity_sensor": "Installierte-Kapazität-Sensor (optional, die installierte Batteriekapazität des BMS in beliebiger Einheit; nur seine Änderungen werden genutzt, um die berechnete Batteriekapazität anzupassen, wenn Batteriemodule hinzukommen oder wegfallen; braucht den Ladezustand-Sensor)",
           "max_history_days": "Maximale Historie (Tage)",
-          "debug_export": "Bei jeder Historien-Neuberechnung einen Debug-Export schreiben (Datei in effy_debug, für einen Fehlerbericht)"
+          "debug_export": "Bei jeder Historien-Neuberechnung einen Debug-Export schreiben (Datei in effy_debug,           für einen Fehlerbericht)",
+                    "pv_noise_deduction": "PV-Rauschen von den PV-Eingängen abziehen (aus: Effy arbeitet mit den rohen PV-Werten; ein: mit den rauschbereinigten. Danach „Historie neu berechnen“ ausführen, damit es auch für die Historie gilt)",
+                    "noise_offset_percentile": "Perzentil d des Rauschpegel-Offsets (0 bis 100, ganze Zahl; welcher Anteil der Slot-Mittelwerte als abzuziehender Offset gilt)"
         }
       }
     },
@@ -37,7 +39,8 @@
       "household_export_needs_import": "Eine Hauseinspeisung braucht einen Hausbezug. Bitte auch den Hausbezug-Sensor wählen oder die Einspeisung entfernen.",
       "household_unit_not_supported": "Ein Haushaltssensor muss W, kW, Wh oder kWh melden. Bitte einen anderen Sensor wählen oder die Einheit korrigieren.",
       "soc_limit_needs_soc": "Ein Sensor für den minimalen oder maximalen Ladezustand braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen.",
-      "installed_capacity_needs_soc": "Ein Sensor für die installierte Kapazität braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen."
+      "installed_capacity_needs_soc": "Ein Sensor für die installierte Kapazität braucht den Ladezustand-Sensor. Bitte diesen auch setzen       oder jenen entfernen.",
+            "noise_offset_percentile_out_of_range": "Das Perzentil d muss eine ganze Zahl von 0 bis 100 sein."
     }
   },
   "options": {
@@ -59,7 +62,9 @@
           "max_soc_sensor": "Maximaler-Ladezustand-Sensor (optional, die obere Grenze des BMS in %; der globale Batterie-Wirkungsgrad zählt nur Ladezustand-Bänder darunter; braucht den Ladezustand-Sensor)",
           "installed_capacity_sensor": "Installierte-Kapazität-Sensor (optional, die installierte Batteriekapazität des BMS in beliebiger Einheit; nur seine Änderungen werden genutzt, um die berechnete Batteriekapazität anzupassen, wenn Batteriemodule hinzukommen oder wegfallen; braucht den Ladezustand-Sensor)",
           "max_history_days": "Maximale Historie (Tage)",
-          "debug_export": "Bei jeder Historien-Neuberechnung einen Debug-Export schreiben (Datei in effy_debug, für einen Fehlerbericht)"
+          "debug_export": "Bei jeder Historien-Neuberechnung einen Debug-Export schreiben (Datei in effy_debug,           für einen Fehlerbericht)",
+                    "pv_noise_deduction": "PV-Rauschen von den PV-Eingängen abziehen (aus: Effy arbeitet mit den rohen PV-Werten; ein: mit den rauschbereinigten. Danach „Historie neu berechnen“ ausführen, damit es auch für die Historie gilt)",
+                    "noise_offset_percentile": "Perzentil d des Rauschpegel-Offsets (0 bis 100, ganze Zahl; welcher Anteil der Slot-Mittelwerte als abzuziehender Offset gilt)"
         },
         "description": "Effektive PV-Verlustverteilung einrichten. PV-Eingänge und die vier BMS-Zähler zuordnen: Netzimport und Entladung (Eingänge), Ladung und Netzexport (Ausgänge). Mindestens ein Eingang und ein Ausgang (Ladung oder Netzexport) sind nötig. Optional, für den Batterie-Wirkungsgrad: der Ladezustand-Sensor und, für den globalen Wert, die Sensoren für den minimalen und maximalen Ladezustand des BMS (nur die Bänder in diesem Bereich zählen). Optional, für den EPS/USV-Anschluss des Wechselrichters: ein vorzeichenbehafteter Leistungssensor (positiv, wenn Energie über den Anschluss das System verlässt, negativ, wenn sie hineinfließt). Solange der Anschluss genutzt wird, warten die Standby- und Wirkungsgrad-Sensoren auf einen ruhigen bzw. reinen Zeitschlitz. Optional, für jeden weiteren Sensor, auf den Effys Zähler- und Lückenlogik angewendet werden soll (zum Beispiel den Netzbezug des Hauses): die zusätzlichen Sensoren. Jeder erhält eine abgeleitete Leistung (Energiezähler) oder eine geglättete Reihe (Leistungssensor) und geht in keine Verlustberechnung ein; die Historie eines neuen Sensors füllt die Historien-Schaltfläche. Optional, für den eigenen Zähler des Hauses am Netzanschluss (ein anderer Messpunkt als die Netzimport- und Netzexport-Zähler oben): der Hausbezug und, wenn der Zähler einen hat, die Hauseinspeisung. Jeder erhält eine abgeleitete Leistung (Energiezähler) oder eine geglättete Reihe (Leistungssensor) und geht in keine Verlustberechnung ein; ein Leistungssensor nur für den Hausbezug wird mit Vorzeichen gelesen, der negative Teil ist die Einspeisung."
       }
@@ -76,7 +81,8 @@
       "household_export_needs_import": "Eine Hauseinspeisung braucht einen Hausbezug. Bitte auch den Hausbezug-Sensor wählen oder die Einspeisung entfernen.",
       "household_unit_not_supported": "Ein Haushaltssensor muss W, kW, Wh oder kWh melden. Bitte einen anderen Sensor wählen oder die Einheit korrigieren.",
       "soc_limit_needs_soc": "Ein Sensor für den minimalen oder maximalen Ladezustand braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen.",
-      "installed_capacity_needs_soc": "Ein Sensor für die installierte Kapazität braucht den Ladezustand-Sensor. Bitte diesen auch setzen oder jenen entfernen."
+      "installed_capacity_needs_soc": "Ein Sensor für die installierte Kapazität braucht den Ladezustand-Sensor. Bitte diesen auch setzen       oder jenen entfernen.",
+            "noise_offset_percentile_out_of_range": "Das Perzentil d muss eine ganze Zahl von 0 bis 100 sein."
     }
   },
   "entity": {
