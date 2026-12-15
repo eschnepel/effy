@@ -1178,3 +1178,67 @@ class TestHouseholdMeterValidation:
             assert ("household import" if lang == "en" else "Hausbezug") in description
             for error in ("household_export_needs_import", "household_unit_not_supported"):
                 assert data[section]["error"][error], (lang, section, error)
+
+
+class TestNoiseOptions:
+    """TASK-0053: the noise switch (off) and the offset percentile d (20, 0 to 100)."""
+
+    SWITCH = _const.CONF_PV_NOISE_DEDUCTION
+    PERCENTILE = _const.CONF_NOISE_OFFSET_PERCENTILE
+
+    def _form(self, step: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
+        return TestSchemaHasTheFourCounterPickers()._form(step, options)
+
+    def _save(self, extra: dict[str, Any]) -> dict[str, Any]:
+        flow = _config_flow.EffyOptionsFlow(type("Entry", (), {"options": {}})())
+        flow.hass = _hass_with_outputs()
+        result: dict[str, Any] = asyncio.run(
+            flow.async_step_init({PV: ["sensor.pv"], CHARGE: "sensor.charge", **extra})
+        )
+        return result
+
+    def test_both_flows_offer_the_switch_off_and_the_percentile_20(self) -> None:
+        for step in ("user", "init"):
+            form = self._form(step)
+            keys = _keys(form)
+            assert keys[self.SWITCH].required is False and keys[self.SWITCH].default is False
+            assert keys[self.PERCENTILE].default == 20
+            by_key = {m.schema: cfg for m, cfg in form["data_schema"].schema.items()}
+            assert by_key[self.SWITCH] == {"boolean": {}}
+            number = by_key[self.PERCENTILE]["number"]
+            assert (number["min"], number["max"], number["step"]) == (0, 100, 1)
+
+    def test_an_entry_saved_before_reads_the_defaults_in_the_form(self) -> None:
+        keys = _keys(self._form("init", {PV: ["sensor.pv"], CHARGE: "sensor.charge"}))
+        assert keys[self.SWITCH].default is False and keys[self.PERCENTILE].default == 20
+
+    def test_the_options_flow_shows_the_saved_values(self) -> None:
+        keys = _keys(self._form("init", {self.SWITCH: True, self.PERCENTILE: 35}))
+        assert keys[self.SWITCH].default is True and keys[self.PERCENTILE].default == 35
+
+    def test_the_values_are_saved_as_a_bool_and_a_whole_number(self) -> None:
+        saved = self._save({self.SWITCH: True, self.PERCENTILE: 35.0})
+        assert saved["type"] == "create_entry"
+        assert saved["data"][self.SWITCH] is True
+        assert saved["data"][self.PERCENTILE] == 35
+        assert isinstance(saved["data"][self.PERCENTILE], int)
+
+    @pytest.mark.parametrize("bad", [-1, 101, 20.5, 1000])
+    def test_a_percentile_outside_0_to_100_or_not_whole_is_a_field_error(self, bad: Any) -> None:
+        result = self._save({self.PERCENTILE: bad})
+        assert result["type"] == "form"
+        assert result["errors"] == {self.PERCENTILE: "noise_offset_percentile_out_of_range"}
+
+    @pytest.mark.parametrize("good", [0, 20, 100, 100.0])
+    def test_the_ends_of_the_range_are_accepted(self, good: Any) -> None:
+        assert self._save({self.PERCENTILE: good})["type"] == "create_entry"
+
+    def test_en_and_de_name_both_and_the_error_in_both_flows(self) -> None:
+        import json
+
+        for lang in ("en", "de"):
+            data = json.loads((_base / "translations" / f"{lang}.json").read_text("utf-8"))
+            for section, step in (("config", "user"), ("options", "init")):
+                names = data[section]["step"][step]["data"]
+                assert names[self.SWITCH] and names[self.PERCENTILE], (lang, step)
+                assert data[section]["error"]["noise_offset_percentile_out_of_range"], (lang, step)

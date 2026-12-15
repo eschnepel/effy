@@ -1,12 +1,12 @@
 # Task: The noise switch and the offset percentile in the options flow
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-15; implemented inline)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 2, 8), ADR-027 (saving starts no
   recalculation)\]
 - **Dependencies:** none. Shares `config_flow.py`, `inputs.py`, `const.py`, the
   translations and `README.md` with the other option tasks.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Implemented 2026-12-15.
 
 ## Goal
 

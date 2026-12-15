@@ -80,6 +80,15 @@ CONF_DEBUG_EXPORT = "debug_export"
 CONF_FORMULA_SIGNATURE = "formula_signature"
 
 DEFAULT_MAX_HISTORY_DAYS = 28
+
+# The noise switch (ADR-030 decision 8, TASK-0053): one switch for the whole of Effy, "raw or
+# noise-deducted", off by default, and the noise level offset percentile ``d`` (decision 2), a
+# whole number from 0 to 100, default 20. Neither is part of the formula signature (ADR-027): the
+# levels freeze at the switch and the history changes only on Re-calculate History.
+CONF_PV_NOISE_DEDUCTION = "pv_noise_deduction"
+CONF_NOISE_OFFSET_PERCENTILE = "noise_offset_percentile"
+DEFAULT_PV_NOISE_DEDUCTION = False
+DEFAULT_NOISE_OFFSET_PERCENTILE = 20
 # The EPS sensor reports power in one of these units, any other is an error (ADR-026 decision 1).
 EPS_UNITS = ("W", "kW")
 

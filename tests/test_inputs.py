@@ -296,3 +296,17 @@ class TestMigrateLegacyInputOptions:
         dropped = _inputs.legacy_inputs_were_moved({LEGACY: ["sensor.old"], PV: ["sensor.pv"]})
         assert moved is True
         assert dropped is False
+
+
+class TestNoiseOptionAccessors:
+    """TASK-0053: the noise switch and the offset percentile (ADR-030 decisions 2, 8)."""
+
+    def test_an_entry_without_them_reads_as_off_and_20(self) -> None:
+        assert _inputs.pv_noise_deduction_on({}) is False
+        assert _inputs.noise_offset_percentile({}) == 20
+
+    def test_saved_values_are_read(self) -> None:
+        options = {_const.CONF_PV_NOISE_DEDUCTION: True, _const.CONF_NOISE_OFFSET_PERCENTILE: 35.0}
+        assert _inputs.pv_noise_deduction_on(options) is True
+        assert _inputs.noise_offset_percentile(options) == 35
+        assert isinstance(_inputs.noise_offset_percentile(options), int)
