@@ -22,11 +22,16 @@ Algorithm (full rationale in ADR-001):
 
 from __future__ import annotations
 
+import hashlib
 import math
+import random
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Literal
+
+import numpy as np
+from numpy.typing import NDArray
 
 
 @dataclass
@@ -2099,6 +2104,495 @@ def run_state_from_restore(data: Mapping[str, Any]) -> RunState | None:
         first_slot=_restore_time(data.get("first_slot")),
         bridged=bridged,
         bridge_kwh=bridge_kwh,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Loss fit (ADR-030 decision 5)
+# ---------------------------------------------------------------------------
+# Per input (each PV string, grid import, battery discharge) and per output (charge, export) a
+# loss factor ``a`` and a constant loss ``c`` of the balance
+#   sum_i (a_i x_i - c_i) = sum_o (y_o / a_o + c_o) + standby
+# which, with b_o = 1 / a_o, is linear in the unknowns. The machine accumulates the normal
+# equations X'X and X'z of the slots with decay (ADR-023 decision 7) and per day, solves the
+# bounded least squares on them with numpy (``loss_bounded_solve``, a bounded-variable active
+# set) and bootstraps whole days for the intervals. The fits are measured, never applied.
+# Pure: no clock, no reading of statistics; the slot rows are the caller's to supply.
+
+# A slot is 5 minutes of the powers it carries.
+_LOSS_SLOT_HOURS = _DRAIN_SLOT.total_seconds() / 3600.0
+# Fades at 5 % per kWh of gross input, like ``EFF_DECAY_PER_KWH`` (ADR-023 decision 7).
+LOSS_DECAY_PER_KWH = 0.95
+# Resamples of the day bootstrap and the share of them the interval keeps.
+LOSS_RESAMPLES = 200
+LOSS_INTERVAL_LEVEL = 0.95
+# A value this close to its bound counts as sitting at it.
+_LOSS_BOUND_TOLERANCE = 1e-9
+_LOSS_STATE_VERSION = 1
+
+FloatArray = NDArray[np.float64]
+LossPair = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class LossSlot:
+    """One slot of the balance, every value a mean power in W of the slot (the caller has
+    left heating bursts out). ``inputs`` are the noise-deducted PV strings, the grid import
+    and the battery discharge by entity ID, ``outputs`` the charge and the export, and
+    ``standby`` the virtual output (ADR-018). An element is active in the slot above 0 W."""
+
+    start: datetime
+    inputs: Mapping[str, float]
+    outputs: Mapping[str, float]
+    standby: float
+
+
+@dataclass(frozen=True)
+class LossDay:
+    """The sufficient statistics of one day, faded by the slots after them inside the day.
+    ``end_gross`` is the gross input energy (kWh) the machine had taken when the day last
+    changed; what came after it fades the day further."""
+
+    date: str
+    gram: Mapping[LossPair, float]
+    moment: Mapping[str, float]
+    slots: int
+    end_gross: float
+
+
+@dataclass(frozen=True)
+class LossState:
+    """The whole state of the machine; every field is plain data. Columns are named
+    ``a:<id>`` and ``c:<id>`` for an input, ``b:<id>`` (``1 / a``) and ``c:<id>`` for an
+    output. ``gram`` holds X'X (pairs in sorted order, upper triangle), ``moment`` X'z and
+    ``zz`` z'z of the accumulated, decayed slots; ``counts`` the slots each element was
+    active in; ``days`` the same sums per day, undecayed across days. ``decay`` is the
+    factor per kWh of gross input (1 fades nothing)."""
+
+    gram: Mapping[LossPair, float] = field(default_factory=dict)
+    moment: Mapping[str, float] = field(default_factory=dict)
+    zz: float = 0.0
+    counts: Mapping[str, int] = field(default_factory=dict)
+    gross: float = 0.0
+    days: tuple[LossDay, ...] = ()
+    last_slot: datetime | None = None
+    decay: float = LOSS_DECAY_PER_KWH
+
+
+@dataclass(frozen=True)
+class LossFit:
+    """A fit: ``parameters`` by ``a:<id>`` and ``c:<id>`` for every element that has one, the
+    parameters ``at_bound``, the ``residual`` sum of squares in W² and the slots each element
+    rests on. An output's ``a`` is ``1 / b``; an unconstrained ``b`` of 0 or less is NaN."""
+
+    parameters: Mapping[str, float]
+    at_bound: frozenset[str]
+    residual: float
+    slots: Mapping[str, int]
+
+
+@dataclass(frozen=True)
+class LossInterval:
+    """The percentile interval of one parameter over the resamples, and the share of the
+    resamples in which it sat at its bound."""
+
+    low: float
+    high: float
+    bound_share: float
+
+
+def loss_bounded_solve(
+    gram: FloatArray, moment: FloatArray, lower: FloatArray, upper: FloatArray
+) -> FloatArray:
+    """Minimise ``|z - Xx|²`` for ``lower <= x <= upper`` given only ``gram = X'X`` and
+    ``moment = X'z``: the bounded-variable active set of Stark and Parker. A lower bound of
+    ``-inf`` makes the variable free from the start, an upper bound may be infinite. A
+    singular problem solves to the minimum norm on the free variables."""
+    n = len(moment)
+    x = np.where(np.isfinite(lower), lower, 0.0).astype(np.float64)
+    at_upper = np.zeros(n, dtype=bool)
+    free = ~np.isfinite(lower)
+    if free.any():
+        x = _loss_free_steps(gram, moment, lower, upper, x, free, at_upper)
+    tolerance = 1e-9 * max(1.0, float(np.abs(gram).max(initial=0.0)))
+    stuck = np.zeros(n, dtype=bool)
+    for _ in range(50 * n + 50):
+        slope = moment - gram @ x
+        wanted = np.where(~free & ~at_upper, slope, np.where(at_upper, -slope, 0.0))
+        wanted[stuck] = 0.0
+        entering = int(np.argmax(wanted))
+        if wanted[entering] <= tolerance:
+            break
+        before = x.copy()
+        was_upper = bool(at_upper[entering])
+        free[entering] = True
+        at_upper[entering] = False
+        x = _loss_free_steps(gram, moment, lower, upper, x, free, at_upper)
+        if np.array_equal(x, before):
+            # No progress (a singular problem): leave the variable where it is.
+            free[entering] = False
+            at_upper[entering] = was_upper
+            stuck[entering] = True
+        else:
+            stuck[:] = False
+    return x
+
+
+def _loss_free_steps(
+    gram: FloatArray,
+    moment: FloatArray,
+    lower: FloatArray,
+    upper: FloatArray,
+    x: FloatArray,
+    free: NDArray[np.bool_],
+    at_upper: NDArray[np.bool_],
+) -> FloatArray:
+    """Solve on the free variables, walking back to the first bound a variable crosses and
+    fixing it there, until the solution is inside the bounds."""
+    for _ in range(4 * len(x) + 4):
+        fixed = ~free
+        target = x.copy()
+        if free.any():
+            rhs = moment[free] - gram[np.ix_(free, fixed)] @ x[fixed]
+            target[free] = np.linalg.lstsq(gram[np.ix_(free, free)], rhs, rcond=None)[0]
+        below = free & (target < lower)
+        above = free & (target > upper)
+        if not (below | above).any():
+            return target
+        crossing = np.flatnonzero(below | above)
+        bound = np.where(below, lower, upper)
+        fractions = (bound[crossing] - x[crossing]) / (target[crossing] - x[crossing])
+        step = float(np.clip(fractions.min(), 0.0, 1.0))
+        x = x + step * (target - x)
+        for j, fraction in zip(crossing, fractions, strict=True):
+            if fraction <= step + 1e-12:
+                x[j] = bound[j]
+                free[j] = False
+                at_upper[j] = bool(above[j])
+    return x
+
+
+def _loss_element(column: str) -> str:
+    return column.split(":", 1)[1]
+
+
+def _loss_columns(slot: LossSlot) -> dict[str, float]:
+    """The row of the design matrix of a slot: an element's constant counts as ``-1`` in the
+    slots where it is active (above 0 W), an input's factor as ``x``, an output's as ``-y``."""
+    row: dict[str, float] = {}
+    for name, power in slot.inputs.items():
+        if power > 0.0:
+            row[f"a:{name}"] = power
+            row[f"c:{name}"] = -1.0
+    for name, power in slot.outputs.items():
+        if power > 0.0:
+            row[f"b:{name}"] = -power
+            row[f"c:{name}"] = -1.0
+    return row
+
+
+def _loss_add(
+    gram: Mapping[LossPair, float],
+    moment: Mapping[str, float],
+    fade: float,
+    row: Mapping[str, float],
+    target: float,
+) -> tuple[dict[LossPair, float], dict[str, float]]:
+    """``fade`` times the sums, plus the row's outer product and its product with ``target``."""
+    new_gram = {pair: fade * value for pair, value in gram.items()}
+    new_moment = {name: fade * value for name, value in moment.items()}
+    names = sorted(row)
+    for i, p in enumerate(names):
+        new_moment[p] = new_moment.get(p, 0.0) + row[p] * target
+        for q in names[i:]:
+            new_gram[(p, q)] = new_gram.get((p, q), 0.0) + row[p] * row[q]
+    return new_gram, new_moment
+
+
+def loss_step(state: LossState, slot: LossSlot) -> LossState:
+    """Take one slot (ADR-030 decision 5): slots must come in time order, and one that is
+    not after the last one taken is ignored, so a replay is harmless. A slot with no input
+    active is not part of the balance. The sums fade by ``0.95 ** x`` for the ``x`` kWh of
+    gross input of the slot (ADR-023 decision 7), those of the slot's day with them."""
+    if state.last_slot is not None and slot.start <= state.last_slot:
+        return state
+    row = _loss_columns(slot)
+    if not any(column.startswith("a:") for column in row):
+        return replace(state, last_slot=slot.start)
+    gross_kwh = sum(p for p in slot.inputs.values() if p > 0.0) * _LOSS_SLOT_HOURS / 1000.0
+    fade = state.decay**gross_kwh
+    gram, moment = _loss_add(state.gram, state.moment, fade, row, slot.standby)
+    counts = dict(state.counts)
+    for element in {_loss_element(column) for column in row}:
+        counts[element] = counts.get(element, 0) + 1
+    gross = state.gross + gross_kwh
+    date = slot.start.date().isoformat()
+    days = list(state.days)
+    if days and days[-1].date == date:
+        today = days.pop()
+        day_gram, day_moment = _loss_add(today.gram, today.moment, fade, row, slot.standby)
+        days.append(LossDay(date, day_gram, day_moment, today.slots + 1, gross))
+    else:
+        day_gram, day_moment = _loss_add({}, {}, 1.0, row, slot.standby)
+        days.append(LossDay(date, day_gram, day_moment, 1, gross))
+    return LossState(
+        gram=gram,
+        moment=moment,
+        zz=fade * state.zz + slot.standby**2,
+        counts=counts,
+        gross=gross,
+        days=tuple(days),
+        last_slot=slot.start,
+        decay=state.decay,
+    )
+
+
+def loss_feed(state: LossState, slots: Iterable[LossSlot]) -> LossState:
+    """Feed slots in time order; chunks give the same state as one go."""
+    for slot in slots:
+        state = loss_step(state, slot)
+    return state
+
+
+def _loss_system(
+    gram: Mapping[LossPair, float],
+    moment: Mapping[str, float],
+    columns: Sequence[str],
+) -> tuple[FloatArray, FloatArray]:
+    """The dense ``X'X`` and ``X'z`` of the given columns."""
+    size = len(columns)
+    matrix = np.zeros((size, size))
+    vector = np.zeros(size)
+    for i, p in enumerate(columns):
+        vector[i] = moment.get(p, 0.0)
+        for j in range(i, size):
+            matrix[i, j] = matrix[j, i] = gram.get((p, columns[j]), 0.0)
+    return matrix, vector
+
+
+def _loss_bounds(columns: Sequence[str], bounded: bool = True) -> tuple[FloatArray, FloatArray]:
+    """``0 <= a <= 1``, ``c >= 0`` and ``b = 1 / a >= 1``. Unbounded, the factors and constants
+    of every element are free but ``b`` keeps its bound: free, every factor shrinks towards 0
+    (the standby is the only fixed term and is a few watts) and the fit says nothing."""
+    lower = np.array(
+        [1.0 if column.startswith("b:") else (0.0 if bounded else -np.inf) for column in columns]
+    )
+    upper = np.array([1.0 if bounded and column.startswith("a:") else np.inf for column in columns])
+    return lower, upper
+
+
+def _loss_solved(
+    columns: Sequence[str], gram: FloatArray, moment: FloatArray, bounded: bool
+) -> FloatArray:
+    lower, upper = _loss_bounds(columns, bounded)
+    return loss_bounded_solve(gram, moment, lower, upper)
+
+
+def _loss_public(column: str) -> str:
+    return "a:" + _loss_element(column) if column.startswith("b:") else column
+
+
+def _loss_value(column: str, value: float) -> float:
+    if not column.startswith("b:"):
+        return value
+    return 1.0 / value if value > 0.0 else math.nan
+
+
+def _loss_at_bound(column: str, value: float) -> bool:
+    lower, upper = _loss_bounds([column])
+    return bool(
+        abs(value - lower[0]) <= _LOSS_BOUND_TOLERANCE
+        or abs(value - upper[0]) <= _LOSS_BOUND_TOLERANCE
+    )
+
+
+def _loss_columns_of(state: LossState) -> list[str]:
+    """The columns that have a fit: those of the elements that were ever active."""
+    return sorted({column for pair in state.gram for column in pair})
+
+
+def loss_fit(state: LossState, *, bounded: bool = True) -> LossFit | None:
+    """The fit on the accumulated normal equations, with no minimum amount of evidence:
+    ``None`` only when no element was ever active. An element that was never active has no
+    fit. ``bounded=False`` is the unconstrained fit (ADR-030 decision 6 scores it; it is
+    never published): the same equations, no bounds."""
+    columns = _loss_columns_of(state)
+    if not columns:
+        return None
+    gram, moment = _loss_system(state.gram, state.moment, columns)
+    solution = _loss_solved(columns, gram, moment, bounded)
+    residual = max(
+        state.zz - 2.0 * float(moment @ solution) + float(solution @ gram @ solution), 0.0
+    )
+    return LossFit(
+        parameters={
+            _loss_public(column): _loss_value(column, float(value))
+            for column, value in zip(columns, solution, strict=True)
+        },
+        at_bound=frozenset(
+            _loss_public(column)
+            for column, value in zip(columns, solution, strict=True)
+            if bounded and _loss_at_bound(column, float(value))
+        ),
+        residual=residual,
+        slots=dict(state.counts),
+    )
+
+
+def loss_intervals(
+    state: LossState,
+    date: str,
+    resamples: int = LOSS_RESAMPLES,
+    level: float = LOSS_INTERVAL_LEVEL,
+) -> dict[str, LossInterval]:
+    """The percentile interval of each parameter of the bounded fit: a bootstrap over whole
+    days (ADR-030 decision 5). Each resample draws as many days as there are, with
+    replacement, from the per-day sums, each day weighing what it weighs in the accumulated
+    sums (the fade of what came after it), and solves the bounded problem. The random seed is
+    a hash of ``date``, the date string of the run, so the same date gives the same intervals.
+    A parameter of an element with no flow in a resample has no value in it."""
+    columns = _loss_columns_of(state)
+    if not columns or not state.days:
+        return {}
+    systems = [_loss_system(day.gram, day.moment, columns) for day in state.days]
+    grams = np.array([system[0] for system in systems])
+    moments = np.array([system[1] for system in systems])
+    weights = np.array([state.decay ** (state.gross - day.end_gross) for day in state.days])
+    rng = random.Random(int.from_bytes(hashlib.sha256(date.encode()).digest()[:8], "big"))
+    size = len(state.days)
+    values: dict[str, list[float]] = {}
+    bounds: dict[str, int] = {}
+    for _ in range(resamples):
+        drawn = np.bincount([rng.randrange(size) for _ in range(size)], minlength=size) * weights
+        gram = np.tensordot(drawn, grams, axes=1)
+        moment = drawn @ moments
+        used = [i for i in range(len(columns)) if gram[i, i] > 0.0]
+        names = [columns[i] for i in used]
+        solution = _loss_solved(names, gram[np.ix_(used, used)], moment[used], True)
+        for column, value in zip(names, solution, strict=True):
+            public = _loss_public(column)
+            values.setdefault(public, []).append(_loss_value(column, float(value)))
+            bounds[public] = bounds.get(public, 0) + _loss_at_bound(column, float(value))
+    tail = (1.0 - level) / 2.0 * 100.0
+    result: dict[str, LossInterval] = {}
+    for public, samples in values.items():
+        low, high = percentile(samples, tail), percentile(samples, 100.0 - tail)
+        if low is not None and high is not None:
+            result[public] = LossInterval(low, high, bounds[public] / len(samples))
+    return result
+
+
+def _loss_sums_data(gram: Mapping[LossPair, float], moment: Mapping[str, float]) -> dict[str, Any]:
+    return {
+        "gram": [[p, q, value] for (p, q), value in sorted(gram.items())],
+        "moment": dict(moment),
+    }
+
+
+def loss_restore_data(state: LossState) -> dict[str, Any]:
+    """What survives a restart (plain JSON types): the accumulated sums and the sums per day."""
+    return {
+        "version": _LOSS_STATE_VERSION,
+        **_loss_sums_data(state.gram, state.moment),
+        "zz": state.zz,
+        "counts": dict(state.counts),
+        "gross": state.gross,
+        "decay": state.decay,
+        "days": [
+            {
+                "date": day.date,
+                **_loss_sums_data(day.gram, day.moment),
+                "slots": day.slots,
+                "end_gross": day.end_gross,
+            }
+            for day in state.days
+        ],
+        "last_slot": state.last_slot.isoformat() if state.last_slot is not None else None,
+    }
+
+
+def _loss_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _loss_sums_from_data(
+    data: Any,
+) -> tuple[dict[LossPair, float], dict[str, float]] | None:
+    if not isinstance(data, Mapping):
+        return None
+    raw_gram, raw_moment = data.get("gram"), data.get("moment")
+    if not isinstance(raw_gram, list) or not isinstance(raw_moment, Mapping):
+        return None
+    gram: dict[LossPair, float] = {}
+    for entry in raw_gram:
+        if not (isinstance(entry, list) and len(entry) == 3):
+            return None
+        p, q, value = entry
+        number = _loss_number(value)
+        if not isinstance(p, str) or not isinstance(q, str) or number is None:
+            return None
+        gram[(p, q)] = number
+    moment: dict[str, float] = {}
+    for name, value in raw_moment.items():
+        number = _loss_number(value)
+        if not isinstance(name, str) or number is None:
+            return None
+        moment[name] = number
+    return gram, moment
+
+
+def loss_state_from_restore(data: Mapping[str, Any]) -> LossState | None:
+    """The state saved by ``loss_restore_data``, or ``None`` for malformed or unknown data:
+    the machine then starts from nothing and is fed again."""
+    if data.get("version") != _LOSS_STATE_VERSION:
+        return None
+    sums = _loss_sums_from_data(data)
+    zz, gross = _loss_number(data.get("zz")), _loss_number(data.get("gross"))
+    decay = _loss_number(data.get("decay"))
+    raw_counts, raw_days = data.get("counts"), data.get("days")
+    last_slot = _restore_time(data.get("last_slot"))
+    if (
+        sums is None
+        or zz is None
+        or gross is None
+        or decay is None
+        or not 0.0 < decay <= 1.0
+        or not isinstance(raw_counts, Mapping)
+        or not isinstance(raw_days, list)
+    ):
+        return None
+    counts: dict[str, int] = {}
+    for element, count in raw_counts.items():
+        if not isinstance(element, str) or isinstance(count, bool) or not isinstance(count, int):
+            return None
+        counts[element] = count
+    days: list[LossDay] = []
+    for raw in raw_days:
+        day_sums = _loss_sums_from_data(raw)
+        day_gross = _loss_number(raw.get("end_gross")) if isinstance(raw, Mapping) else None
+        date, slots = (
+            (raw.get("date"), raw.get("slots")) if isinstance(raw, Mapping) else (None, None)
+        )
+        if (
+            day_sums is None
+            or day_gross is None
+            or not isinstance(date, str)
+            or isinstance(slots, bool)
+            or not isinstance(slots, int)
+        ):
+            return None
+        days.append(LossDay(date, day_sums[0], day_sums[1], slots, day_gross))
+    return LossState(
+        gram=sums[0],
+        moment=sums[1],
+        zz=zz,
+        counts=counts,
+        gross=gross,
+        days=tuple(days),
+        last_slot=last_slot,
+        decay=decay,
     )
 
 
