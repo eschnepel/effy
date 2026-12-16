@@ -78,6 +78,27 @@ _stub(
     async_track_point_in_utc_time=MagicMock(),
     async_track_state_change_event=MagicMock(),
 )
+
+# The store of the loss fit (TASK-0061): what it holds, what was saved (data, delay) and the
+# failure the next load raises.
+_loss_store: dict[str, Any] = {"data": None, "saves": [], "raise": False}
+
+
+class _FakeStore:
+    def __init__(self, hass: Any, version: int, key: str) -> None:
+        self.version, self.key = version, key
+
+    async def async_load(self) -> Any:
+        if _loss_store["raise"]:
+            _loss_store["raise"] = False
+            raise OSError("the store cannot be read")
+        return _loss_store["data"]
+
+    def async_delay_save(self, data_func: Callable[[], Any], delay: float = 0) -> None:
+        _loss_store["saves"].append((data_func(), delay))
+
+
+_stub("homeassistant.helpers.storage", Store=_FakeStore)
 _stub("homeassistant.components")
 
 
@@ -546,6 +567,53 @@ async def _fake_async_learn_noise_levels(
 
 
 _history_stub.async_learn_noise_levels = _fake_async_learn_noise_levels  # type: ignore[attr-defined]
+
+
+# The loss fit (TASK-0061): (options, state, now, standby, levels, lock_held) per feed and
+# (options, now, standby, levels, lock_held) per rebuild.
+_loss_calls: list[tuple[Any, Any, datetime, Any, Any, bool]] = []
+_loss_rebuild_calls: list[tuple[Any, datetime, Any, Any, bool]] = []
+_loss_raise_next: list[bool] = [False]
+_loss_rebuild_empty_next: list[bool] = [False]  # the next replay has nothing to fit
+
+
+async def _fake_async_update_loss(
+    hass: Any,
+    entry_options: Any,
+    state: Any,
+    now: datetime,
+    standby: Any,
+    levels: Any,
+    window: Any = None,
+    storage: Any = None,
+) -> Any:
+    _storage_seen.append(("update_loss", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _loss_calls.append((entry_options, state, now, standby, levels, lock_held))
+    if _loss_raise_next[0]:
+        _loss_raise_next[0] = False
+        raise RuntimeError("loss exploded")
+    return _calc_mod.LossState(gross=state.gross + 1.0, last_slot=now)
+
+
+async def _fake_async_rebuild_loss(
+    hass: Any, entry_options: Any, now: datetime, standby: Any, levels: Any, storage: Any = None
+) -> Any:
+    _storage_seen.append(("rebuild_loss", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _loss_rebuild_calls.append((entry_options, now, standby, levels, lock_held))
+    if _loss_raise_next[0]:
+        _loss_raise_next[0] = False
+        raise RuntimeError("loss rebuild exploded")
+    calc = _calc_mod
+    if _loss_rebuild_empty_next[0]:
+        _loss_rebuild_empty_next[0] = False
+        return calc.LossState(last_slot=_ts(1, 0))
+    return calc.LossState(gram={("a:x", "a:x"): 1.0}, gross=99.0, last_slot=_ts(1, 0))
+
+
+_history_stub.async_update_loss = _fake_async_update_loss  # type: ignore[attr-defined]
+_history_stub.async_rebuild_loss = _fake_async_rebuild_loss  # type: ignore[attr-defined]
 _history_stub.async_read_last_recorded_means = _fake_async_read_last_recorded_means  # type: ignore[attr-defined]
 _history_stub.async_read_delta_bases = _fake_async_read_delta_bases  # type: ignore[attr-defined]
 _history_stub.async_derive_pv_delta_integrals = _fake_async_derive_pv_delta_integrals  # type: ignore[attr-defined]
@@ -1128,6 +1196,11 @@ def _reset_slot_job_fakes() -> None:
     _noise_calls.clear()
     _noise_return[0] = ({}, False)
     _noise_raise_next[0] = False
+    _loss_calls.clear()
+    _loss_rebuild_calls.clear()
+    _loss_raise_next[0] = False
+    _loss_rebuild_empty_next[0] = False
+    _loss_store.update({"data": None, "saves": [], "raise": False})
     _history_calls.clear()
     _history_full_calls.clear()
     _delta_skip_seen.clear()
