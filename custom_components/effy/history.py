@@ -222,7 +222,6 @@ from .calculation import (
     integral_rows,
     interpolate_slot_gaps,
     loss_feed,
-    noise_deducted,
     noise_input_slots,
     noise_deducted,
     noise_levels,
