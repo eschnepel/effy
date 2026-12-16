@@ -1,5 +1,13 @@
 ## Agent skills
 
+### Worktrees
+
+Create git worktrees for subagents inside the workspace, in the `.worktrees/`
+subfolder of the repo root (`.worktrees/TASK-NNNN`), never next to the repo or
+anywhere else outside it. File-creation tool calls to paths outside the
+workspace can hang waiting for an invisible permission prompt. `.worktrees/` is
+git-ignored.
+
 ### Issue tracker
 
 Issues are markdown files in the `tasks/` folder (`TASK-NNNN-<slug>.md`, indexed
