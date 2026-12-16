@@ -385,14 +385,14 @@ holds, a counter's derived series never does.
 
 ## Amendment — 2026-12-16 (implementation, TASK-0055)
 
-**Reason:** ADR-030 decision 7 publishes the noise-deducted series of each PV input
-(`sensor.effy_<slug>_noise_deducted`), which is no stage of the data the series
-values of decision 8 name.
+**Reason:** ADR-030 decision 7 publishes the noise-deducted series of each PV
+input (`sensor.effy_<slug>_noise_deducted`), which is no stage of the data the
+series values of decision 8 name.
 
 **Decision:** `series` gets one more value, `noise_deducted` (a PV input's raw
 readings with the noise level gate applied and the noise level offset deducted).
 The sensor has `quantity` `power`, `scope` `source` (listed under its input in
-`sources`), `span` `slot`, `role` `pv`, `direction` `input`, `function` `pv`
-and the aggregations `mean` and `state`: the row "PV input, noise-deducted" of
-the table above. A reader that does not know the value ignores the group.
+`sources`), `span` `slot`, `role` `pv`, `direction` `input`, `function` `pv` and
+the aggregations `mean` and `state`: the row "PV input, noise-deducted" of the
+table above. A reader that does not know the value ignores the group.
 `schema_version` stays 2: the value is additive.

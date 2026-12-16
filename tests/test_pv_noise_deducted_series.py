@@ -143,7 +143,9 @@ class TestWriteOfTheLiveSlots:
         assert dict(series[ID_B]["slot_values"])[slot] == pytest.approx(22.2)
         assert series[ID_A]["unit"] == "W"
         assert max(dict(series[ID_A]["slot_values"])) == slot  # the open slot has no row
-        assert last == {ID_A: (pytest.approx(17.5), "W"), ID_B: (pytest.approx(22.2), "W")}
+        assert last[ID_A][0] == pytest.approx(17.5) and last[ID_A][1] == "W"
+        assert last[ID_B][0] == pytest.approx(22.2) and last[ID_B][1] == "W"
+        assert set(last) == {ID_A, ID_B}
 
     async def test_an_input_without_levels_has_its_source_reading(
         self, monkeypatch: pytest.MonkeyPatch
@@ -170,7 +172,7 @@ class TestWriteOfTheLiveSlots:
         storage.units[PV_A] = "kW"
         storage.add_state(PV_A, NOW - timedelta(hours=1), "0.03")
         last = await _update(storage, {PV_A: NoiseLevels(0.017, 0.0125)}, pv=(PV_A,))
-        assert last == {ID_A: (pytest.approx(0.0175), "kW")}
+        assert last[ID_A][0] == pytest.approx(0.0175) and last[ID_A][1] == "kW"
 
     async def test_an_input_with_no_state_and_an_energy_counter_have_no_series(
         self, monkeypatch: pytest.MonkeyPatch

@@ -10,6 +10,7 @@ else Effy shows changes.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -110,10 +111,12 @@ class TestTheLiveState:
     async def test_the_last_slots_value_is_pushed_to_each_entity(self) -> None:
         coord = _coordinator()
         pushed: dict[str, tuple[float | None, str | None]] = {}
+
+        def listener(entity_id: str) -> Callable[[float | None, str | None], None]:
+            return lambda value, unit: pushed.__setitem__(entity_id, (value, unit))
+
         for entity_id in (ID_A, ID_B):
-            coord.subscribe_updates(
-                entity_id, lambda value, unit, eid=entity_id: pushed.__setitem__(eid, (value, unit))
-            )
+            coord.subscribe_updates(entity_id, listener(entity_id))
         _noise_deducted_return[0] = {ID_A: (17.5, "W"), ID_B: (0.0, "W")}
         await _job(coord)
         assert pushed == {ID_A: (17.5, "W"), ID_B: (0.0, "W")}
