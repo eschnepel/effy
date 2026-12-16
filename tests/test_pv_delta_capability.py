@@ -1056,6 +1056,15 @@ EXPECTED_GROUPS = [
     _group("effective", "energy", "source", "today", "pv", ENERGY, [A_TODAY, B_TODAY]),
     _group("effective", "power", "combined", "slot", "pv", SLOT_VALUES, [PV_SUM]),
     _group("effective", "power", "source", "slot", "pv", SLOT_VALUES, [A_EFFECTIVE, B_EFFECTIVE]),
+    _group(
+        "noise_deducted",
+        "power",
+        "source",
+        "slot",
+        "pv",
+        SLOT_VALUES,
+        ["sensor.effy_pv_a_noise_deducted", "sensor.effy_pv_b_noise_deducted"],
+    ),
     _group("pv", "share", "system", "slot", "share", SLOT_VALUES, [PV_SHARE]),
     _group(
         "smoothed",
@@ -1068,13 +1077,14 @@ EXPECTED_GROUPS = [
     ),
 ]
 EXPECTED_SOURCES = {
-    PV_A: [A_EFFECTIVE, A_TODAY, "sensor.effy_pv_a_smoothed"],
-    PV_B: [B_EFFECTIVE, B_TODAY, "sensor.effy_pv_b_smoothed"],
+    PV_A: [A_EFFECTIVE, A_TODAY, "sensor.effy_pv_a_noise_deducted", "sensor.effy_pv_a_smoothed"],
+    PV_B: [B_EFFECTIVE, B_TODAY, "sensor.effy_pv_b_noise_deducted", "sensor.effy_pv_b_smoothed"],
 }
 
 # ADR-029's table: which of its rows the entry configures, and with which of the row's series
 CONFIGURED_ROWS = {
     "PV input": ["effective", "smoothed"],  # power sensors: no derived series
+    "PV input, noise-deducted": ["noise_deducted"],  # ADR-030, TASK-0055
     "Effective PV Sum now": ["effective"],
     "PV energy today, per PV input": ["effective"],
     "PV energy today, all PV": ["effective"],
@@ -1136,7 +1146,7 @@ class TestThePublishedList:
                 assert len(matching) == 1, f"{name} / {series}"
                 found.append(matching[0]["sensors"])
         # and nothing else is published: the rows found are all the groups there are
-        assert len(found) == len(published) == 7
+        assert len(found) == len(published) == 8
         assert sorted(e for sensors in found for e in sensors) == sorted(
             e for g in published for e in g["sensors"]
         )

@@ -217,6 +217,7 @@ from .history import (
     async_update_battery,
     async_update_efficiency,
     async_update_loss,
+    async_update_noise_deducted,
     async_update_standby,
     create_storage,
     recent_trigger_since,
@@ -1278,6 +1279,7 @@ class EffyCoordinator:
                 trigger_since=recent_trigger_since(self._last_recent_run, now),
                 storage=self._storage,
                 delta_skip=self._delta_skip(),
+                noise=self._noise.levels,
             )
             self._book_deltas(deltas)
             # Only reached when the cycle completed (an exception above leaves
@@ -1295,6 +1297,7 @@ class EffyCoordinator:
             await self._async_update_battery(now)
             await self._async_update_noise_levels(now)
             await self._async_update_loss(now)
+            await self._async_update_noise_deducted(now, slot)
             # The closing step (ADR-012 Amendment 2026-10-18, ADR-021): the update of
             # the recalculated-from sensor tells a listener that the statistics and
             # the states of this recalculation are final, so it comes last. The hour
@@ -1620,6 +1623,36 @@ class EffyCoordinator:
             return False
         return True
 
+    async def _async_update_noise_deducted(self, now: datetime, slot: datetime | None) -> None:
+        """Write the live noise-deducted series and push its last value (ADR-030 decision 7).
+
+        Called with the recalculation lock held, after the daily refit, whatever the switch
+        says: it needs only the levels held and the raw states. It writes only the series
+        ``sensor.effy_<slug>_noise_deducted`` (and its hour when ``slot`` completes one), moves
+        no other Effy entity and not the recalculated-from sensor. A failure is logged and never
+        fails the slot job (ADR-000 §8); the next job writes the same slots again.
+        """
+        if not self._pv_input_ids:
+            return
+        try:
+            last_values = await async_update_noise_deducted(
+                self._hass,
+                self._entry.options,
+                self._noise.levels,
+                now,
+                storage=self._storage,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: writing the noise-deducted series failed")
+            return
+        if not last_values:
+            return
+        self.notify_updated(last_values, last_values)
+        if slot is not None and (slot + timedelta(minutes=SLOT_MINUTES)).minute == 0:
+            await self._async_rewrite_hour(slot, last_values)
+
     async def _async_rewrite_hour(
         self, slot: datetime, last_values: dict[str, tuple[float, str]]
     ) -> None:
@@ -1640,6 +1673,7 @@ class EffyCoordinator:
                 hour_start,
                 storage=self._storage,
                 entry_options=dict(self._entry.options),  # the PV share's hour is recomputed
+                noise=self._noise.levels,
             )
         except Exception:
             _LOGGER.exception("Effy: rewriting the hourly statistics of %s failed", hour_start)
@@ -1686,6 +1720,7 @@ class EffyCoordinator:
             energy_reading_cache=self.last_valid_energy_readings,
             storage=self._storage,
             delta_skip=self._delta_skip(),
+            noise=self._noise.levels,
             **export_kwargs,
         )
         self._book_deltas(deltas)

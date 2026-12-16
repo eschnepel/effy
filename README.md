@@ -97,8 +97,8 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in % (a sensor, number or input_number entity); the global battery efficiency and the calculated battery capacity only count the SoC bands inside this range | – |
 | **Installed capacity sensor** | Optional, needs the SoC sensor: the BMS's installed battery capacity in any unit (a sensor, number or input_number entity). Only its changes are used: when battery modules are added or removed, the calculated battery capacity is adjusted instead of waiting for the old measurements to fade | – |
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
-| **Deduct the PV noise** | One switch for the whole of Effy, "raw or noise-deducted" (ADR-030): off, Effy works with the raw PV readings; on, with the noise-deducted ones. The switch only exists as an option so far: nothing reads it yet. Changing it starts no recalculation | off |
-| **Noise level offset percentile** | The percentile `d` of the noise level offset, a whole number from 0 to 100 (ADR-030 decision 2); a value outside the range is refused. Like the switch it starts no recalculation and nothing reads it yet | 20 |
+| **Deduct the PV noise** | One switch for the whole of Effy, "raw or noise-deducted" (ADR-030): off, Effy works with the raw PV readings; on, the waterfall, the Loss, the PV share, the effective PV series and sum and the PV delta integrals use each PV input's noise-deducted value (see "How the algorithm works"). Slots computed from then on are written noise-deducted; stored slots change only when you press Re-calculate History. Changing it starts no recalculation | off |
+| **Noise level offset percentile** | The percentile `d` of the noise level offset, a whole number from 0 to 100 (ADR-030 decision 2); a value outside the range is refused. Like the switch it starts no recalculation | 20 |
 
 The four BMS counters are one optional picker each. At least one input in total
 is required (a PV sensor, the grid import or the discharge counter) and at least
@@ -208,6 +208,24 @@ Each effective sensor exposes three extra attributes for diagnostics:
 - `source_entity` – the original entity ID
 - `total_loss_w` – total system loss in W for the current reading
 - `loss_share_w` – the share of that loss assigned to this sensor in W
+
+### PV noise-deducted series
+
+Per PV input Effy creates `sensor.effy_<name>_noise_deducted` ("PV South
+(noise-deducted)", W, state class measurement), whatever the noise switch says
+(ADR-030). A string with no real power toggles between 0 W and a ceiling; the
+**noise-deducted series** is the string's raw readings with the **noise level
+gate** applied first (a reading at or below it counts as exactly 0) and the
+**noise level offset** deducted after (a reading above it counts as
+`reading − offset`). Effy calculates the 5-minute slot means itself from the raw
+states of the PV sensor (its own short-term cache), time-weighted and gated
+reading by reading, so the recorder's late compilation, or its absence, does not
+matter. An input with no noise levels yet has its source reading as
+noise-deducted value. The sensor shows the last completed slot's value after
+every slot job, is recorded by Home Assistant like the other Effy sensors, is
+published in the contract below and serves the surplus calculation. With the
+switch off nothing else Effy shows changes, and the series' history before the
+first slot job is not filled yet.
 
 ### PV share now
 
@@ -526,7 +544,7 @@ list are sorted too.
 | -- | -- |
 | `schema_version` | Raised only when an existing key or its meaning changes; new keys and new values do not raise it. Version 2 is the grouped contract described here; version 1, a flat list with one entry per sensor, was never read by anybody |
 | `max_history_days` | The configured number of history days |
-| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share), `consumption` (the household's consumption) or `loss` (the loss fit of the battery system, ADR-030). The value never repeats the quantity |
+| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share), `consumption` (the household's consumption), `noise_deducted` (a PV input's readings with its noise level gate applied and its noise level offset deducted, ADR-030) or `loss` (the loss fit of the battery system, ADR-030). The value never repeats the quantity |
 | `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency`, `capacity` (kWh the battery holds, an estimate), `share` or `count` (a number of elements) |
 | `scope` | How much of the system it covers: `source` (one configured sensor, listed under it in `sources`), `combined` (the addition over several sources of one kind, for example all PV inputs) or `system` (the system as a whole). `combined` and `system` sensors are in no `sources` list |
 | `span` | The time one value covers: `slot` (one slot), `today` (since local midnight) or `total` (since the running total began) |
@@ -556,10 +574,14 @@ searching the groups. A source with no Effy sensor has no key.
 - **The PV energy** (ADR-027) is quantity `energy` with series `effective`: one
   sensor per PV input (scope `source`, span `today`) and two for all PV together
   (scope `combined`, spans `today` and `total`).
+- **The noise-deducted series** (ADR-030) of a PV input is series
+  `noise_deducted` (quantity `power`, scope `source`, role `pv`, direction
+  `input`, function `pv`), one sensor per PV input, listed under it in
+  `sources`. A reader that does not know the value `noise_deducted` ignores it.
 - **The fixed entity IDs** of the sensors there is one of are symbols of
   `effy_exports.py` (the PV sum, the PV share, the PV energy, the standby power,
-  the efficiencies, the loss fit and the household consumption); a reader may name them
-  directly instead of picking a group.
+  the efficiencies, the loss fit and the household consumption); a reader may
+  name them directly instead of picking a group.
 - **Which sensors are listed:** every Effy sensor that exists, except
   `sensor.effy_recalculated_from` itself. A sensor that is created late (its
   source had no state at startup) is listed from the next recalculation on.
@@ -595,6 +617,7 @@ after the loss is distributed. An output has no `effective` series.
 | Entry | series | quantity | scope | span | role | direction | function |
 | -- | -- | -- | -- | -- | -- | -- | -- |
 | PV input | effective / derived / smoothed | power | source | slot | pv | input | pv |
+| PV input, noise-deducted | noise_deducted | power | source | slot | pv | input | pv |
 | Grid import counter | effective / derived / smoothed | power | source | slot | bms | input | grid_import |
 | Discharge counter | effective / derived / smoothed | power | source | slot | bms | input | discharge |
 | Charge counter | derived / smoothed | power | source | slot | bms | output | charge |
@@ -785,18 +808,18 @@ with.
 ### Loss fit
 
 With a BMS input configured, Effy creates the diagnostic sensor
-`sensor.effy_loss_fit` ("Loss fit"), so that the numbers of ADR-030 can be judged
-on the live system. Effy measures a loss factor `a` (at most 1) and a constant
-loss `c` (at least 0) for every PV string, the grid import and the discharge, and
-a loss factor `a` for the charge and the export, from the balance of every slot
-with the standby power as the system's own consumption. The fit is only measured:
-it is applied to no value. It is bounded to what is physically possible; the
-unconstrained fit is never shown.
+`sensor.effy_loss_fit` ("Loss fit"), so that the numbers of ADR-030 can be
+judged on the live system. Effy measures a loss factor `a` (at most 1) and a
+constant loss `c` (at least 0) for every PV string, the grid import and the
+discharge, and a loss factor `a` for the charge and the export, from the balance
+of every slot with the standby power as the system's own consumption. The fit is
+only measured: it is applied to no value. It is bounded to what is physically
+possible; the unconstrained fit is never shown.
 
 The state is the number of elements (inputs and outputs) with a fit; the sensor
 is unavailable until the first fit. The attributes are `fitted_on` (the date the
-intervals were drawn for), `inputs` and `outputs`, each keyed by the entity ID of
-the source sensor:
+intervals were drawn for), `inputs` and `outputs`, each keyed by the entity ID
+of the source sensor:
 
 - per input: `a`, `c`, `slots` (the slots it rests on), `a_interval` and
   `c_interval` (a 95 % interval, a bootstrap over whole days; its random seed is
@@ -886,6 +909,17 @@ effective_value = sensor_value − loss_share    (≥ 0)
 
 The invariant `Σ effective_inputs = Σ outputs` always holds, with `eps_in`
 counted among the inputs and `eps_out` among the outputs.
+
+**With the noise switch on** (ADR-030 decision 8), the value of each PV input
+that enters the formula above is its **noise-deducted value**: a smoothed value
+at or below the input's noise level gate counts as exactly 0, one above it as
+`value − noise level offset`. The rule is applied inside the calculation, to the
+smoothed value of every slot, with the levels Effy keeps for the entry; an input
+that has no levels yet is used as it is. The total loss, the waterfall, the
+effective values, the PV sum, the PV share and the PV delta integrals all follow
+(the effective series still add up to the outputs, so the PV share falls and the
+total loss with it). The derived-power and smoothed series, and the grid import,
+discharge and EPS values, stay as they are. With the switch off nothing changes.
 
 ---
 

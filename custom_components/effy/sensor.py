@@ -25,6 +25,9 @@ EffyHouseholdConsumptionSensor (TASK-0049, ADR-029 decision 3) is the PV sum's s
 household consumption: the power the household used in the last completed slot, in W. It only
 receives the live push after a recalculation and restores its state; it exists only while a
 household import sensor is configured, and is published (TASK-0045f, ADR-029).
+EffyNoiseDeductedSensor (TASK-0055, ADR-030 decision 7) is the smoothed sensor's sibling for a PV
+input: its readings gated by the noise level gate and deducted by the noise level offset, per slot,
+written by Effy itself whatever the noise switch says; it gets the live push of its last slot.
 EffyDeltaIntegralSensor (TASK-0045d, ADR-027 decision 3; TASK-0050, ADR-029 decision 5) is the
 delta integral: for PV, per PV input and combined (its subclass EffyPvDeltaIntegralSensor, the
 name CAP-13 knows); for the household consumption, its *today* and *total* energy sensors.
@@ -103,6 +106,8 @@ from .const import (
     DEFAULT_MAX_HISTORY_DAYS,
     DOMAIN,
     LOSS_FIT_KEY,
+    NOISE_DEDUCTED_SUFFIX,
+    NOISE_DEDUCTED_TRANSLATION_KEY,
     PV_DELTA_INPUT_TRANSLATION_KEY,
     PV_DELTA_INTEGRAL_TODAY_SUFFIX,
     PV_DELTA_TODAY_ENTITY_ID,
@@ -142,6 +147,7 @@ from .effy_exports import (
     EFFY_SERIES_DERIVED,
     EFFY_SERIES_DISCHARGE,
     EFFY_SERIES_EFFECTIVE,
+    EFFY_SERIES_NOISE_DEDUCTED,
     EFFY_SERIES_ROUNDTRIP,
     EFFY_SERIES_SMOOTHED,
     EFFY_SPAN_SLOT,
@@ -326,6 +332,7 @@ async def async_setup_entry(
     entities.extend(_pv_share_entities(hass, entry, coordinator))
     entities.extend(_household_consumption_entities(hass, entry, coordinator))
     entities.extend(_pv_delta_entities(hass, entry, coordinator))
+    entities.extend(_noise_deducted_entities(hass, entry, coordinator))
     entities.extend(_household_consumption_integral_entities(hass, entry, coordinator))
     entities.extend(_standby_entities(hass, entry, coordinator))
     entities.extend(_efficiency_entities(hass, entry, coordinator))
@@ -402,6 +409,33 @@ def _household_consumption_entities(
     if stale is not None:
         registry.async_remove(stale)
     return []
+
+
+def _noise_deducted_entities(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: EffyCoordinator
+) -> list[SensorEntity]:
+    """The noise-deducted series of each PV input (ADR-030 decision 7), whatever the switch says.
+
+    A PV input is a power-family sensor; one whose state says it is an energy counter has none.
+    Every such entity in the registry whose input is gone (or is an energy counter) is removed
+    from the registry; the statistics stay.
+    """
+    entities: list[SensorEntity] = []
+    for source in coordinator.pv_input_ids:
+        meta = get_sensor_meta(hass, source)
+        if meta and is_energy_family(meta.get("state_class"), meta.get("unit", "W")):
+            continue
+        entities.append(EffyNoiseDeductedSensor(hass, entry, coordinator, source))
+    wanted = {str(entity.unique_id) for entity in entities}
+    registry = er.async_get(hass)
+    for registered in list(er.async_entries_for_config_entry(registry, entry.entry_id)):
+        unique_id = registered.unique_id
+        is_series = unique_id.startswith(f"{entry.entry_id}_") and unique_id.endswith(
+            NOISE_DEDUCTED_SUFFIX
+        )
+        if registered.domain == "sensor" and is_series and unique_id not in wanted:
+            registry.async_remove(registered.entity_id)
+    return entities
 
 
 def _pv_delta_entities(
@@ -1154,6 +1188,103 @@ class EffySmoothedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
         See EffySensor._on_updated for the full rationale and the
         "right value, provisionally wrong slot" tradeoff this accepts.
         """
+        self._attr_native_value = round(value, 3) if value is not None else None
+        if unit is not None:
+            self._attr_native_unit_of_measurement = unit
+        self.async_write_ha_state()
+
+
+class EffyNoiseDeductedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
+    """The noise-deducted series of one PV input (ADR-030 decision 7, TASK-0055).
+
+    The input's raw readings, each gated by its noise level gate (at or below it counts as 0) and
+    deducted by its noise level offset (above it), aggregated per 5-minute slot, time-weighted,
+    by Effy itself from the PV sensor's raw states: the recorder's late compilation does not
+    matter (``history.async_update_noise_deducted``). An input with no levels yet has its source
+    reading. It exists whatever the noise switch says, and with the switch off no other Effy
+    entity changes. Like the smoothed sensor it receives the live push of the last slot it was
+    written for (ADR-016), keeps no listener of its own, restores its last state and is published
+    (series ``noise_deducted``, ADR-029); Home Assistant records it, so its statistics exist.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_translation_key = NOISE_DEDUCTED_TRANSLATION_KEY
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        coordinator: EffyCoordinator,
+        source_entity_id: str,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._coordinator = coordinator
+        self._source_entity_id = source_entity_id
+        self._slug = slugify(source_entity_id.split(".")[-1])
+        self._attr_unique_id = f"{entry.entry_id}_{self._slug}{NOISE_DEDUCTED_SUFFIX}"
+        self._attr_native_value: float | None = None
+        self._attr_native_unit_of_measurement: str | None = None
+        self._unsub_updates: Callable[[], None] | None = None
+        self._unregister_published: Callable[[], None] | None = None
+
+    @property
+    def unique_id(self) -> str:
+        return self._attr_unique_id or ""
+
+    @property
+    def entity_id(self) -> str:
+        return f"sensor.effy_{self._slug}{NOISE_DEDUCTED_SUFFIX}"
+
+    @entity_id.setter
+    def entity_id(self, value: str) -> None:
+        pass
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return _device_info(self._entry)
+
+    @property
+    def translation_placeholders(self) -> dict[str, str]:
+        """The source's name, like the other per-source sensors."""
+        state = self._hass.states.get(self._source_entity_id)
+        friendly = state.attributes.get("friendly_name", self._slug) if state else self._slug
+        return {"source_name": str(friendly)}
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the last state (ADR-021 §6; provisional, ADR-016), subscribe to the push after
+        a recalculation and register the published descriptor (ADR-021 §5)."""
+        await super().async_added_to_hass()
+        value, unit, _attrs = await _async_restore_measurement(self)
+        if value is not None:
+            self._attr_native_value = value
+            if unit is not None:
+                self._attr_native_unit_of_measurement = unit
+        self._unsub_updates = self._coordinator.subscribe_updates(self.entity_id, self._on_updated)
+        self._unregister_published = self._coordinator.register_published(
+            _source_descriptor(
+                self._entry,
+                self._coordinator,
+                self.entity_id,
+                EFFY_SERIES_NOISE_DEDUCTED,
+                self._source_entity_id,
+            )
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_updates is not None:
+            self._unsub_updates()
+            self._unsub_updates = None
+        if self._unregister_published is not None:
+            self._unregister_published()
+            self._unregister_published = None
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_updated(self, value: float | None, unit: str | None) -> None:
+        """Push the last-written slot's value as the live state (ADR-016)."""
         self._attr_native_value = round(value, 3) if value is not None else None
         if unit is not None:
             self._attr_native_unit_of_measurement = unit

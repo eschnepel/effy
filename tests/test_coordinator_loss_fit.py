@@ -209,7 +209,8 @@ class TestPublication:
         await _job(coord)
         async with coord._recorder_job_lock():
             await coord._async_rebuild_loss()
-        assert len(calls) == 2 and calls[1][0] is coord.loss_state and calls[1][0].gross == 99.0
+        assert len(calls) == 2 and calls[1][0] is coord.loss_state
+        assert coord.loss_state is not None and coord.loss_state.gross == 99.0
 
     async def test_a_failing_publication_fails_no_job_and_is_tried_again(
         self, monkeypatch: Any

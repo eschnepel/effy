@@ -98,6 +98,9 @@
       "derived_power_sensor": {
         "name": "{source_name} (abgeleitete Leistung)"
       },
+      "pv_noise_deducted": {
+        "name": "{source_name} (rauschbereinigt)"
+      },
       "recalculated_from": {
         "name": "Neu berechnet ab"
       },
