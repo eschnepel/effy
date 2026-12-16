@@ -221,11 +221,13 @@ gate** applied first (a reading at or below it counts as exactly 0) and the
 states of the PV sensor (its own short-term cache), time-weighted and gated
 reading by reading, so the recorder's late compilation, or its absence, does not
 matter. An input with no noise levels yet has its source reading as
-noise-deducted value. The sensor shows the last completed slot's value after
-every slot job, is recorded by Home Assistant like the other Effy sensors, is
-published in the contract below and serves the surplus calculation. With the
-switch off nothing else Effy shows changes, and the series' history before the
-first slot job is not filled yet.
+noise-deducted value. The sensor shows the live value: the PV sensor's current
+reading, gated and deducted, on every change of that reading (the 5-minute slot
+means are the series Home Assistant records and Effy publishes). It is recorded
+by Home Assistant like the other Effy sensors, is published in the contract
+below and serves the surplus calculation. With the switch off nothing else Effy
+shows changes, and the series' history before the first slot job is not filled
+yet.
 
 ### PV share now
 

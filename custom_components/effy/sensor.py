@@ -44,6 +44,7 @@ least one BMS input is configured.
 from __future__ import annotations
 
 from collections.abc import Callable
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -68,6 +69,7 @@ from .calculation import (
     band_label,
     drain_restore_data,
     effective_in_original_unit,
+    noise_deducted,
     run_restore_data,
     battery_restore_data,
 )
@@ -1202,9 +1204,11 @@ class EffyNoiseDeductedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc
     by Effy itself from the PV sensor's raw states: the recorder's late compilation does not
     matter (``history.async_update_noise_deducted``). An input with no levels yet has its source
     reading. It exists whatever the noise switch says, and with the switch off no other Effy
-    entity changes. Like the smoothed sensor it receives the live push of the last slot it was
-    written for (ADR-016), keeps no listener of its own, restores its last state and is published
-    (series ``noise_deducted``, ADR-029); Home Assistant records it, so its statistics exist.
+    entity changes. Its live state is the source's current reading gated and deducted, on every
+    change of the source (not the last slot's mean, which Home Assistant records through the
+    5-minute series); a slot push or a new set of levels recalculates it from the source's
+    current state. It restores its last state and is published (series ``noise_deducted``,
+    ADR-029); Home Assistant records it, so its statistics exist.
     """
 
     _attr_should_poll = False
@@ -1229,6 +1233,7 @@ class EffyNoiseDeductedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc
         self._attr_native_value: float | None = None
         self._attr_native_unit_of_measurement: str | None = None
         self._unsub_updates: Callable[[], None] | None = None
+        self._unsub_source: Callable[[], None] | None = None
         self._unregister_published: Callable[[], None] | None = None
 
     @property
@@ -1264,6 +1269,10 @@ class EffyNoiseDeductedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc
             if unit is not None:
                 self._attr_native_unit_of_measurement = unit
         self._unsub_updates = self._coordinator.subscribe_updates(self.entity_id, self._on_updated)
+        self._unsub_source = async_track_state_change_event(
+            self._hass, [self._source_entity_id], self._on_source_changed
+        )
+        self._refresh_live()
         self._unregister_published = self._coordinator.register_published(
             _source_descriptor(
                 self._entry,
@@ -1278,17 +1287,56 @@ class EffyNoiseDeductedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc
         if self._unsub_updates is not None:
             self._unsub_updates()
             self._unsub_updates = None
+        if self._unsub_source is not None:
+            self._unsub_source()
+            self._unsub_source = None
         if self._unregister_published is not None:
             self._unregister_published()
             self._unregister_published = None
 
-    @callback  # type: ignore[untyped-decorator]
-    def _on_updated(self, value: float | None, unit: str | None) -> None:
-        """Push the last-written slot's value as the live state (ADR-016)."""
-        self._attr_native_value = round(value, 3) if value is not None else None
-        if unit is not None:
+    def _refresh_live(self) -> bool:
+        """Set the live value from the source's current state; False when nothing changed.
+
+        The source's reading, gated and deducted with the levels held (the source reading itself
+        while the input has none). A source with no number as state (``unavailable``,
+        ``unknown``) makes the value unknown; the unit is the source's. A source with no state
+        yet changes nothing, so a restored value stays.
+        """
+        state = self._hass.states.get(self._source_entity_id)
+        if state is None:
+            return False
+        unit: str | None = state.attributes.get("unit_of_measurement")
+        reading: float | None
+        try:
+            reading = float(state.state)
+        except (TypeError, ValueError):
+            reading = None
+        if reading is not None and not math.isfinite(reading):
+            reading = None
+        levels = self._coordinator.noise_levels.get(self._source_entity_id)
+        value = None if reading is None else round(noise_deducted(reading, levels), 3)
+        changed = value != self._attr_native_value
+        self._attr_native_value = value
+        if unit is not None and unit != self._attr_native_unit_of_measurement:
             self._attr_native_unit_of_measurement = unit
-        self.async_write_ha_state()
+            changed = True
+        return changed
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_source_changed(self, _event: Any) -> None:
+        """Every change of the source is a new live value (ADR-030 decision 7)."""
+        if self._refresh_live():
+            self.async_write_ha_state()
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_updated(self, _value: float | None, _unit: str | None) -> None:
+        """A slot was written or the levels may have changed: recalculate the live value.
+
+        The pushed value is the last slot's mean, which is not the live state; the live value
+        comes from the source's current reading (ADR-016 is kept for the other series).
+        """
+        if self._refresh_live():
+            self.async_write_ha_state()
 
 
 class EffyPvSumSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]

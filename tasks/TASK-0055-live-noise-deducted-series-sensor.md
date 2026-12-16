@@ -21,7 +21,9 @@ and is published in the typed contract.
 ## Acceptance Criteria
 
 - Given a live PV reading at or below its input's gate, then the sensor's value
-  is 0; above it, `reading − offset`.
+  is 0; above it, `reading − offset`. The value follows every change of the PV
+  sensor, not only the 5-minute slot job (corrected 2026-12-16 after a test on
+  the live system: the first version showed the last slot's mean).
 - Given the 5-minute slot means, then Effy calculates them from its own
   short-term cache with the same code as the past, so the recorder's late (or
   absent) compilation does not matter.

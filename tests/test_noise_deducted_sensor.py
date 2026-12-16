@@ -30,6 +30,7 @@ class _PvCoordinator(_Coordinator):
     def __init__(self, pv: list[str] | None = None) -> None:
         super().__init__()
         self.pv_input_ids = [PV] if pv is None else pv
+        self.noise_levels: dict[str, Any] = {}
 
 
 def _hass(states: dict[str, Any] | None = None) -> Any:
@@ -98,22 +99,86 @@ class TestPublished:
 
 
 class TestLiveStateAndRestore:
-    async def test_the_last_slots_value_is_pushed_in_the_sources_unit(self) -> None:
-        coordinator = _PvCoordinator()
-        entity = _entity(coordinator)
-        entity.async_write_ha_state = lambda: None
-        await entity.async_added_to_hass()
-        coordinator.updates[ID](17.54321, "W")
-        assert entity._attr_native_value == 17.543
-        assert entity._attr_native_unit_of_measurement == "W"
+    def _live(
+        self, monkeypatch: pytest.MonkeyPatch, reading: str, levels: Any = None
+    ) -> tuple[Any, dict[str, Any], list[Any]]:
+        """An entity on a source holding ``reading``; returns it, the source states and the
+        callbacks the state tracker received."""
+        tracked: list[Any] = []
 
-    async def test_0_is_a_value_not_unknown(self) -> None:
+        def track(_hass: Any, ids: list[str], callback: Any) -> Any:
+            tracked.append((ids, callback))
+            return lambda: tracked.append("unsubscribed")
+
+        monkeypatch.setattr(_sensor, "async_track_state_change_event", track)
+        states: dict[str, Any] = {PV: SimpleNamespace(state=reading, attributes=POWER)}
         coordinator = _PvCoordinator()
-        entity = _entity(coordinator)
-        entity.async_write_ha_state = lambda: None
+        coordinator.noise_levels = {} if levels is None else {PV: levels}
+        entity = _entity(coordinator, states=states)
+        writes: list[Any] = []
+        entity.async_write_ha_state = lambda: writes.append(entity._attr_native_value)
+        return entity, states, tracked
+
+    async def test_every_change_of_the_source_is_a_live_value(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        levels = SimpleNamespace(gate=15.0, offset=10.0)
+        entity, states, tracked = self._live(monkeypatch, "100", levels)
         await entity.async_added_to_hass()
+        assert tracked[0][0] == [PV]
+        assert entity._attr_native_value == 90.0  # at start, from the source's current state
+        assert entity._attr_native_unit_of_measurement == "W"
+        for reading, expected in (("15", 0.0), ("16.5", 6.5), ("0", 0.0), ("250.25", 240.25)):
+            states[PV] = SimpleNamespace(state=reading, attributes=POWER)
+            tracked[0][1](None)
+            assert entity._attr_native_value == expected
+
+    async def test_an_input_without_levels_shows_its_source_reading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entity, _states, _tracked = self._live(monkeypatch, "42.5")
+        await entity.async_added_to_hass()
+        assert entity._attr_native_value == 42.5
+
+    @pytest.mark.parametrize("state", ["unavailable", "unknown", "nan"])
+    async def test_a_source_without_a_number_makes_it_unknown(
+        self, monkeypatch: pytest.MonkeyPatch, state: str
+    ) -> None:
+        entity, states, tracked = self._live(monkeypatch, "100")
+        await entity.async_added_to_hass()
+        states[PV] = SimpleNamespace(state=state, attributes=POWER)
+        tracked[0][1](None)
+        assert entity._attr_native_value is None
+
+    async def test_a_slot_push_recalculates_from_the_source_and_does_not_show_the_slot_mean(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        levels = SimpleNamespace(gate=15.0, offset=10.0)
+        entity, states, _tracked = self._live(monkeypatch, "100", levels)
+        coordinator = entity._coordinator
+        await entity.async_added_to_hass()
+        states[PV] = SimpleNamespace(state="60", attributes=POWER)
+        coordinator.updates[ID](17.54321, "W")  # the last slot's mean
+        assert entity._attr_native_value == 50.0
+
+    async def test_the_new_levels_apply_at_the_next_push(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entity, _states, _tracked = self._live(monkeypatch, "100")
+        coordinator = entity._coordinator
+        await entity.async_added_to_hass()
+        assert entity._attr_native_value == 100.0
+        coordinator.noise_levels = {PV: SimpleNamespace(gate=15.0, offset=12.5)}
         coordinator.updates[ID](0.0, "W")
-        assert entity._attr_native_value == 0.0
+        assert entity._attr_native_value == 87.5
+
+    async def test_the_source_listener_is_removed_with_the_entity(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entity, _states, tracked = self._live(monkeypatch, "100")
+        await entity.async_added_to_hass()
+        await entity.async_will_remove_from_hass()
+        assert "unsubscribed" in tracked
 
     async def test_it_restores_its_last_state(self) -> None:
         entity = _entity()
