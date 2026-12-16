@@ -1,0 +1,180 @@
+"""TASK-0055 — the entity ``sensor.effy_<slug>_noise_deducted`` of a PV input (ADR-030 decision 7).
+
+The series is written by ``history.async_update_noise_deducted`` (see
+``test_pv_noise_deducted_series``); the entity gives it a place to attach to, a live state and its
+place in the published contract. ``sensor.py`` is the real module loaded by
+``test_standby_sensor`` with Home Assistant stubbed.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tests.support import GROUP_KEYS
+from tests.test_published_sensors import _Coordinator, _Entry, _last
+from tests.test_sensor_setup import ENERGY, POWER, _Platform, _SetupEntry, _state
+from tests.test_standby_sensor import _Registry, _registry, _sensor
+
+PV = "sensor.pv_south"
+ID = "sensor.effy_pv_south_noise_deducted"
+UNIQUE = "entry1_pv_south_noise_deducted"
+BASE = Path(__file__).resolve().parents[1] / "custom_components" / "effy"
+
+
+class _PvCoordinator(_Coordinator):
+    def __init__(self, pv: list[str] | None = None) -> None:
+        super().__init__()
+        self.pv_input_ids = [PV] if pv is None else pv
+
+
+def _hass(states: dict[str, Any] | None = None) -> Any:
+    return SimpleNamespace(states=SimpleNamespace(get=(states or {}).get))
+
+
+def _entity(coordinator: _Coordinator | None = None, source: str = PV, states: Any = None) -> Any:
+    return _sensor.EffyNoiseDeductedSensor(
+        _hass(states), _Entry(), coordinator or _PvCoordinator(), source
+    )
+
+
+class TestIdentity:
+    def test_ids_class_and_unit(self) -> None:
+        entity = _entity()
+        assert entity.entity_id == ID
+        assert entity.unique_id == UNIQUE
+        assert entity._attr_translation_key == "pv_noise_deducted"
+        assert entity._attr_state_class == "measurement"
+        assert entity._attr_device_class == "power"
+        assert entity._attr_has_entity_name is True
+        assert entity.device_info["name"] == "Effy"
+
+    def test_the_entity_id_is_fixed_and_cannot_be_renamed_by_the_registry(self) -> None:
+        entity = _entity()
+        entity.entity_id = "sensor.something_else"
+        assert entity.entity_id == ID
+
+    def test_the_name_has_the_sources_friendly_name_or_its_slug(self) -> None:
+        named = _entity(states={PV: _state({"friendly_name": "PV South"})})
+        assert named.translation_placeholders == {"source_name": "PV South"}
+        assert _entity().translation_placeholders == {"source_name": "pv_south"}
+
+    def test_the_translations_name_it_in_english_and_german(self) -> None:
+        en = json.loads((BASE / "translations" / "en.json").read_text(encoding="utf-8"))
+        de = json.loads((BASE / "translations" / "de.json").read_text(encoding="utf-8"))
+        assert (
+            en["entity"]["sensor"]["pv_noise_deducted"]["name"] == "{source_name} (noise-deducted)"
+        )
+        german = de["entity"]["sensor"]["pv_noise_deducted"]["name"]
+        assert (
+            "{source_name}" in german
+            and german != en["entity"]["sensor"]["pv_noise_deducted"]["name"]
+        )
+
+
+class TestPublished:
+    async def test_it_is_published_as_the_noise_deducted_series_of_the_pv_input(self) -> None:
+        coordinator = _PvCoordinator()
+        entity = _entity(coordinator)
+        await entity.async_added_to_hass()
+        descriptor = coordinator.registry[ID]
+        assert [descriptor[k] for k in GROUP_KEYS] == [
+            "noise_deducted",
+            "power",
+            "source",
+            "slot",
+            "pv",
+            "input",
+            "pv",
+            ["mean", "state"],
+        ]
+        assert descriptor["source_entity_id"] == PV  # listed under its input in ``sources``
+        await entity.async_will_remove_from_hass()
+        assert coordinator.registry == {}
+
+
+class TestLiveStateAndRestore:
+    async def test_the_last_slots_value_is_pushed_in_the_sources_unit(self) -> None:
+        coordinator = _PvCoordinator()
+        entity = _entity(coordinator)
+        entity.async_write_ha_state = lambda: None
+        await entity.async_added_to_hass()
+        coordinator.updates[ID](17.54321, "W")
+        assert entity._attr_native_value == 17.543
+        assert entity._attr_native_unit_of_measurement == "W"
+
+    async def test_0_is_a_value_not_unknown(self) -> None:
+        coordinator = _PvCoordinator()
+        entity = _entity(coordinator)
+        entity.async_write_ha_state = lambda: None
+        await entity.async_added_to_hass()
+        coordinator.updates[ID](0.0, "W")
+        assert entity._attr_native_value == 0.0
+
+    async def test_it_restores_its_last_state(self) -> None:
+        entity = _entity()
+        entity.last_state = _last("12.5", {"unit_of_measurement": "W"})
+        await entity.async_added_to_hass()
+        assert entity._attr_native_value == 12.5
+        assert entity._attr_native_unit_of_measurement == "W"
+
+    @pytest.mark.parametrize("state", ["unknown", "unavailable", "not-a-number"])
+    async def test_a_last_state_that_is_not_a_number_restores_nothing(self, state: str) -> None:
+        entity = _entity()
+        entity.last_state = _last(state, {"unit_of_measurement": "W"})
+        await entity.async_added_to_hass()
+        assert entity._attr_native_value is None
+
+
+class TestExistence:
+    def _created(
+        self, coordinator: _Coordinator, states: dict[str, Any] | None = None
+    ) -> list[str]:
+        entities = _sensor._noise_deducted_entities(_hass(states), _Entry(), coordinator)
+        return [e.entity_id for e in entities]
+
+    def test_one_per_pv_input(self) -> None:
+        _registry[0] = _Registry({})
+        both = _PvCoordinator(["sensor.pv_a", "sensor.pv_b"])
+        assert self._created(both) == [
+            "sensor.effy_pv_a_noise_deducted",
+            "sensor.effy_pv_b_noise_deducted",
+        ]
+        assert _registry[0].removed == []
+
+    def test_a_pv_input_that_is_an_energy_counter_has_none(self) -> None:
+        _registry[0] = _Registry({})
+        states = {"sensor.pv_a": _state(ENERGY), "sensor.pv_b": _state(POWER)}
+        both = _PvCoordinator(["sensor.pv_a", "sensor.pv_b"])
+        assert self._created(both, states) == ["sensor.effy_pv_b_noise_deducted"]
+
+    def test_the_registered_entity_of_an_input_that_is_gone_is_removed_with_its_statistics_kept(
+        self,
+    ) -> None:
+        _registry[0] = _Registry(
+            {
+                ("sensor", "effy", "entry1_pv_a_noise_deducted"): "sensor.effy_pv_a_noise_deducted",
+                (
+                    "sensor",
+                    "effy",
+                    "entry1_pv_gone_noise_deducted",
+                ): "sensor.effy_pv_gone_noise_deducted",
+                ("sensor", "effy", "entry1_pv_a_smoothed"): "sensor.effy_pv_a_smoothed",
+            }
+        )
+        assert self._created(_PvCoordinator(["sensor.pv_a"])) == ["sensor.effy_pv_a_noise_deducted"]
+        assert _registry[0].removed == ["sensor.effy_pv_gone_noise_deducted"]
+
+    async def test_the_platform_adds_it_whatever_the_switch_says(self) -> None:
+        for switch in (False, True):
+            _registry[0] = _Registry({})
+            entry = _SetupEntry(["sensor.pv_power"], [])
+            entry.options["pv_noise_deduction"] = switch
+            platform = _Platform(entry, {"sensor.pv_power": _state(POWER)})
+            await platform.setup()
+            names = [type(e).__name__ for batch in platform.added for e in batch]
+            assert names.count("EffyNoiseDeductedSensor") == 1

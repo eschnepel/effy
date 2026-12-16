@@ -209,6 +209,24 @@ Each effective sensor exposes three extra attributes for diagnostics:
 - `total_loss_w` – total system loss in W for the current reading
 - `loss_share_w` – the share of that loss assigned to this sensor in W
 
+### PV noise-deducted series
+
+Per PV input Effy creates `sensor.effy_<name>_noise_deducted` ("PV South
+(noise-deducted)", W, state class measurement), whatever the noise switch says
+(ADR-030). A string with no real power toggles between 0 W and a ceiling; the
+**noise-deducted series** is the string's raw readings with the **noise level
+gate** applied first (a reading at or below it counts as exactly 0) and the
+**noise level offset** deducted after (a reading above it counts as
+`reading − offset`). Effy calculates the 5-minute slot means itself from the raw
+states of the PV sensor (its own short-term cache), time-weighted and gated
+reading by reading, so the recorder's late compilation, or its absence, does not
+matter. An input with no noise levels yet has its source reading as
+noise-deducted value. The sensor shows the last completed slot's value after
+every slot job, is recorded by Home Assistant like the other Effy sensors, is
+published in the contract below and serves the surplus calculation. With the
+switch off nothing else Effy shows changes, and the series' history before the
+first slot job is not filled yet.
+
 ### PV share now
 
 With a PV input or an EPS sensor in the configuration, Effy also creates
@@ -526,7 +544,7 @@ list are sorted too.
 | -- | -- |
 | `schema_version` | Raised only when an existing key or its meaning changes; new keys and new values do not raise it. Version 2 is the grouped contract described here; version 1, a flat list with one entry per sensor, was never read by anybody |
 | `max_history_days` | The configured number of history days |
-| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share) or `consumption` (the household's consumption). The value never repeats the quantity |
+| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share), `consumption` (the household's consumption) or `noise_deducted` (a PV input's readings with its noise level gate applied and its noise level offset deducted, ADR-030). The value never repeats the quantity |
 | `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency`, `capacity` (kWh the battery holds, an estimate) or `share` |
 | `scope` | How much of the system it covers: `source` (one configured sensor, listed under it in `sources`), `combined` (the addition over several sources of one kind, for example all PV inputs) or `system` (the system as a whole). `combined` and `system` sensors are in no `sources` list |
 | `span` | The time one value covers: `slot` (one slot), `today` (since local midnight) or `total` (since the running total began) |
@@ -556,6 +574,10 @@ searching the groups. A source with no Effy sensor has no key.
 - **The PV energy** (ADR-027) is quantity `energy` with series `effective`: one
   sensor per PV input (scope `source`, span `today`) and two for all PV together
   (scope `combined`, spans `today` and `total`).
+- **The noise-deducted series** (ADR-030) of a PV input is series
+  `noise_deducted` (quantity `power`, scope `source`, role `pv`, direction
+  `input`, function `pv`), one sensor per PV input, listed under it in
+  `sources`. A reader that does not know the value `noise_deducted` ignores it.
 - **The fixed entity IDs** of the sensors there is one of are symbols of
   `effy_exports.py` (the PV sum, the PV share, the PV energy, the standby power,
   the efficiencies and the household consumption); a reader may name them
@@ -595,6 +617,7 @@ after the loss is distributed. An output has no `effective` series.
 | Entry | series | quantity | scope | span | role | direction | function |
 | -- | -- | -- | -- | -- | -- | -- | -- |
 | PV input | effective / derived / smoothed | power | source | slot | pv | input | pv |
+| PV input, noise-deducted | noise_deducted | power | source | slot | pv | input | pv |
 | Grid import counter | effective / derived / smoothed | power | source | slot | bms | input | grid_import |
 | Discharge counter | effective / derived / smoothed | power | source | slot | bms | input | discharge |
 | Charge counter | derived / smoothed | power | source | slot | bms | output | charge |

@@ -223,6 +223,7 @@ from .calculation import (
     interpolate_slot_gaps,
     loss_feed,
     noise_deducted,
+    noise_deducted_slot_means,
     noise_input_slots,
     noise_levels,
     noise_silent_slots,
@@ -1211,6 +1212,15 @@ def _effy_smoothed_entity_id(source_entity_id: str) -> str:
     """
     slug = slugify(source_entity_id.split(".")[-1])
     return f"sensor.effy_{slug}_smoothed"
+
+
+def _effy_noise_deducted_entity_id(source_entity_id: str) -> str:
+    """Return the effy_*_noise_deducted entity_id for a PV input (ADR-030 decision 7).
+
+    Mirrors _effy_smoothed_entity_id's slug derivation, with a "_noise_deducted" suffix.
+    """
+    slug = slugify(source_entity_id.split(".")[-1])
+    return f"sensor.effy_{slug}_noise_deducted"
 
 
 # This module, for ``RecorderStorage``: it looks the read functions up here at call time,
@@ -3443,6 +3453,61 @@ async def async_learn_noise_levels(
     }
     earliest = min((row["start"] for pv_rows in rows.values() for row in pv_rows), default=None)
     return levels, noise_window_complete(earliest, start)
+
+
+async def async_update_noise_deducted(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    levels: Mapping[str, NoiseLevels],
+    now: datetime,
+    storage: Storage | None = None,
+) -> dict[str, tuple[float, str]]:
+    """Write the live slots of the noise-deducted series of every PV input (ADR-030 decision 7).
+
+    For the completed slots of the recent window Effy reads the PV sensor's raw states (its own
+    cache, ``Storage.raw_states``) and calculates the 5-minute means itself with
+    ``noise_deducted_slot_means``, whatever the switch says and without waiting for the recorder's
+    compilation; an input with no levels yet has its source reading. Writes only
+    ``sensor.effy_<slug>_noise_deducted`` (short-term rows, the unchanged ones skipped, ADR-024)
+    and returns each entity's ``(value, unit)`` of the last slot, for the live state (ADR-016).
+    An input that is an energy counter, or has no state in the window, has no series. The caller
+    holds the recalculation lock.
+    """
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    slot_seconds = SLOT_MINUTES * 60
+    epoch = now.timestamp()
+    end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
+    start_epoch = (end - RECENT_RECALC_WINDOW).timestamp()
+    start = datetime.fromtimestamp(start_epoch - (start_epoch % slot_seconds), tz=timezone.utc)
+    stats_units = await storage.statistics_units(pv_ids)
+    series: dict[str, dict[str, Any]] = {}
+    for pv_id in pv_ids:
+        live_unit = storage.unit(pv_id)
+        unit = stats_units.get(pv_id) or live_unit
+        if _stat_field_for(storage.state_class(pv_id), unit) == "change":
+            continue
+        states = await storage.raw_states(pv_id, start, end)
+        means = noise_deducted_slot_means(states, levels.get(pv_id), start, end, SLOT_MINUTES)
+        if means:
+            series[_effy_noise_deducted_entity_id(pv_id)] = {
+                "unit": unit,
+                "slot_values": sorted(means.items()),
+            }
+    if not series:
+        return {}
+    await _mark_unchanged(
+        hass,
+        (series,),
+        short_term_cutoff=None,
+        include_long_term=False,
+        phases=_NO_TIMINGS,
+        storage=storage,
+    )
+    await _write_and_forget(hass, storage, series, include_long_term=False)
+    return _last_slot_values(series)
 
 
 async def async_rebuild_efficiency(

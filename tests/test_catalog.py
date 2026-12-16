@@ -86,7 +86,7 @@ def _attributes(descriptor: dict[str, Any]) -> list[Any]:
 
 
 class TestDescribeSourceSeries:
-    @pytest.mark.parametrize("series", ["effective", "derived", "smoothed"])
+    @pytest.mark.parametrize("series", ["effective", "derived", "smoothed", "noise_deducted"])
     def test_a_pv_input_is_an_input_of_role_and_function_pv(self, series: str) -> None:
         descriptor = _describe("sensor.effy_x", series, PV[0])
         assert _attributes(descriptor) == [

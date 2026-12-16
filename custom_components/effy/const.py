@@ -132,6 +132,12 @@ PV_SHARE_ENTITY_ID = EFFY_PV_SHARE_ENTITY_ID
 PV_SHARE_UNIQUE_ID_SUFFIX = "pv_share_now"
 PV_SHARE_TRANSLATION_KEY = "pv_share_now"
 
+# The noise-deducted series of a PV input (ADR-030 decision 7, TASK-0055): ``sensor.effy_<slug>_
+# noise_deducted``, the raw readings gated by the noise level gate and deducted by the noise level
+# offset, aggregated per slot by Effy itself, whatever the noise switch says. Published.
+NOISE_DEDUCTED_SUFFIX = "_noise_deducted"
+NOISE_DEDUCTED_TRANSLATION_KEY = "pv_noise_deducted"
+
 # The PV delta integrals (ADR-027 decision 3, TASK-0045c): a per-input one,
 # ``sensor.effy_<slug>_delta_integral_today``, and the combined *today* and *total* ones.
 # The combined IDs read ``deltasum`` so that no slug can make a per-input ID equal to one

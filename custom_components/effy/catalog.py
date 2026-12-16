@@ -173,7 +173,8 @@ def describe_source_series(
     its own function (ADR-023 decision 11). The EPS sensor (ADR-026) has role and function
     ``eps``; its ``effective`` series, the effective value of the input half, is an
     ``input``, every other series of it (the ``smoothed`` one) is the signed value and has
-    direction ``both``. A household meter (ADR-029) has role ``household``: the import meter
+    direction ``both``. A PV input also has the ``noise_deducted`` series (ADR-030). A household
+    meter (ADR-029) has role ``household``: the import meter
     is an ``input`` with function ``household_import``, signed (direction ``both``) exactly
     when ``household_import_signed`` and the series is the smoothed one; the export meter is
     an ``output`` with function ``household_export``. An additional sensor (ADR-028) is role

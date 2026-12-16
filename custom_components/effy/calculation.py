@@ -1555,6 +1555,44 @@ def noise_deducted(reading: float, levels: NoiseLevels | None) -> float:
     return 0.0 if reading <= levels.gate else reading - levels.offset
 
 
+def noise_deducted_slot_means(
+    states: Sequence[tuple[datetime, str]],
+    levels: NoiseLevels | None,
+    start: datetime,
+    end: datetime,
+    slot_minutes: int,
+) -> dict[datetime, float]:
+    """The 5-minute means of the noise-deducted series from the raw states of a PV sensor
+    (ADR-030 decision 7), one function for the live slot and for the past.
+
+    ``states`` are change events as the recorder returns them, oldest first: a state holds
+    until the next one, the last one until ``end``. Every reading is gated and deducted
+    (``noise_deducted``) first and then averaged per slot, weighted by the time it held, so a
+    string that toggles between 0 W and its ceiling averages 0, not the ceiling's share. Time
+    with no finite number (``unavailable``, ``unknown``, before the first state) has no weight;
+    a slot without any has no row. Only the slots in ``[start, end)`` get one; ``start`` and
+    ``end`` are slot boundaries.
+    """
+    width = timedelta(minutes=slot_minutes)
+    weights: dict[datetime, float] = {}
+    sums: dict[datetime, float] = {}
+    for index, (begin, state) in enumerate(states):
+        reading = _parse_energy_state(state)
+        if reading is None or not math.isfinite(reading):
+            continue
+        value = noise_deducted(reading, levels)
+        held_until = states[index + 1][0] if index + 1 < len(states) else end
+        cursor, stop = max(begin, start), min(held_until, end)
+        while cursor < stop:
+            slot = _slot_aligned(cursor, width)
+            piece_end = min(stop, slot + width)
+            seconds = (piece_end - cursor).total_seconds()
+            weights[slot] = weights.get(slot, 0.0) + seconds
+            sums[slot] = sums.get(slot, 0.0) + value * seconds
+            cursor = piece_end
+    return {slot: sums[slot] / weights[slot] for slot in sorted(weights)}
+
+
 # ---------------------------------------------------------------------------
 # Keeping the noise levels (ADR-030 decisions 2 and 3)
 # ---------------------------------------------------------------------------
