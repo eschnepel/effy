@@ -1,6 +1,6 @@
 # Task: With the switch on, the waterfall and its consumers read the noise-deducted values
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-16)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 8, 9), ADR-001 (loss distribution),
   ADR-027 (PV delta integrals), ADR-024, ADR-014\]
@@ -8,7 +8,7 @@
   `history.py`, `coordinator.py` and `calculation.py` with TASK-0058 and
   TASK-0059.
 - **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
-  approved by the human on 2026-12-15 after review. Not started.
+  approved by the human on 2026-12-15 after review. Implemented 2026-12-16.
 
 ## Goal
 

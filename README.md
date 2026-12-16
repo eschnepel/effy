@@ -97,8 +97,8 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in % (a sensor, number or input_number entity); the global battery efficiency and the calculated battery capacity only count the SoC bands inside this range | – |
 | **Installed capacity sensor** | Optional, needs the SoC sensor: the BMS's installed battery capacity in any unit (a sensor, number or input_number entity). Only its changes are used: when battery modules are added or removed, the calculated battery capacity is adjusted instead of waiting for the old measurements to fade | – |
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
-| **Deduct the PV noise** | One switch for the whole of Effy, "raw or noise-deducted" (ADR-030): off, Effy works with the raw PV readings; on, with the noise-deducted ones. The switch only exists as an option so far: nothing reads it yet. Changing it starts no recalculation | off |
-| **Noise level offset percentile** | The percentile `d` of the noise level offset, a whole number from 0 to 100 (ADR-030 decision 2); a value outside the range is refused. Like the switch it starts no recalculation and nothing reads it yet | 20 |
+| **Deduct the PV noise** | One switch for the whole of Effy, "raw or noise-deducted" (ADR-030): off, Effy works with the raw PV readings; on, the waterfall, the Loss, the PV share, the effective PV series and sum and the PV delta integrals use each PV input's noise-deducted value (see "How the algorithm works"). Slots computed from then on are written noise-deducted; stored slots change only when you press Re-calculate History. Changing it starts no recalculation | off |
+| **Noise level offset percentile** | The percentile `d` of the noise level offset, a whole number from 0 to 100 (ADR-030 decision 2); a value outside the range is refused. Like the switch it starts no recalculation | 20 |
 
 The four BMS counters are one optional picker each. At least one input in total
 is required (a PV sensor, the grid import or the discharge counter) and at least
@@ -873,6 +873,17 @@ effective_value = sensor_value − loss_share    (≥ 0)
 
 The invariant `Σ effective_inputs = Σ outputs` always holds, with `eps_in`
 counted among the inputs and `eps_out` among the outputs.
+
+**With the noise switch on** (ADR-030 decision 8), the value of each PV input
+that enters the formula above is its **noise-deducted value**: a smoothed value
+at or below the input's noise level gate counts as exactly 0, one above it as
+`value − noise level offset`. The rule is applied inside the calculation, to the
+smoothed value of every slot, with the levels Effy keeps for the entry; an input
+that has no levels yet is used as it is. The total loss, the waterfall, the
+effective values, the PV sum, the PV share and the PV delta integrals all follow
+(the effective series still add up to the outputs, so the PV share falls and the
+total loss with it). The derived-power and smoothed series, and the grid import,
+discharge and EPS values, stay as they are. With the switch off nothing changes.
 
 ---
 

@@ -280,6 +280,7 @@ from .inputs import (
     installed_capacity_id,
     noise_offset_percentile,
     pv_input_ids,
+    pv_noise_deduction_on,
     series_only_ids,
     soc_id,
 )
@@ -1483,6 +1484,7 @@ async def _compute_effective_slots(
     trigger_since: datetime | None = None,
     phases: _PhaseTimings = _NO_TIMINGS,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Core computation shared by async_recalculate_history and async_recalculate_recent.
 
@@ -1588,6 +1590,13 @@ async def _compute_effective_slots(
 
     ``phases`` (TASK-0010) books the time of this call to the fetch and compute
     phases; the default does nothing.
+
+    ``noise`` (ADR-030 decisions 8 and 9, TASK-0057) is the noise levels per PV input. With the
+    noise switch of ``entry_options`` on, the slot loop gates and deducts each PV input's
+    smoothed value with its own levels before the waterfall, so the effective series, the PV
+    combined series, the PV share and, through the stored rows, the PV delta follow the
+    noise-deducted values; an input without levels is used as it is. With the switch off the
+    argument is ignored, and nothing changes. The derived power and the smoothed series stay raw.
     """
     phases.enter("compute")
     input_ids: list[str] = all_input_ids(entry_options)
@@ -1802,6 +1811,9 @@ async def _compute_effective_slots(
     waterfall = phases.wrap("waterfall", distribute_loss)
     to_original_unit = phases.wrap("conversion", effective_in_original_unit)
     eps = eps_id(entry_options)
+    deduct: Mapping[str, NoiseLevels] = (
+        (noise or {}) if pv_noise_deduction_on(entry_options) else {}
+    )
     with phases.stage("slot loop", items=len(slots)):
         for slot in slots:
             input_readings = readings_for_slot(
@@ -1831,6 +1843,16 @@ async def _compute_effective_slots(
 
             if not input_readings:
                 continue
+
+            if deduct:
+                # ADR-030 decision 8: the rule of decision 4 on the smoothed value of the slot,
+                # before the waterfall; an input without levels keeps its reading
+                input_readings = [
+                    replace(r, raw_value=noise_deducted(r.raw_value, deduct.get(r.entity_id)))
+                    if r.entity_id in pv_ids
+                    else r
+                    for r in input_readings
+                ]
 
             distribution = waterfall(input_readings, output_readings)
 
@@ -1983,6 +2005,7 @@ async def async_recalculate_history(
     storage: Storage | None = None,
     export: ExportHook | None = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     """
     Recalculate and overwrite effy statistics for up to max_history_days.
@@ -2050,6 +2073,9 @@ async def async_recalculate_history(
     the reading cache it started with, the rows the writer scheduled) and writes the
     file. Its time and its outcome are part of the timing record; its failure is logged
     and never changes the result of the run.
+
+    ``noise`` is the noise levels per PV input (ADR-030 decision 8); see
+    ``_compute_effective_slots``. They count only with the noise switch of ``entry_options`` on.
     """
     phases = _PhaseTimings("history", logging.INFO, parse_probe=True)
     storage = _storage_or_default(hass, storage, phases)
@@ -2058,7 +2084,15 @@ async def async_recalculate_history(
     token = _active_export.set(record)
     try:
         return await _recalculate_history(
-            hass, entry_options, energy_reading_cache, storage, phases, export, record, delta_skip
+            hass,
+            entry_options,
+            energy_reading_cache,
+            storage,
+            phases,
+            export,
+            record,
+            delta_skip,
+            noise,
         )
     finally:
         _active_export.reset(token)
@@ -2092,6 +2126,7 @@ async def _recalculate_history(
     export: ExportHook | None = None,
     record: ExportRecord | None = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     max_days: int = entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS)
     phases.detail_on(_environment_summary(hass, max_days))
@@ -2112,6 +2147,7 @@ async def _recalculate_history(
         energy_reading_cache=energy_reading_cache,
         phases=phases,
         storage=storage,
+        noise=noise,
     )
     # No statistic for the open slot (ADR-016 Amendment 2026-10-16): the
     # recorder inserts that row itself; the live push below is then the last
@@ -2230,6 +2266,7 @@ async def async_recalculate_recent(
     trigger_since: datetime | None = None,
     storage: Storage | None = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     """
     Recalculate and write effy statistics for whatever recent slots need it.
@@ -2313,6 +2350,9 @@ async def async_recalculate_recent(
     _compute_effective_slots' docstring) answered from memory, without a
     single recorder query. Safe to omit (defaults to None); the slot timer
     always provides one in practice.
+
+    ``noise`` is the noise levels per PV input (ADR-030 decision 8); see
+    ``_compute_effective_slots``. A slot computed with the switch on is written noise-deducted.
     """
     phases = _PhaseTimings("recent", logging.DEBUG)
     storage = _storage_or_default(hass, storage, phases)
@@ -2327,6 +2367,7 @@ async def async_recalculate_recent(
             storage,
             phases,
             delta_skip,
+            noise,
         )
     finally:
         storage.set_timing(_NO_TIMINGS)
@@ -2341,6 +2382,7 @@ async def _recalculate_recent(
     storage: Storage,
     phases: _PhaseTimings,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     start = now - RECENT_RECALC_WINDOW
     per_sensor, per_sensor_power, per_sensor_smoothed = await _compute_effective_slots(
@@ -2353,6 +2395,7 @@ async def _recalculate_recent(
         trigger_since=trigger_since,
         phases=phases,
         storage=storage,
+        noise=noise,
     )
     # No statistic for the open slot (ADR-016 Amendment 2026-10-16): the
     # recorder inserts that row itself, Effy only updates it afterwards.
@@ -2435,6 +2478,7 @@ async def async_rewrite_hourly(
     hour_start: datetime,
     storage: Storage | None = None,
     entry_options: dict[str, Any] | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> int:
     """Rewrite one hour's long-term statistic from its 12 short-term rows (TASK-0007a).
 
@@ -2458,6 +2502,8 @@ async def async_rewrite_hourly(
     is recomputed over the whole hour with ``_compute_effective_slots``, the code of the full
     recalculation, from ``entry_options``. Without them the share is left out (its hour is
     corrected by the next history recalculation) rather than written as the mean of its slots.
+    ``noise`` (ADR-030 decision 8) is what ``_compute_effective_slots`` takes, so that the hour
+    follows the same noise-deducted values as the slots.
 
     Exceptions propagate; the caller logs them and does not retry — the next history
     recalculation corrects the hour.
@@ -2482,7 +2528,7 @@ async def async_rewrite_hourly(
             series[statistic_id] = {"unit": units[statistic_id], "slot_values": slot_values}
     if share_wanted and entry_options is not None:
         per_sensor, _power, _smoothed = await _compute_effective_slots(
-            hass, entry_options, hour_start, hour_end, storage=storage
+            hass, entry_options, hour_start, hour_end, storage=storage, noise=noise
         )
         if PV_SHARE_ENTITY_ID in per_sensor:
             series[PV_SHARE_ENTITY_ID] = per_sensor[PV_SHARE_ENTITY_ID]

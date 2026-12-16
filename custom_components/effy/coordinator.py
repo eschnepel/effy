@@ -1270,6 +1270,7 @@ class EffyCoordinator:
                 trigger_since=recent_trigger_since(self._last_recent_run, now),
                 storage=self._storage,
                 delta_skip=self._delta_skip(),
+                noise=self._noise.levels,
             )
             self._book_deltas(deltas)
             # Only reached when the cycle completed (an exception above leaves
@@ -1619,6 +1620,7 @@ class EffyCoordinator:
                 hour_start,
                 storage=self._storage,
                 entry_options=dict(self._entry.options),  # the PV share's hour is recomputed
+                noise=self._noise.levels,
             )
         except Exception:
             _LOGGER.exception("Effy: rewriting the hourly statistics of %s failed", hour_start)
@@ -1665,6 +1667,7 @@ class EffyCoordinator:
             energy_reading_cache=self.last_valid_energy_readings,
             storage=self._storage,
             delta_skip=self._delta_skip(),
+            noise=self._noise.levels,
             **export_kwargs,
         )
         self._book_deltas(deltas)

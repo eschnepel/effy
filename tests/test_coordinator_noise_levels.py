@@ -23,6 +23,7 @@ from tests.test_coordinator_slot import (
     _noise_calls,
     _noise_raise_next,
     _noise_return,
+    _noise_seen,
     _reset_slot_job_fakes,
 )
 
@@ -224,3 +225,19 @@ class TestRestore:
         await coord._async_recalculate_recent_and_report()
         [(_options, _now, _reference, lock_held)] = _noise_calls
         assert lock_held is True
+
+
+class TestTheRecalculationsAreGivenTheLevels:
+    """ADR-030 decision 8: the waterfall of the slot job and of the button deducts internally
+    with the levels the coordinator holds (the history module decides by the switch)."""
+
+    async def test_the_slot_job_and_the_button_pass_the_kept_levels(self) -> None:
+        coord = _coordinator({KEY: STORED}, switch=True)
+        await coord._async_recalculate_recent_and_report()
+        await coord.async_recalculate_history_and_report()
+        assert _noise_seen == [("recent", LEVELS), ("history", LEVELS)]
+
+    async def test_an_entry_without_levels_passes_none_to_deduct(self) -> None:
+        coord = _coordinator(switch=True)
+        await coord._async_recalculate_recent_and_report()
+        assert _noise_seen == [("recent", {})]
