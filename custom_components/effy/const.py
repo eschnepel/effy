@@ -89,6 +89,9 @@ CONF_PV_NOISE_DEDUCTION = "pv_noise_deduction"
 CONF_NOISE_OFFSET_PERCENTILE = "noise_offset_percentile"
 DEFAULT_PV_NOISE_DEDUCTION = False
 DEFAULT_NOISE_OFFSET_PERCENTILE = 20
+# The learned noise levels (ADR-030 decisions 2, 3, TASK-0054) are kept per config entry in its
+# *data*, like the formula signature: storing them reloads nothing.
+CONF_NOISE_LEVELS = "noise_levels"
 # The EPS sensor reports power in one of these units, any other is an error (ADR-026 decision 1).
 EPS_UNITS = ("W", "kW")
 

@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Literal
 
 
@@ -1536,6 +1536,85 @@ def noise_deducted(reading: float, levels: NoiseLevels | None) -> float:
     if levels is None:
         return reading
     return 0.0 if reading <= levels.gate else reading - levels.offset
+
+
+# ---------------------------------------------------------------------------
+# Keeping the noise levels (ADR-030 decisions 2 and 3)
+# ---------------------------------------------------------------------------
+# The levels are learned per config entry from the recorder's per-slot ``max`` and ``mean`` of the
+# PV sensor, refitted once a day while the switch is off and the recorder holds fewer days than
+# the history days, and frozen once the switch is on. What is kept and when it is due are pure.
+
+# The oldest row may lie this far after the start of the window and the window still counts as
+# reaching the history days (a restart or a gap in the statistics).
+NOISE_WINDOW_TOLERANCE = timedelta(hours=1)
+
+
+@dataclass(frozen=True)
+class NoiseLearned:
+    """What is kept of the noise levels of one config entry: the levels per PV input (an input
+    that has none yet is absent), the date of the last discovery and whether that discovery
+    found the window full (the daily refit then stops)."""
+
+    levels: Mapping[str, NoiseLevels] = field(default_factory=dict)
+    discovered: date | None = None
+    complete: bool = False
+
+
+def noise_input_slots(
+    silent: Collection[datetime], rows: Iterable[Mapping[str, Any]]
+) -> list[tuple[float, float]]:
+    """``(maximum, mean)`` of the raw readings of one PV input per silent slot, from the
+    recorder's rows; a row without a maximum or a mean is no reading."""
+    slots: list[tuple[float, float]] = []
+    for row in rows:
+        maximum, mean = row.get("max"), row.get("mean")
+        if row["start"] in silent and maximum is not None and mean is not None:
+            slots.append((float(maximum), float(mean)))
+    return slots
+
+
+def noise_window_complete(earliest: datetime | None, window_start: datetime) -> bool:
+    """Whether the recorder reaches back to the start of the window of the history days:
+    ``earliest`` is the oldest row it returned (``None`` for none)."""
+    return earliest is not None and earliest <= window_start + NOISE_WINDOW_TOLERANCE
+
+
+def noise_refit_due(learned: NoiseLearned, switch_on: bool, today: date) -> bool:
+    """Whether the daily refit runs now: the switch is off, the last discovery did not find the
+    window full and none was made today. With the switch on the levels are frozen."""
+    return not switch_on and not learned.complete and learned.discovered != today
+
+
+def noise_learned_to_data(learned: NoiseLearned) -> dict[str, Any]:
+    """The noise levels as plain data for the entry's data."""
+    return {
+        "discovered": None if learned.discovered is None else learned.discovered.isoformat(),
+        "complete": learned.complete,
+        "levels": {
+            entity_id: {"gate": levels.gate, "offset": levels.offset}
+            for entity_id, levels in learned.levels.items()
+        },
+    }
+
+
+def noise_learned_from_data(data: Any) -> NoiseLearned:
+    """What ``noise_learned_to_data`` produced; whatever in ``data`` is unusable is left out."""
+    if not isinstance(data, Mapping):
+        return NoiseLearned()
+    discovered: date | None = None
+    try:
+        discovered = date.fromisoformat(str(data["discovered"]))
+    except (KeyError, ValueError):
+        discovered = None
+    levels: dict[str, NoiseLevels] = {}
+    stored = data.get("levels")
+    for entity_id, pair in stored.items() if isinstance(stored, Mapping) else ():
+        try:
+            levels[str(entity_id)] = NoiseLevels(float(pair["gate"]), float(pair["offset"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return NoiseLearned(levels=levels, discovered=discovered, complete=data.get("complete") is True)
 
 
 # ---------------------------------------------------------------------------

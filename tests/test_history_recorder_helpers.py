@@ -423,7 +423,7 @@ class TestFetchStatistics:
         )
         return calls
 
-    def test_the_five_minute_mean_and_change_of_the_given_statistics_are_asked_for(
+    def test_the_five_minute_mean_max_and_change_of_the_given_statistics_are_asked_for(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = {"sensor.a": [{"start": self.START, "mean": 1.0}]}
@@ -440,7 +440,7 @@ class TestFetchStatistics:
                     "statistic_ids": ["sensor.a"],
                     "period": "5minute",
                     "units": None,  # the unit the statistics are stored in (ADR-002)
-                    "types": {"mean", "change"},
+                    "types": {"mean", "change", "max"},  # max: the noise levels (ADR-030)
                 },
             )
         ]

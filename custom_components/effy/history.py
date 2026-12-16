@@ -200,6 +200,7 @@ from .calculation import (
     DrainPeak,
     DrainSeen,
     DrainState,
+    NoiseLevels,
     SensorReading,
     TRAPEZOID_MAX_MINUTES,
     _parse_energy_state,
@@ -208,6 +209,7 @@ from .calculation import (
     combined_integral_rows,
     convert_unit,
     drain_activity_start,
+    drain_burst_slots,
     drain_feed,
     drop_open_slot,
     distribute_loss,
@@ -216,6 +218,10 @@ from .calculation import (
     household_consumption,
     integral_rows,
     interpolate_slot_gaps,
+    noise_input_slots,
+    noise_levels,
+    noise_silent_slots,
+    noise_window_complete,
     pv_delta,
     slot_energy_steps,
     steps_from_running_totals,
@@ -266,6 +272,7 @@ from .inputs import (
     household_import_id,
     household_import_is_signed,
     installed_capacity_id,
+    noise_offset_percentile,
     pv_input_ids,
     series_only_ids,
     soc_id,
@@ -3382,6 +3389,57 @@ def efficiency_rebuild_window(entry_options: dict[str, Any], keep_days: int) -> 
     return timedelta(days=min(configured, keep_days))
 
 
+async def async_learn_noise_levels(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    now: datetime,
+    storage: Storage | None = None,
+    reference: float | None = None,
+) -> tuple[dict[str, NoiseLevels | None], bool]:
+    """The noise levels of every PV input, learned from the recorder (ADR-030 decisions 2, 3).
+
+    Reads the recorder's ``max`` and ``mean`` of each PV sensor for the history days up to the
+    last completed slot as of ``now``, takes the slots that are silent for the noise logic
+    (derived series Effy wrote; heating bursts left out, found by replaying the standby machine
+    over the days the recorder holds, judged against ``reference``, the standby estimate held)
+    and gives ``noise_levels`` of them: ``None`` for an input with no awake silent slot. There
+    is no minimum number of readings. Also says whether the recorder reaches back to the history
+    days, the window being full. Reads only; the caller holds the recalculation lock.
+    """
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}, False
+    slot_seconds = SLOT_MINUTES * 60
+    epoch = now.timestamp()
+    end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
+    history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
+    start = end - timedelta(days=history_days)
+    activity = await async_read_drain_activity(hass, entry_options, start, end, storage=storage)
+    replayed = await async_update_standby(
+        hass,
+        entry_options,
+        DrainState(reference=reference),
+        now,
+        storage=storage,
+        window=efficiency_rebuild_window(entry_options, storage.retention_days()),
+    )
+    silent = noise_silent_slots(
+        activity,
+        bms_input_ids(entry_options),
+        configured_output_ids(entry_options),
+        eps_id(entry_options),
+        drain_burst_slots(replayed),
+    )
+    rows = await storage.statistics(pv_ids, start, end)
+    d = noise_offset_percentile(entry_options)
+    levels = {
+        pv_id: noise_levels(noise_input_slots(silent, rows.get(pv_id, [])), d) for pv_id in pv_ids
+    }
+    earliest = min((row["start"] for pv_rows in rows.values() for row in pv_rows), default=None)
+    return levels, noise_window_complete(earliest, start)
+
+
 async def async_rebuild_efficiency(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
@@ -3586,7 +3644,7 @@ def _fetch_statistics(
         statistic_ids=entity_ids,
         period="5minute",
         units=None,
-        types={"mean", "change"},
+        types={"mean", "change", "max"},
     )
 
     # Defensive normalization: statistics_during_period is documented to
