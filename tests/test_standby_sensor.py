@@ -139,7 +139,11 @@ def _load() -> tuple[ModuleType, ModuleType]:
             SensorStateClass=_StateClass,
         )
         stub("homeassistant.helpers")
-        stub("homeassistant.helpers.entity", DeviceInfo=dict)
+        stub(
+            "homeassistant.helpers.entity",
+            DeviceInfo=dict,
+            EntityCategory=type("EntityCategory", (), {"DIAGNOSTIC": "diagnostic"}),
+        )
         stub("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
         stub(
             "homeassistant.helpers.entity_registry",

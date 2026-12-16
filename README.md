@@ -544,14 +544,14 @@ list are sorted too.
 | -- | -- |
 | `schema_version` | Raised only when an existing key or its meaning changes; new keys and new values do not raise it. Version 2 is the grouped contract described here; version 1, a flat list with one entry per sensor, was never read by anybody |
 | `max_history_days` | The configured number of history days |
-| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share), `consumption` (the household's consumption) or `noise_deducted` (a PV input's readings with its noise level gate applied and its noise level offset deducted, ADR-030). The value never repeats the quantity |
-| `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency`, `capacity` (kWh the battery holds, an estimate) or `share` |
+| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share), `consumption` (the household's consumption), `noise_deducted` (a PV input's readings with its noise level gate applied and its noise level offset deducted, ADR-030) or `loss` (the loss fit of the battery system, ADR-030). The value never repeats the quantity |
+| `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency`, `capacity` (kWh the battery holds, an estimate), `share` or `count` (a number of elements) |
 | `scope` | How much of the system it covers: `source` (one configured sensor, listed under it in `sources`), `combined` (the addition over several sources of one kind, for example all PV inputs) or `system` (the system as a whole). `combined` and `system` sensors are in no `sources` list |
 | `span` | The time one value covers: `slot` (one slot), `today` (since local midnight) or `total` (since the running total began) |
 | `role` | `pv`, `bms`, `eps`, `other` or `household`; every output of the battery system is `bms`. `eps` is the EPS/UPS sensor, neither a PV string nor a BMS counter; `other` is an additional sensor; `household` is a household meter and everything computed from it |
 | `direction` | `input` or `output`. `both` is a *signed* series: the smoothed series of the EPS/UPS sensor (positive while energy leaves the system through the port, negative while it enters) and the smoothed series of a household import meter that has no household export sensor (positive from the grid, negative to it). `unknown` is a series of an additional sensor: Effy does not know which way its energy flows |
-| `function` | Which counter or kind of sensor it is: `grid_import`, `discharge`, `charge`, `grid_export` (the counters of the battery system; pick a counter by this), `pv` (a PV input and the sums and energies made from PV), `eps`, `household_import`, `household_export`, `consumption`, `standby`, `efficiency`, `capacity`, `share`, or `unknown` for an additional sensor |
-| `aggregations` | The aggregations the sensor's **short-term** statistics offer, i.e. the `types` to pass to `statistics_during_period`: `mean` and `state` for the series Effy writes, `mean`, `min` and `max` for the standby, efficiency and capacity sensors, `state`, `sum` and `change` for every energy sensor |
+| `function` | Which counter or kind of sensor it is: `grid_import`, `discharge`, `charge`, `grid_export` (the counters of the battery system; pick a counter by this), `pv` (a PV input and the sums and energies made from PV), `eps`, `household_import`, `household_export`, `consumption`, `standby`, `efficiency`, `capacity`, `share`, `loss_fit`, or `unknown` for an additional sensor |
+| `aggregations` | The aggregations the sensor's **short-term** statistics offer, i.e. the `types` to pass to `statistics_during_period`: `mean` and `state` for the series Effy writes, `mean`, `min` and `max` for the standby, efficiency, capacity and loss fit sensors, `state`, `sum` and `change` for every energy sensor |
 | `sensors` | The sorted entity IDs of the sensors of the group |
 
 `sources` maps each configured source sensor to the Effy sensors that depend on
@@ -580,8 +580,8 @@ searching the groups. A source with no Effy sensor has no key.
   `sources`. A reader that does not know the value `noise_deducted` ignores it.
 - **The fixed entity IDs** of the sensors there is one of are symbols of
   `effy_exports.py` (the PV sum, the PV share, the PV energy, the standby power,
-  the efficiencies and the household consumption); a reader may name them
-  directly instead of picking a group.
+  the efficiencies, the loss fit and the household consumption); a reader may
+  name them directly instead of picking a group.
 - **Which sensors are listed:** every Effy sensor that exists, except
   `sensor.effy_recalculated_from` itself. A sensor that is created late (its
   source had no state at startup) is listed from the next recalculation on.
@@ -631,6 +631,7 @@ after the loss is distributed. An output has no `effective` series.
 | Battery efficiency | battery | efficiency | system | slot | bms | output | efficiency |
 | Roundtrip efficiency | roundtrip | efficiency | system | slot | bms | output | efficiency |
 | Calculated battery capacity | capacity | capacity | system | slot | bms | output | capacity |
+| Loss fit | loss | count | system | slot | bms | output | loss_fit |
 | Effective PV Sum now | effective | power | combined | slot | pv | input | pv |
 | PV energy today, per PV input | effective | energy | source | today | pv | input | pv |
 | PV energy today, all PV | effective | energy | combined | today | pv | input | pv |
@@ -803,6 +804,41 @@ with the battery state and restored after a restart. A history recalculation
 replays it with the battery efficiency; a band that the replay found no capacity
 for keeps its earlier sums, rewritten to the installed capacity the replay ends
 with.
+
+### Loss fit
+
+With a BMS input configured, Effy creates the diagnostic sensor
+`sensor.effy_loss_fit` ("Loss fit"), so that the numbers of ADR-030 can be
+judged on the live system. Effy measures a loss factor `a` (at most 1) and a
+constant loss `c` (at least 0) for every PV string, the grid import and the
+discharge, and a loss factor `a` for the charge and the export, from the balance
+of every slot with the standby power as the system's own consumption. The fit is
+only measured: it is applied to no value. It is bounded to what is physically
+possible; the unconstrained fit is never shown.
+
+The state is the number of elements (inputs and outputs) with a fit; the sensor
+is unavailable until the first fit. The attributes are `fitted_on` (the date the
+intervals were drawn for), `inputs` and `outputs`, each keyed by the entity ID
+of the source sensor:
+
+- per input: `a`, `c`, `slots` (the slots it rests on), `a_interval` and
+  `c_interval` (a 95 % interval, a bootstrap over whole days; its random seed is
+  derived from `fitted_on`, so the same date gives the same intervals) and
+  `a_at_bound` and `c_at_bound` (whether the value sits at its bound);
+- per output: `a`, `slots`, `a_interval` and `a_at_bound`;
+- per PV string also `noise_level_gate`, `noise_level_offset` and
+  `noise_histogram`: the histogram of the per-slot maxima of its awake silent
+  slots, in 1 W bins from 0 to 60 W (index 0 is 0 W, index `k` is the bin up to
+  `k` W) and one last bin for everything above, from which the gate is taken. A
+  string with noise levels but no fit has only these three.
+
+The fit, the noise levels and the histogram are refreshed together, on the
+schedule of the noise levels: with the switch "Deduct the PV noise" off, once a
+day until the recorder holds the history days; once the switch is on, only on
+Re-calculate History. The first values appear after a start. The sensor is
+recorded like the other Effy sensors (state class measurement, `mean`, `min` and
+`max`) and published as series `loss`, quantity `count`, function `loss_fit`,
+role `bms`, direction `output` (see "For other integrations").
 
 ### The contract as a file you can copy
 

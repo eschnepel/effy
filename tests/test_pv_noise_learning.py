@@ -110,6 +110,20 @@ class TestStoredData:
         assert json.loads(json.dumps(data)) == data  # plain data, as an entry stores it
         assert _calc.noise_learned_from_data(data) == learned
 
+    def test_the_histogram_of_the_gate_is_kept_with_the_levels(self) -> None:
+        levels = _calc.noise_levels([(17.0, 12.0), (17.0, 13.0), (9.5, 7.0)])
+        assert levels.histogram[17] == 2 and levels.histogram[10] == 1
+        data = _calc.noise_learned_to_data(NoiseLearned(levels={"sensor.a": levels}))
+        assert _calc.noise_learned_from_data(data).levels["sensor.a"].histogram == levels.histogram
+
+    @pytest.mark.parametrize("histogram", [[1, 2], "x", [None] * 62])
+    def test_a_histogram_that_cannot_be_read_is_empty_and_the_levels_stay(
+        self, histogram: Any
+    ) -> None:
+        data = {"levels": {"sensor.a": {"gate": 1, "offset": 2, "histogram": histogram}}}
+        assert _calc.noise_learned_from_data(data).levels["sensor.a"] == NoiseLevels(1.0, 2.0)
+        assert _calc.noise_learned_from_data(data).levels["sensor.a"].histogram == ()
+
     @pytest.mark.parametrize(
         "data",
         [

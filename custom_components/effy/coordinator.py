@@ -138,6 +138,7 @@ from .calculation import (
     DrainState,
     LossDistribution,
     LossState,
+    LossPublished,
     RunState,
     BatteryState,
     band_efficiency,
@@ -145,6 +146,7 @@ from .calculation import (
     drain_seed_estimate,
     drain_state_from_restore,
     loss_keep_state,
+    loss_published,
     loss_restore_data,
     loss_state_from_restore,
     next_local_midnight,
@@ -254,6 +256,7 @@ StandbyCallback = Callable[[DrainState], None]
 EfficiencyCallback = Callable[[RunState], None]
 # The battery machine's state after every slot job (ADR-023 decision 9).
 BatteryCallback = Callable[[BatteryState], None]
+LossCallback = Callable[[LossPublished], None]
 # A PV delta integral after it changed: a booking, the midnight or the base (ADR-027 decision 3).
 DeltaIntegralCallback = Callable[[DeltaIntegral], None]
 # The version of the loss fit's store; ``loss_state_from_restore`` checks its own.
@@ -425,6 +428,12 @@ class EffyCoordinator:
         # data, so they have a store of their own. Loaded at the first job (under the lock),
         # saved after every change; ``None`` until then.
         self._loss_state: LossState | None = None
+        # What the loss fit diagnostic sensor shows (TASK-0062): computed at the first job after
+        # a start and then only as ADR-030 decision 3 schedules the levels (a refit of the noise
+        # levels, a history recalculation); ``_loss_publish_due`` is set by a refit.
+        self._loss_published: LossPublished | None = None
+        self._loss_publish_due = False
+        self._loss_subscribers: list[LossCallback] = []
         self._loss_store: Store[dict[str, Any]] = Store(
             hass, _LOSS_STORE_VERSION, f"{DOMAIN}.loss_fit.{entry.entry_id}"
         )
@@ -1475,6 +1484,48 @@ class EffyCoordinator:
             return
         if new_state is not state:
             self._keep_loss_state(new_state)
+        if self._loss_published is None or self._loss_publish_due:
+            await self._async_publish_loss(now)
+
+    @property
+    def loss_published(self) -> LossPublished | None:
+        """What the loss fit diagnostic sensor shows, ``None`` until the first publication
+        (TASK-0062)."""
+        return self._loss_published
+
+    def subscribe_loss(self, cb: LossCallback) -> Callable[[], None]:
+        """Register the loss fit sensor's callback; it gets every new publication."""
+        self._loss_subscribers.append(cb)
+
+        def _unsubscribe() -> None:
+            if cb in self._loss_subscribers:
+                self._loss_subscribers.remove(cb)
+
+        return _unsubscribe
+
+    async def _async_publish_loss(self, now: datetime) -> None:
+        """Compute what the loss fit sensor shows from the fit and the noise levels as they are
+        now (ADR-030 decision 5; the schedule is decision 3's, see ``__init__``). The bootstrap
+        runs in an executor. A failure is logged and never fails the job: the publication stays
+        due, so the next job tries again."""
+        state = self._loss_state
+        if state is None:
+            return
+        today = now.astimezone(_local_tz(self._hass)).date().isoformat()
+        outputs = [eid for eid in (self._charge_id, self._grid_export_id) if eid]
+        try:
+            published = await self._hass.async_add_executor_job(
+                loss_published, state, self._noise.levels, outputs, today
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: publishing the loss fit failed")
+            return
+        self._loss_publish_due = False
+        self._loss_published = published
+        for cb in list(self._loss_subscribers):
+            cb(published)
 
     async def _async_rebuild_loss(self) -> None:
         """Reset the loss fit and replay it over the history window (ADR-030 decision 5).
@@ -1504,6 +1555,7 @@ class EffyCoordinator:
             _LOGGER.exception("Effy: rebuilding the loss fit failed")
             return
         self._keep_loss_state(loss_keep_state(rebuilt, previous))
+        await self._async_publish_loss(self._now())
 
     @property
     def noise_levels(self) -> Mapping[str, NoiseLevels]:
@@ -1560,6 +1612,7 @@ class EffyCoordinator:
             complete=complete,
         )
         self._noise = learned
+        self._loss_publish_due = True
         try:
             self._hass.config_entries.async_update_entry(
                 self._entry,

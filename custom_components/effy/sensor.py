@@ -51,7 +51,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
@@ -61,6 +61,7 @@ from .calculation import (
     DrainState,
     EffEstimate,
     LossDistribution,
+    LossPublished,
     RunState,
     BatteryState,
     band_fit,
@@ -76,6 +77,7 @@ from .catalog import (
     describe_capacity,
     describe_efficiency,
     describe_household_consumption,
+    describe_loss_fit,
     describe_pv_energy,
     describe_pv_share,
     describe_pv_sum,
@@ -103,6 +105,7 @@ from .const import (
     CONF_MAX_HISTORY_DAYS,
     DEFAULT_MAX_HISTORY_DAYS,
     DOMAIN,
+    LOSS_FIT_KEY,
     NOISE_DEDUCTED_SUFFIX,
     NOISE_DEDUCTED_TRANSLATION_KEY,
     PV_DELTA_INPUT_TRANSLATION_KEY,
@@ -134,6 +137,7 @@ from .effy_exports import (
     EFFY_BATTERY_EFFICIENCY_ENTITY_ID,
     EFFY_CHARGE_EFFICIENCY_ENTITY_ID,
     EFFY_DISCHARGE_EFFICIENCY_ENTITY_ID,
+    EFFY_LOSS_FIT_ENTITY_ID,
     EFFY_QUANTITY_ENERGY,
     EFFY_QUANTITY_POWER,
     EFFY_RECALCULATED_FROM_ENTITY_ID,
@@ -333,6 +337,7 @@ async def async_setup_entry(
     entities.extend(_standby_entities(hass, entry, coordinator))
     entities.extend(_efficiency_entities(hass, entry, coordinator))
     entities.extend(_battery_efficiency_entities(hass, entry, coordinator))
+    entities.extend(_loss_fit_entities(hass, entry, coordinator))
 
     async_add_entities(entities, update_before_add=False)
 
@@ -568,6 +573,26 @@ def _battery_efficiency_entities(
         if stale is not None:
             registry.async_remove(stale)
     return entities
+
+
+def _loss_fit_unique_id(entry: ConfigEntry) -> str:
+    return f"{entry.entry_id}_{LOSS_FIT_KEY}"
+
+
+def _loss_fit_entities(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: EffyCoordinator
+) -> list[SensorEntity]:
+    """The loss fit diagnostic sensor, only with a BMS input (ADR-030 decision 5): the fit has
+    the standby of ADR-018 as its virtual output, which exists only then. Without one an
+    entity registered earlier is removed from the registry, so it does not linger as an orphan.
+    """
+    if coordinator.standby_enabled:
+        return [EffyLossFitSensor(hass, entry, coordinator)]
+    registry = er.async_get(hass)
+    stale = registry.async_get_entity_id("sensor", DOMAIN, _loss_fit_unique_id(entry))
+    if stale is not None:
+        registry.async_remove(stale)
+    return []
 
 
 def _remove_dropped_marked_entities(
@@ -2572,4 +2597,84 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
     @callback  # type: ignore[untyped-decorator]
     def _on_standby(self, state: DrainState) -> None:
         self._standby = state
+        self.async_write_ha_state()
+
+
+class EffyLossFitSensor(SensorEntity):  # type: ignore[misc]
+    """The loss fit diagnostic sensor (ADR-030 decision 5, TASK-0062).
+
+    The state is the number of elements (inputs and outputs) with a fit; the attributes hold,
+    per input, ``a``, ``c``, the slots it rests on, the interval of each and whether it sits at
+    its bound, per output the same for ``a``, and for a PV string its noise level gate and
+    offset and the histogram the gate was read from. The coordinator computes it, on the
+    schedule of the noise levels (decision 3); the sensor only shows the last publication,
+    which it takes from the coordinator when it is added. The fit is never applied to a value.
+    It is unavailable until the first publication, and recorded like the other Effy sensors.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_translation_key = LOSS_FIT_KEY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        coordinator: EffyCoordinator,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._coordinator = coordinator
+        self._published: LossPublished | None = None
+        self._unsub_coordinator: Callable[[], None] | None = None
+        self._unregister_published: Callable[[], None] | None = None
+
+    @property
+    def unique_id(self) -> str:
+        return _loss_fit_unique_id(self._entry)
+
+    @property
+    def entity_id(self) -> str:
+        return EFFY_LOSS_FIT_ENTITY_ID
+
+    @entity_id.setter
+    def entity_id(self, value: str) -> None:
+        pass
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return _device_info(self._entry)
+
+    @property
+    def available(self) -> bool:
+        return self._published is not None
+
+    @property
+    def native_value(self) -> int | None:
+        return None if self._published is None else self._published.count
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        return None if self._published is None else dict(self._published.attributes)
+
+    async def async_added_to_hass(self) -> None:
+        self._published = self._coordinator.loss_published
+        self._unsub_coordinator = self._coordinator.subscribe_loss(self._on_loss)
+        self._unregister_published = self._coordinator.register_published(
+            describe_loss_fit(self.entity_id)
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_coordinator is not None:
+            self._unsub_coordinator()
+            self._unsub_coordinator = None
+        if self._unregister_published is not None:
+            self._unregister_published()
+            self._unregister_published = None
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_loss(self, published: LossPublished) -> None:
+        self._published = published
         self.async_write_ha_state()

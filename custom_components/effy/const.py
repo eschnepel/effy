@@ -167,3 +167,5 @@ BATTERY_EFFICIENCY_KEY = "battery_efficiency"
 # The calculated battery capacity (ADR-023 decision 15): the unique ID suffix and translation key.
 BATTERY_CAPACITY_KEY = "battery_capacity_calculated"
 ROUNDTRIP_EFFICIENCY_KEY = "roundtrip_efficiency"
+# The loss fit diagnostic sensor (ADR-030 decision 5): the unique ID suffix and translation key.
+LOSS_FIT_KEY = "loss_fit"

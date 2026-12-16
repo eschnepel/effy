@@ -113,6 +113,9 @@
       "roundtrip_efficiency": {
         "name": "Roundtrip efficiency"
       },
+      "loss_fit": {
+        "name": "Loss fit"
+      },
       "effective_pv_sum_now": {
         "name": "Effective PV Sum now"
       },

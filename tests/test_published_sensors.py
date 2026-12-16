@@ -858,6 +858,7 @@ class TestEveryEffySensorIsPublished:
             "EffyBatteryEfficiencySensor",
             "EffyBatteryCapacitySensor",
             "EffyRoundtripEfficiencySensor",
+            "EffyLossFitSensor",
         }
 
     @pytest.mark.parametrize("name", sorted(_sensor_classes()))
