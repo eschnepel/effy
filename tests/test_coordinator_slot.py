@@ -546,6 +546,31 @@ async def _fake_async_learn_noise_levels(
 
 
 _history_stub.async_learn_noise_levels = _fake_async_learn_noise_levels  # type: ignore[attr-defined]
+
+
+# The live noise-deducted series (TASK-0055): (options, levels, now, lock_held) per call, the last
+# values it returns and the failure the next call raises.
+_noise_deducted_calls: list[tuple[Any, dict[str, Any], datetime, bool]] = []
+_noise_deducted_return: list[dict[str, tuple[float, str]]] = [{}]
+_noise_deducted_raise_next: list[bool] = [False]
+_noise_deducted_hook: list[Any] = [None]  # awaited with the call's name, for the order of a job
+
+
+async def _fake_async_update_noise_deducted(
+    hass: Any, entry_options: Any, levels: Any, now: datetime, storage: Any = None
+) -> dict[str, tuple[float, str]]:
+    _storage_seen.append(("update_noise_deducted", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _noise_deducted_calls.append((entry_options, dict(levels), now, lock_held))
+    if _noise_deducted_hook[0] is not None:
+        await _noise_deducted_hook[0]("noise_deducted")
+    if _noise_deducted_raise_next[0]:
+        _noise_deducted_raise_next[0] = False
+        raise RuntimeError("noise deducted exploded")
+    return dict(_noise_deducted_return[0])
+
+
+_history_stub.async_update_noise_deducted = _fake_async_update_noise_deducted  # type: ignore[attr-defined]
 _history_stub.async_read_last_recorded_means = _fake_async_read_last_recorded_means  # type: ignore[attr-defined]
 _history_stub.async_read_delta_bases = _fake_async_read_delta_bases  # type: ignore[attr-defined]
 _history_stub.async_derive_pv_delta_integrals = _fake_async_derive_pv_delta_integrals  # type: ignore[attr-defined]
@@ -1128,6 +1153,10 @@ def _reset_slot_job_fakes() -> None:
     _noise_calls.clear()
     _noise_return[0] = ({}, False)
     _noise_raise_next[0] = False
+    _noise_deducted_calls.clear()
+    _noise_deducted_return[0] = {}
+    _noise_deducted_raise_next[0] = False
+    _noise_deducted_hook[0] = None
     _history_calls.clear()
     _history_full_calls.clear()
     _delta_skip_seen.clear()

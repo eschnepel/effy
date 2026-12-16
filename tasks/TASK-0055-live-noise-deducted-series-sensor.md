@@ -1,6 +1,6 @@
 # Task: The live noise-deducted series per PV input
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-16)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 4, 7), ADR-029 (typed contract),
   ADR-021, ADR-016 (last slot value as live state)\]
@@ -9,7 +9,7 @@
   `effy_exports.py`, `coordinator.py` and the translations with the other CAP-16
   sensors.
 - **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
-  approved by the human on 2026-12-15 after review. Not started.
+  approved by the human on 2026-12-15 after review. Implemented 2026-12-16.
 
 ## Goal
 

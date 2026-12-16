@@ -79,6 +79,7 @@ PINNED: dict[str, object] = {
     "EFFY_SERIES_CAPACITY": "capacity",
     "EFFY_SERIES_PV": "pv",
     "EFFY_SERIES_CONSUMPTION": "consumption",
+    "EFFY_SERIES_NOISE_DEDUCTED": "noise_deducted",
     "EFFY_QUANTITY_POWER": "power",
     "EFFY_QUANTITY_ENERGY": "energy",
     "EFFY_QUANTITY_EFFICIENCY": "efficiency",
@@ -272,6 +273,7 @@ class TestTheTypesMatchTheConstants:
             exports.EFFY_SERIES_CAPACITY,
             exports.EFFY_SERIES_PV,
             exports.EFFY_SERIES_CONSUMPTION,
+            exports.EFFY_SERIES_NOISE_DEDUCTED,
         }
         assert set(typing.get_args(exports.EffyQuantity)) == {
             exports.EFFY_QUANTITY_POWER,

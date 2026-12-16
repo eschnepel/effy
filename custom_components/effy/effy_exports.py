@@ -102,7 +102,9 @@ EFFY_KEY_SENSORS: Final = "sensors"
 # energy counter; ``smoothed``: a power sensor with short gaps bridged; ``standby``,
 # ``charge``, ``discharge``, ``battery``, ``roundtrip``: the estimates of the battery system;
 # ``capacity``: the battery capacity the measurements imply, in kWh;
-# ``pv``: the PV share; ``consumption``: the household's consumption.
+# ``pv``: the PV share; ``consumption``: the household's consumption;
+# ``noise_deducted``: a PV input's raw readings with the noise level gate applied and the noise
+# level offset deducted (ADR-030).
 EFFY_SERIES_EFFECTIVE: Final = "effective"
 EFFY_SERIES_DERIVED: Final = "derived"
 EFFY_SERIES_SMOOTHED: Final = "smoothed"
@@ -114,6 +116,7 @@ EFFY_SERIES_ROUNDTRIP: Final = "roundtrip"
 EFFY_SERIES_CAPACITY: Final = "capacity"
 EFFY_SERIES_PV: Final = "pv"
 EFFY_SERIES_CONSUMPTION: Final = "consumption"
+EFFY_SERIES_NOISE_DEDUCTED: Final = "noise_deducted"
 
 # ``quantity``: what the data of the sensor measures.
 EFFY_QUANTITY_POWER: Final = "power"
@@ -240,6 +243,7 @@ EffySeries = Literal[
     "capacity",
     "pv",
     "consumption",
+    "noise_deducted",
 ]
 EffyQuantity = Literal["power", "energy", "efficiency", "capacity", "share"]
 EffyScope = Literal["source", "combined", "system"]

@@ -848,6 +848,7 @@ class TestEveryEffySensorIsPublished:
             "EffySensor",
             "EffyDerivedPowerSensor",
             "EffySmoothedSensor",
+            "EffyNoiseDeductedSensor",
             "EffyPvSumSensor",
             "EffyHouseholdConsumptionSensor",
             "EffyPvShareSensor",
