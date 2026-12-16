@@ -8,6 +8,15 @@ anywhere else outside it. File-creation tool calls to paths outside the
 workspace can hang waiting for an invisible permission prompt. `.worktrees/` is
 git-ignored.
 
+### Linting and formatting
+
+Run ruff, ruff-format, mdformat and mypy only through pre-commit:
+`uv.exe run pre-commit run --all-files`. Run it before every commit and before
+every merge of another branch (such as the integration branch) into your own
+branch, so the formatting changes stay small and conflicts stay small. Fix
+everything it reports and commit the result. Line-ending-only changes that
+mdformat makes are fine to commit.
+
 ### Issue tracker
 
 Issues are markdown files in the `tasks/` folder (`TASK-NNNN-<slug>.md`, indexed
