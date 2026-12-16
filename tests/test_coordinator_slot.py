@@ -523,6 +523,29 @@ async def _fake_async_read_last_recorded_means(
 
 
 _history_stub = ModuleType("effy.history")
+
+
+# The learning of the noise levels (TASK-0054): (options, now, reference, lock_held) per call, the
+# levels and the fill it returns, and the failure the next call raises.
+_noise_calls: list[tuple[Any, datetime, Any, bool]] = []
+_noise_return: list[tuple[dict[str, Any], bool]] = [({}, False)]
+_noise_raise_next: list[bool] = [False]
+
+
+async def _fake_async_learn_noise_levels(
+    hass: Any, entry_options: Any, now: datetime, storage: Any = None, reference: Any = None
+) -> Any:
+    _storage_seen.append(("learn_noise_levels", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _noise_calls.append((entry_options, now, reference, lock_held))
+    if _noise_raise_next[0]:
+        _noise_raise_next[0] = False
+        raise RuntimeError("noise exploded")
+    levels, complete = _noise_return[0]
+    return dict(levels), complete
+
+
+_history_stub.async_learn_noise_levels = _fake_async_learn_noise_levels  # type: ignore[attr-defined]
 _history_stub.async_read_last_recorded_means = _fake_async_read_last_recorded_means  # type: ignore[attr-defined]
 _history_stub.async_read_delta_bases = _fake_async_read_delta_bases  # type: ignore[attr-defined]
 _history_stub.async_derive_pv_delta_integrals = _fake_async_derive_pv_delta_integrals  # type: ignore[attr-defined]
@@ -1102,7 +1125,9 @@ def _reset_slot_job_fakes() -> None:
     _rebuild_battery_calls.clear()
     _rebuild_battery_raise_next[0] = False
     _rebuild_battery_returns[0] = None
-    _lock_probe[0] = None
+    _noise_calls.clear()
+    _noise_return[0] = ({}, False)
+    _noise_raise_next[0] = False
     _history_calls.clear()
     _history_full_calls.clear()
     _delta_skip_seen.clear()

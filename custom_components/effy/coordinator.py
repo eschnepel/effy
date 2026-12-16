@@ -115,7 +115,7 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Any
 
@@ -146,10 +146,16 @@ from .calculation import (
     capacity_result,
     CapacityResult,
     battery_state_from_restore,
+    NoiseLearned,
+    NoiseLevels,
+    noise_learned_from_data,
+    noise_learned_to_data,
+    noise_refit_due,
 )
 from .const import (
     CONF_DEBUG_EXPORT,
     CONF_FORMULA_SIGNATURE,
+    CONF_NOISE_LEVELS,
     DOMAIN,
     HOUSEHOLD_CONSUMPTION_ENTITY_ID,
     HOUSEHOLD_CONSUMPTION_TODAY_ENTITY_ID,
@@ -175,6 +181,7 @@ from .inputs import (
     min_soc_id,
     output_ids,
     pv_input_ids,
+    pv_noise_deduction_on,
     signature_consumption_inputs,
     signature_pv_inputs,
     soc_id,
@@ -183,6 +190,7 @@ from .history import (
     _local_tz,
     async_derive_household_integrals,
     async_derive_pv_delta_integrals,
+    async_learn_noise_levels,
     async_probe_last_slot_ready,
     async_read_delta_bases,
     async_read_last_recorded_means,
@@ -387,7 +395,15 @@ class EffyCoordinator:
         self._last_soc_limits: dict[str, float] = {}
         # Whether the estimates that were missing have been looked for in the recorder.
         self._estimates_recovered = False
-        # The PV delta integrals (ADR-027 decisions 3 to 5, TASK-0045d): the live states the
+        # The noise levels of the PV inputs (ADR-030 decisions 2, 3, TASK-0054), kept in the
+        # entry's data: restored here, so a restart resumes the daily refit at once. An input
+        # that is no longer a PV input has no place in them.
+        restored_noise = noise_learned_from_data(entry.data.get(CONF_NOISE_LEVELS))
+        self._noise = NoiseLearned(
+            levels={k: v for k, v in restored_noise.levels.items() if k in self._pv_input_ids},
+            discovered=restored_noise.discovered,
+            complete=restored_noise.complete,
+        )  # The PV delta integrals (ADR-027 decisions 3 to 5, TASK-0045d): the live states the
         # sensors show, the booking of every run's deltas and the reset at local midnight.
         self._delta_integrals = DeltaIntegrals()
         self._delta_subscribers: dict[str, DeltaIntegralCallback] = {}
@@ -1244,6 +1260,7 @@ class EffyCoordinator:
             await self._async_update_standby(now)
             await self._async_update_efficiency(now)
             await self._async_update_battery(now)
+            await self._async_update_noise_levels(now)
             # The closing step (ADR-012 Amendment 2026-10-18, ADR-021): the update of
             # the recalculated-from sensor tells a listener that the statistics and
             # the states of this recalculation are final, so it comes last. The hour
@@ -1373,6 +1390,71 @@ class EffyCoordinator:
         self._battery_state = new_state
         for cb in list(self._battery_subscribers):
             cb(new_state)
+
+    @property
+    def noise_levels(self) -> Mapping[str, NoiseLevels]:
+        """The noise levels learned per PV input; an input with no silent reading has none yet."""
+        return self._noise.levels
+
+    @property
+    def noise_discovered(self) -> date | None:
+        """The (local) date of the last discovery of the noise levels."""
+        return self._noise.discovered
+
+    async def _async_update_noise_levels(self, now: datetime) -> None:
+        """The daily refit of the noise levels (ADR-030 decision 3, TASK-0054).
+
+        Called with the recalculation lock held, last of the machines. Does nothing without a PV
+        input, with the switch on (the levels are frozen until Re-calculate History), once the
+        window reached the history days (the levels stay), or when today's discovery is made.
+        It writes only the entry's data: nothing Effy computes while the switch is off.
+        """
+        if not self._pv_input_ids:
+            return
+        today = now.astimezone(_local_tz(self._hass)).date()
+        if not noise_refit_due(self._noise, pv_noise_deduction_on(self._entry.options), today):
+            return
+        await self.async_learn_noise_levels(now, today)
+
+    async def async_learn_noise_levels(self, now: datetime, today: date | None = None) -> bool:
+        """Learn the noise levels from the recorder now and keep them in the entry's data.
+
+        The caller holds the recalculation lock. Whatever the switch says: the daily refit calls
+        it only when due, and Re-calculate History (TASK-0059) is the one other caller. A failure
+        is logged and never fails the slot job (ADR-000 §8): the levels stay as they were and
+        the next job tries again. Returns whether it succeeded.
+        """
+        if today is None:
+            today = now.astimezone(_local_tz(self._hass)).date()
+        standby = self._standby_state
+        try:
+            levels, complete = await async_learn_noise_levels(
+                self._hass,
+                self._entry.options,
+                now,
+                storage=self._storage,
+                reference=None if standby is None else standby.estimate,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: learning the PV noise levels failed")
+            return False
+        learned = NoiseLearned(
+            levels={k: v for k, v in levels.items() if v is not None},
+            discovered=today,
+            complete=complete,
+        )
+        self._noise = learned
+        try:
+            self._hass.config_entries.async_update_entry(
+                self._entry,
+                data={**self._entry.data, CONF_NOISE_LEVELS: noise_learned_to_data(learned)},
+            )
+        except Exception:
+            _LOGGER.exception("Effy: keeping the PV noise levels failed")
+            return False
+        return True
 
     async def _async_rewrite_hour(
         self, slot: datetime, last_values: dict[str, tuple[float, str]]
