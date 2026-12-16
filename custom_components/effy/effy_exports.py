@@ -58,6 +58,9 @@ EFFY_BATTERY_EFFICIENCY_ENTITY_ID: Final = "sensor.effy_battery_efficiency"
 EFFY_ROUNDTRIP_EFFICIENCY_ENTITY_ID: Final = "sensor.effy_roundtrip_efficiency"
 # The battery capacity the measurements imply, in kWh (ADR-023 decision 15).
 EFFY_BATTERY_CAPACITY_ENTITY_ID: Final = "sensor.effy_battery_capacity_calculated"
+# The loss fit diagnostic sensor: its state is the number of elements with a fit, its attributes
+# hold the fit, its intervals and the noise levels (ADR-030 decision 5).
+EFFY_LOSS_FIT_ENTITY_ID: Final = "sensor.effy_loss_fit"
 # The effective values of all PV inputs added up, per slot (ADR-027).
 EFFY_PV_SUM_ENTITY_ID: Final = "sensor.effy_effective_pv_sum_now"
 # The energy of all PV inputs, since local midnight and in total (ADR-027).
@@ -102,7 +105,8 @@ EFFY_KEY_SENSORS: Final = "sensors"
 # energy counter; ``smoothed``: a power sensor with short gaps bridged; ``standby``,
 # ``charge``, ``discharge``, ``battery``, ``roundtrip``: the estimates of the battery system;
 # ``capacity``: the battery capacity the measurements imply, in kWh;
-# ``pv``: the PV share; ``consumption``: the household's consumption.
+# ``pv``: the PV share; ``consumption``: the household's consumption; ``loss``: the loss fit of
+# the battery system (ADR-030).
 EFFY_SERIES_EFFECTIVE: Final = "effective"
 EFFY_SERIES_DERIVED: Final = "derived"
 EFFY_SERIES_SMOOTHED: Final = "smoothed"
@@ -114,13 +118,16 @@ EFFY_SERIES_ROUNDTRIP: Final = "roundtrip"
 EFFY_SERIES_CAPACITY: Final = "capacity"
 EFFY_SERIES_PV: Final = "pv"
 EFFY_SERIES_CONSUMPTION: Final = "consumption"
+EFFY_SERIES_LOSS: Final = "loss"
 
-# ``quantity``: what the data of the sensor measures.
+# ``quantity``: what the data of the sensor measures. ``count`` is a number of elements (the
+# loss fit sensor's state).
 EFFY_QUANTITY_POWER: Final = "power"
 EFFY_QUANTITY_ENERGY: Final = "energy"
 EFFY_QUANTITY_EFFICIENCY: Final = "efficiency"
 EFFY_QUANTITY_CAPACITY: Final = "capacity"
 EFFY_QUANTITY_SHARE: Final = "share"
+EFFY_QUANTITY_COUNT: Final = "count"
 
 # ``scope``: how much of the system the sensor covers. ``source``: one configured sensor
 # (a PV input, a counter, ...); ``combined``: the addition over several sources of one kind
@@ -170,7 +177,8 @@ EFFY_ROLE_HOUSEHOLD: Final = "household"
 # counter by function never selects it. ``standby``, ``efficiency``, ``capacity`` and ``share``
 # mark the sensors that are estimates of the system and no counter's series.
 # ``household_import`` and ``household_export`` mark the household meter sensors,
-# ``consumption`` the household consumption sensors (ADR-029).
+# ``consumption`` the household consumption sensors (ADR-029). ``loss_fit`` marks the loss fit
+# diagnostic sensor (ADR-030).
 EFFY_FUNCTION_GRID_IMPORT: Final = "grid_import"
 EFFY_FUNCTION_DISCHARGE: Final = "discharge"
 EFFY_FUNCTION_CHARGE: Final = "charge"
@@ -185,6 +193,7 @@ EFFY_FUNCTION_SHARE: Final = "share"
 EFFY_FUNCTION_HOUSEHOLD_IMPORT: Final = "household_import"
 EFFY_FUNCTION_HOUSEHOLD_EXPORT: Final = "household_export"
 EFFY_FUNCTION_CONSUMPTION: Final = "consumption"
+EFFY_FUNCTION_LOSS_FIT: Final = "loss_fit"
 
 # ``aggregations``: the ``types`` a reader can pass to ``statistics_during_period``
 # for the sensor's short-term statistics, with non-null values.
@@ -220,6 +229,9 @@ EFFY_EFFICIENCY_AGGREGATIONS: Final = (
 # The calculated battery capacity is recorded the same way (ADR-023 decision 15).
 EFFY_CAPACITY_AGGREGATIONS: Final = EFFY_EFFICIENCY_AGGREGATIONS
 
+# The loss fit sensor is recorded the same way: a measurement sensor, its attributes the fit.
+EFFY_LOSS_FIT_AGGREGATIONS: Final = EFFY_EFFICIENCY_AGGREGATIONS
+
 # Every ``energy`` sensor: Home Assistant compiles its statistics from the states of a
 # ``total`` sensor (ADR-027 decision 4), so the sum and the change are there.
 EFFY_ENERGY_AGGREGATIONS: Final = (
@@ -240,8 +252,9 @@ EffySeries = Literal[
     "capacity",
     "pv",
     "consumption",
+    "loss",
 ]
-EffyQuantity = Literal["power", "energy", "efficiency", "capacity", "share"]
+EffyQuantity = Literal["power", "energy", "efficiency", "capacity", "share", "count"]
 EffyScope = Literal["source", "combined", "system"]
 EffySpan = Literal["slot", "today", "total"]
 EffyDirection = Literal["input", "output", "both", "unknown"]
@@ -261,9 +274,8 @@ EffyFunction = Literal[
     "household_import",
     "household_export",
     "consumption",
+    "loss_fit",
 ]
-
-# --- Shapes ---------------------------------------------------------------------
 
 
 class EffyPublishedGroup(TypedDict):

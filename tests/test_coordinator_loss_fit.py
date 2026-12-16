@@ -26,6 +26,7 @@ from tests.test_coordinator_slot import (
     _loss_rebuild_empty_next,
     _loss_store,
     _lock_probe,
+    _noise_raise_next,
     _reset_slot_job_fakes,
     _storage_seen,
 )
@@ -146,6 +147,92 @@ class TestRestore:
         await _job(coord)
         assert _loss_calls[0][1] == LossState()
         assert coord.loss_state is not None
+
+
+class TestPublication:
+    """The loss fit diagnostic sensor's numbers (TASK-0062) follow the schedule of decision 3:
+    the first job after a start, every refit of the noise levels, every rebuild."""
+
+    @staticmethod
+    def _spy(monkeypatch: Any) -> list[tuple[Any, ...]]:
+        calls: list[tuple[Any, ...]] = []
+
+        def published(state: Any, levels: Any, outputs: Any, date: str) -> Any:
+            calls.append((state, dict(levels), list(outputs), date))
+            return _calc_mod.LossPublished(len(calls), {"call": len(calls)})
+
+        monkeypatch.setattr(_coord_mod, "loss_published", published)
+        return calls
+
+    async def test_the_first_job_publishes_the_fit_with_the_levels_and_the_local_date(
+        self, monkeypatch: Any
+    ) -> None:
+        calls = self._spy(monkeypatch)
+        coord = _coordinator()
+        seen: list[Any] = []
+        coord.subscribe_loss(seen.append)
+        await _job(coord, datetime(2026, 12, 16, 23, 30, tzinfo=UTC))  # the next day in Berlin
+        [(state, levels, outputs, date)] = calls
+        assert state is coord.loss_state and levels == LEVELS
+        assert outputs == ["sensor.export"]  # the charge and the export, never an input
+        assert date == "2026-12-17"
+        assert coord.loss_published is not None and coord.loss_published.count == 1
+        assert seen == [coord.loss_published]
+
+    async def test_the_next_jobs_leave_it_as_it_was_until_the_levels_are_refitted(
+        self, monkeypatch: Any
+    ) -> None:
+        calls = self._spy(monkeypatch)
+        coord = _coordinator()
+        await _job(coord)
+        await _job(coord, NOW.replace(minute=5))
+        assert len(calls) == 1
+        assert await coord.async_learn_noise_levels(NOW.replace(minute=6)) is True
+        await _job(coord, NOW.replace(minute=10))
+        assert len(calls) == 2  # a refit, daily or on Re-calculate History, is due a publication
+        await _job(coord, NOW.replace(minute=15))
+        assert len(calls) == 2
+
+    async def test_a_failed_refit_asks_for_no_publication(self, monkeypatch: Any) -> None:
+        calls = self._spy(monkeypatch)
+        coord = _coordinator()
+        await _job(coord)
+        _noise_raise_next[0] = True
+        assert await coord.async_learn_noise_levels(NOW) is False
+        await _job(coord, NOW.replace(minute=5))
+        assert len(calls) == 1
+
+    async def test_a_rebuild_publishes_the_rebuilt_fit(self, monkeypatch: Any) -> None:
+        calls = self._spy(monkeypatch)
+        coord = _coordinator()
+        coord._now = lambda: NOW  # type: ignore[method-assign]
+        await _job(coord)
+        async with coord._recorder_job_lock():
+            await coord._async_rebuild_loss()
+        assert len(calls) == 2 and calls[1][0] is coord.loss_state and calls[1][0].gross == 99.0
+
+    async def test_a_failing_publication_fails_no_job_and_is_tried_again(
+        self, monkeypatch: Any
+    ) -> None:
+        coord = _coordinator()
+
+        def boom(*_args: Any) -> Any:
+            raise RuntimeError("bootstrap exploded")
+
+        monkeypatch.setattr(_coord_mod, "loss_published", boom)
+        await _job(coord)
+        assert coord.loss_state is not None and coord.loss_published is None
+        calls = self._spy(monkeypatch)
+        await _job(coord, NOW.replace(minute=5))
+        assert len(calls) == 1 and coord.loss_published is not None
+
+    async def test_an_unsubscribed_callback_is_not_called(self, monkeypatch: Any) -> None:
+        self._spy(monkeypatch)
+        coord = _coordinator()
+        seen: list[Any] = []
+        coord.subscribe_loss(seen.append)()
+        await _job(coord)
+        assert seen == []
 
 
 class TestRebuild:

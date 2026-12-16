@@ -129,6 +129,9 @@ def _load() -> tuple[ModuleType, ModuleType]:
         TOTAL = "total"
         MEASUREMENT = "measurement"
 
+    class _EntityCategory:
+        DIAGNOSTIC = "diagnostic"
+
     try:
         stub("homeassistant")
         stub("homeassistant.core", HomeAssistant=object, callback=lambda f: f)
@@ -142,7 +145,7 @@ def _load() -> tuple[ModuleType, ModuleType]:
             SensorStateClass=_StateClass,
         )
         stub("homeassistant.helpers")
-        stub("homeassistant.helpers.entity", DeviceInfo=dict)
+        stub("homeassistant.helpers.entity", DeviceInfo=dict, EntityCategory=_EntityCategory)
         stub("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
         stub(
             "homeassistant.helpers.entity_registry",
@@ -234,6 +237,18 @@ class _FakeCoordinator:
         self.soc_limits_unsubscribed = 0
         self.published: list[dict[str, Any]] = []
         self.unpublished = 0
+        self.standby_enabled = True
+        self.loss_published: Any = None
+        self.loss_subscribers: list[Callable[[Any], None]] = []
+        self.loss_unsubscribed = 0
+
+    def subscribe_loss(self, cb: Callable[[Any], None]) -> Callable[[], None]:
+        self.loss_subscribers.append(cb)
+
+        def unsubscribe() -> None:
+            self.loss_unsubscribed += 1
+
+        return unsubscribe
 
     def register_published(self, descriptor: dict[str, Any]) -> Callable[[], None]:
         self.published.append(dict(descriptor))
@@ -966,3 +981,57 @@ class TestBatteryCapacitySensor:
         assert entity.native_value == 5.0 and writes == [1]
         coordinator.soc_limit_subscribers[0]()
         assert writes == [1, 1]
+
+
+class TestLossFitSensor:
+    """TASK-0062 (ADR-030 decision 5): the loss fit diagnostic sensor."""
+
+    PUBLISHED = _calc.LossPublished(3, {"fitted_on": "2026-12-16", "inputs": {}, "outputs": {}})
+
+    def test_it_is_a_diagnostic_measurement_unavailable_before_the_first_publication(self) -> None:
+        entity = _sensor.EffyLossFitSensor(object(), _Entry(), _FakeCoordinator())
+        assert entity.entity_id == "sensor.effy_loss_fit"
+        assert entity.unique_id == "entry1_loss_fit"
+        assert entity._attr_translation_key == "loss_fit"
+        assert entity._attr_entity_category == "diagnostic"
+        assert entity._attr_state_class == "measurement"
+        assert entity.available is False and entity.native_value is None
+        assert entity.extra_state_attributes is None
+
+    @pytest.mark.asyncio
+    async def test_its_state_is_the_number_of_elements_and_its_attributes_are_the_fit(self) -> None:
+        coordinator = _FakeCoordinator()
+        coordinator.loss_published = self.PUBLISHED
+        entity = _sensor.EffyLossFitSensor(object(), _Entry(), coordinator)
+        await entity.async_added_to_hass()  # takes what was published before it was added
+        assert entity.available and entity.native_value == 3
+        assert entity.extra_state_attributes == self.PUBLISHED.attributes
+        assert entity.extra_state_attributes is not self.PUBLISHED.attributes
+
+    @pytest.mark.asyncio
+    async def test_it_subscribes_publishes_its_descriptor_and_cleans_up(self) -> None:
+        coordinator = _FakeCoordinator()
+        entity = _sensor.EffyLossFitSensor(object(), _Entry(), coordinator)
+        writes: list[int] = []
+        entity.async_write_ha_state = lambda: writes.append(1)
+        await entity.async_added_to_hass()
+        descriptor = coordinator.published[0]
+        assert descriptor["entity_id"] == "sensor.effy_loss_fit"
+        assert descriptor["series"] == "loss" and descriptor["quantity"] == "count"
+        assert descriptor["function"] == "loss_fit" and descriptor["scope"] == "system"
+        assert descriptor["aggregations"] == ["mean", "min", "max"]
+        coordinator.loss_subscribers[0](self.PUBLISHED)
+        assert entity.native_value == 3 and writes == [1]
+        await entity.async_will_remove_from_hass()
+        await entity.async_will_remove_from_hass()  # twice is harmless
+        assert coordinator.loss_unsubscribed == 1 and coordinator.unpublished == 1
+
+    def test_it_exists_only_with_a_bms_input_and_is_removed_otherwise(self) -> None:
+        _registry[0] = _Registry({})
+        entities = _sensor._loss_fit_entities(object(), _Entry(), _FakeCoordinator())
+        assert [e.entity_id for e in entities] == ["sensor.effy_loss_fit"]
+        _registry[0] = _Registry({("sensor", "effy", "entry1_loss_fit"): "sensor.effy_loss_fit"})
+        gone = _FakeCoordinator()
+        gone.standby_enabled = False
+        assert _sensor._loss_fit_entities(object(), _Entry(), gone) == []
+        assert _registry[0].removed == ["sensor.effy_loss_fit"]

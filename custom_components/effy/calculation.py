@@ -1452,10 +1452,13 @@ NOISE_HISTOGRAM_MAX_W = 60
 
 @dataclass(frozen=True)
 class NoiseLevels:
-    """The two noise levels of one PV input, in its own unit."""
+    """The two noise levels of one PV input, in its own unit, and the histogram of the per-slot
+    maxima (``noise_histogram``) the gate was read from; it is a diagnostic and no part of the
+    levels' identity (two levels with the same gate and offset are equal)."""
 
     gate: float
     offset: float
+    histogram: tuple[int, ...] = field(default=(), compare=False)
 
 
 def noise_silent_slot(
@@ -1540,11 +1543,12 @@ def noise_levels(
     read from the histogram of the maxima, the offset is the ``d``-th percentile of the means.
     ``None`` when no awake slot is left: there is no minimum number of readings."""
     awake = [(maximum, mean) for maximum, mean in slots if maximum > 0.0]
-    gate = noise_gate(noise_histogram(maximum for maximum, _mean in awake))
+    histogram = noise_histogram(maximum for maximum, _mean in awake)
+    gate = noise_gate(histogram)
     offset = percentile([mean for _maximum, mean in awake], d)
     if gate is None or offset is None:
         return None
-    return NoiseLevels(gate, offset)
+    return NoiseLevels(gate, offset, histogram)
 
 
 def noise_deducted(reading: float, levels: NoiseLevels | None) -> float:
@@ -1610,9 +1614,21 @@ def noise_learned_to_data(learned: NoiseLearned) -> dict[str, Any]:
         "complete": learned.complete,
         "levels": {
             entity_id: {"gate": levels.gate, "offset": levels.offset}
+            | ({"histogram": list(levels.histogram)} if levels.histogram else {})
             for entity_id, levels in learned.levels.items()
         },
     }
+
+
+def _noise_histogram_from_data(pair: Mapping[str, Any]) -> tuple[int, ...]:
+    """The kept histogram of a pair of levels; one that is missing or malformed is empty."""
+    stored = pair.get("histogram")
+    if not isinstance(stored, list) or len(stored) != NOISE_HISTOGRAM_MAX_W + 2:
+        return ()
+    try:
+        return tuple(int(count) for count in stored)
+    except (TypeError, ValueError):
+        return ()
 
 
 def noise_learned_from_data(data: Any) -> NoiseLearned:
@@ -1628,7 +1644,9 @@ def noise_learned_from_data(data: Any) -> NoiseLearned:
     stored = data.get("levels")
     for entity_id, pair in stored.items() if isinstance(stored, Mapping) else ():
         try:
-            levels[str(entity_id)] = NoiseLevels(float(pair["gate"]), float(pair["offset"]))
+            levels[str(entity_id)] = NoiseLevels(
+                float(pair["gate"]), float(pair["offset"]), _noise_histogram_from_data(pair)
+            )
         except (KeyError, TypeError, ValueError):
             continue
     return NoiseLearned(levels=levels, discovered=discovered, complete=data.get("complete") is True)
@@ -2492,6 +2510,87 @@ def loss_intervals(
         if low is not None and high is not None:
             result[public] = LossInterval(low, high, bounds[public] / len(samples))
     return result
+
+
+@dataclass(frozen=True)
+class LossPublished:
+    """What the loss fit diagnostic sensor shows: the number of elements with a fit and the
+    attributes (plain JSON types)."""
+
+    count: int
+    attributes: dict[str, Any]
+
+
+def _loss_rounded(value: float | None, digits: int) -> float | None:
+    return None if value is None or math.isnan(value) else round(value, digits)
+
+
+def _loss_parameter(
+    fit: LossFit,
+    intervals: Mapping[str, LossInterval],
+    name: str,
+    key: str,
+    digits: int,
+) -> dict[str, Any]:
+    """The value, interval and bound flag of parameter ``name`` (``a:<id>`` or ``c:<id>``),
+    under ``key``; the interval is ``None`` where no resample had the element."""
+    interval = intervals.get(name)
+    return {
+        key: _loss_rounded(fit.parameters[name], digits),
+        f"{key}_interval": None
+        if interval is None
+        else [_loss_rounded(interval.low, digits), _loss_rounded(interval.high, digits)],
+        f"{key}_at_bound": name in fit.at_bound,
+    }
+
+
+def loss_published(
+    state: LossState,
+    levels: Mapping[str, NoiseLevels],
+    outputs: Collection[str],
+    date: str,
+    resamples: int = LOSS_RESAMPLES,
+) -> LossPublished:
+    """The attributes of the loss fit diagnostic sensor (ADR-030 decision 5): per input its
+    ``a``, ``c``, the slots it rests on, the interval of each and whether it sits at its bound;
+    per output the same for ``a``; for a PV string also its noise level gate and offset and the
+    histogram its gate was read from. Only the bounded fit is ever shown. The state is the
+    number of elements with a fit. ``date`` seeds the bootstrap, so the same date gives the
+    same intervals."""
+    fit = loss_fit(state)
+    intervals = {} if fit is None else loss_intervals(state, date, resamples)
+    inputs: dict[str, dict[str, Any]] = {}
+    output_attributes: dict[str, dict[str, Any]] = {}
+    count = 0
+    if fit is not None:
+        for name in sorted(fit.parameters):
+            if not name.startswith("a:"):
+                continue
+            element = _loss_element(name)
+            count += 1
+            entry: dict[str, Any] = _loss_parameter(fit, intervals, name, "a", 4)
+            entry["slots"] = fit.slots.get(element, 0)
+            if element in outputs:
+                output_attributes[element] = {
+                    "a": entry["a"],
+                    "slots": entry["slots"],
+                    "a_interval": entry["a_interval"],
+                    "a_at_bound": entry["a_at_bound"],
+                }
+                continue
+            if f"c:{element}" in fit.parameters:
+                entry.update(_loss_parameter(fit, intervals, f"c:{element}", "c", 2))
+            inputs[element] = entry
+    for element, noise in levels.items():
+        inputs.setdefault(element, {}).update(
+            noise_level_gate=noise.gate,
+            noise_level_offset=noise.offset,
+            noise_histogram=list(noise.histogram),
+        )
+    return LossPublished(
+        count=count,
+        attributes={"fitted_on": date, "inputs": inputs, "outputs": output_attributes},
+    )
 
 
 def _loss_sums_data(gram: Mapping[LossPair, float], moment: Mapping[str, float]) -> dict[str, Any]:

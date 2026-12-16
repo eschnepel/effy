@@ -110,6 +110,9 @@
       "roundtrip_efficiency": {
         "name": "Gesamtwirkungsgrad"
       },
+      "loss_fit": {
+        "name": "Verlustanpassung"
+      },
       "effective_pv_sum_now": {
         "name": "Effektive PV-Summe jetzt"
       },

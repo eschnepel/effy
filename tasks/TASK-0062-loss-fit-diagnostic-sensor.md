@@ -1,13 +1,13 @@
 # Task: The loss fit diagnostic sensor
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-16)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 3, 5), ADR-021, ADR-029 (typed
   contract)\]
 - **Dependencies:** [TASK-0061-loss-fit-feed-restore-and-rebuild]. Shares
   `sensor.py`, `catalog.py`, `effy_exports.py` and the translations.
 - **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
-  approved by the human on 2026-12-15 after review. Not started.
+  approved by the human on 2026-12-15 after review. Done 2026-12-16.
 
 ## Goal
 

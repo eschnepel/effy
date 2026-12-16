@@ -46,6 +46,7 @@ PINNED: dict[str, object] = {
     "EFFY_BATTERY_EFFICIENCY_ENTITY_ID": "sensor.effy_battery_efficiency",
     "EFFY_ROUNDTRIP_EFFICIENCY_ENTITY_ID": "sensor.effy_roundtrip_efficiency",
     "EFFY_BATTERY_CAPACITY_ENTITY_ID": "sensor.effy_battery_capacity_calculated",
+    "EFFY_LOSS_FIT_ENTITY_ID": "sensor.effy_loss_fit",
     "EFFY_PV_SUM_ENTITY_ID": "sensor.effy_effective_pv_sum_now",
     "EFFY_PV_ENERGY_TODAY_ENTITY_ID": "sensor.effy_pv_deltasum_integral_today",
     "EFFY_PV_ENERGY_TOTAL_ENTITY_ID": "sensor.effy_pv_deltasum_integral_total",
@@ -79,11 +80,13 @@ PINNED: dict[str, object] = {
     "EFFY_SERIES_CAPACITY": "capacity",
     "EFFY_SERIES_PV": "pv",
     "EFFY_SERIES_CONSUMPTION": "consumption",
+    "EFFY_SERIES_LOSS": "loss",
     "EFFY_QUANTITY_POWER": "power",
     "EFFY_QUANTITY_ENERGY": "energy",
     "EFFY_QUANTITY_EFFICIENCY": "efficiency",
     "EFFY_QUANTITY_CAPACITY": "capacity",
     "EFFY_QUANTITY_SHARE": "share",
+    "EFFY_QUANTITY_COUNT": "count",
     "EFFY_SCOPE_SOURCE": "source",
     "EFFY_SCOPE_COMBINED": "combined",
     "EFFY_SCOPE_SYSTEM": "system",
@@ -113,6 +116,7 @@ PINNED: dict[str, object] = {
     "EFFY_FUNCTION_HOUSEHOLD_IMPORT": "household_import",
     "EFFY_FUNCTION_HOUSEHOLD_EXPORT": "household_export",
     "EFFY_FUNCTION_CONSUMPTION": "consumption",
+    "EFFY_FUNCTION_LOSS_FIT": "loss_fit",
     "EFFY_AGGREGATION_MEAN": "mean",
     "EFFY_AGGREGATION_MIN": "min",
     "EFFY_AGGREGATION_MAX": "max",
@@ -123,6 +127,7 @@ PINNED: dict[str, object] = {
     "EFFY_STANDBY_AGGREGATIONS": ("mean", "min", "max"),
     "EFFY_EFFICIENCY_AGGREGATIONS": ("mean", "min", "max"),
     "EFFY_CAPACITY_AGGREGATIONS": ("mean", "min", "max"),
+    "EFFY_LOSS_FIT_AGGREGATIONS": ("mean", "min", "max"),
     "EFFY_ENERGY_AGGREGATIONS": ("state", "sum", "change"),
 }
 
@@ -272,6 +277,7 @@ class TestTheTypesMatchTheConstants:
             exports.EFFY_SERIES_CAPACITY,
             exports.EFFY_SERIES_PV,
             exports.EFFY_SERIES_CONSUMPTION,
+            exports.EFFY_SERIES_LOSS,
         }
         assert set(typing.get_args(exports.EffyQuantity)) == {
             exports.EFFY_QUANTITY_POWER,
@@ -279,6 +285,7 @@ class TestTheTypesMatchTheConstants:
             exports.EFFY_QUANTITY_EFFICIENCY,
             exports.EFFY_QUANTITY_CAPACITY,
             exports.EFFY_QUANTITY_SHARE,
+            exports.EFFY_QUANTITY_COUNT,
         }
         assert set(typing.get_args(exports.EffyScope)) == {
             exports.EFFY_SCOPE_SOURCE,
@@ -318,6 +325,7 @@ class TestTheTypesMatchTheConstants:
             exports.EFFY_FUNCTION_HOUSEHOLD_IMPORT,
             exports.EFFY_FUNCTION_HOUSEHOLD_EXPORT,
             exports.EFFY_FUNCTION_CONSUMPTION,
+            exports.EFFY_FUNCTION_LOSS_FIT,
         }
 
     def test_the_schema_version_is_two_because_version_one_was_broken(self) -> None:
