@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -329,6 +329,7 @@ async def _run_timer_cycles(
     pause: tuple[datetime, datetime] | None = None,
     restart_after_pause: bool = False,
     catch_up: bool = True,
+    noise: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[datetime, float]]:
     """Run async_recalculate_recent every 5 minutes, the way
     EffyCoordinator's slot timer does: one reading cache shared across
@@ -359,6 +360,7 @@ async def _run_timer_cycles(
             now,
             energy_reading_cache=cache,
             trigger_since=_history.recent_trigger_since(previous_run, now) if catch_up else None,
+            noise=noise,
         )
         previous_run = now
         world.cycles.append(
@@ -378,10 +380,13 @@ async def _run_timer_cycles(
 
 
 async def _run_full_recalc(
-    world: _World, options: dict[str, Any], at: datetime
+    world: _World,
+    options: dict[str, Any],
+    at: datetime,
+    noise: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[datetime, float]]:
     _FrozenDatetime.frozen = at
-    await _history.async_recalculate_history(object(), options)
+    await _history.async_recalculate_history(object(), options, noise=noise)
     result = {eid: dict(slots) for eid, slots in world.store.items()}
     world.store.clear()
     return result

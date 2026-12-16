@@ -168,6 +168,8 @@ _Delta = dict[str, tuple[float, str]]
 _RecalcResult = tuple[int, datetime | None, set[str], dict[str, tuple[float, str]], _Delta | None]
 _deltas_return: list[_Delta | None] = [{}]
 _delta_skip_seen: list[tuple[str, frozenset[str]]] = []
+# The noise levels (ADR-030 decision 8) each recalculation of the coordinator was given.
+_noise_seen: list[tuple[str, Any]] = []
 
 
 async def _fake_async_recalculate_recent(
@@ -178,9 +180,11 @@ async def _fake_async_recalculate_recent(
     trigger_since: Any = None,
     storage: Any = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Any = None,
 ) -> _RecalcResult:
     _storage_seen.append(("recalculate_recent", storage))
     _delta_skip_seen.append(("recent", delta_skip))
+    _noise_seen.append(("recent", noise))
     _history_calls.append((hass, entry_options, now, energy_reading_cache))
     _history_trigger_since.append(trigger_since)
     if _job_hook[0] is not None:
@@ -232,10 +236,12 @@ async def _fake_async_recalculate_history(
     energy_reading_cache: Any = None,
     storage: Any = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Any = None,
     **extra: Any,
 ) -> _RecalcResult:
     _storage_seen.append(("recalculate_history", storage))
     _delta_skip_seen.append(("history", delta_skip))
+    _noise_seen.append(("history", noise))
     _delta_step("recalculate")
     _history_full_calls.append((hass, entry_options, energy_reading_cache))
     _storage_events.append("history")
@@ -265,9 +271,11 @@ async def _fake_async_rewrite_hourly(
     hour_start: datetime,
     storage: Any = None,
     entry_options: Any = None,
+    noise: Any = None,
 ) -> int:
     """Records the call and whether the recalculation lock was held at that moment."""
     _options_seen.append(entry_options)
+    _noise_seen.append(("hourly", noise))
     _storage_seen.append(("rewrite_hourly", storage))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _hourly_calls.append((dict(units), hour_start, lock_held))
@@ -1131,6 +1139,7 @@ def _reset_slot_job_fakes() -> None:
     _history_calls.clear()
     _history_full_calls.clear()
     _delta_skip_seen.clear()
+    _noise_seen.clear()
     _deltas_return[0] = {}
     _delta_flow.clear()
     _delta_lock.clear()
@@ -1565,6 +1574,19 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
         coord._on_recorder_statistics(None)
         await self._drain(coord)
         assert _options_seen == [coord._entry.options]
+
+    @pytest.mark.asyncio
+    async def test_the_rewrite_is_given_the_noise_levels_of_the_entry(self) -> None:
+        """ADR-030 decision 8: the hour of the share follows the noise-deducted values too."""
+        coord = self._prepare()
+        coord._entry.options["pv_noise_deduction"] = True  # the levels are frozen: no refit
+        coord._noise = _calc_mod.NoiseLearned(
+            levels={"sensor.pv": _calc_mod.NoiseLevels(17.0, 12.0)}
+        )
+        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
+        coord._on_recorder_statistics(None)
+        await self._drain(coord)
+        assert _noise_seen == [("recent", coord.noise_levels), ("hourly", coord.noise_levels)]
 
     @pytest.mark.asyncio
     async def test_the_rewrite_comes_after_the_recent_recalculation(self) -> None:

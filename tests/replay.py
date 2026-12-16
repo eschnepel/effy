@@ -19,6 +19,7 @@ import importlib.util
 import itertools
 import math
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -196,8 +197,14 @@ def written_rows(document: dict[str, Any]) -> dict[Key, dict[str, float]]:
     return rows
 
 
-async def replay(document: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Replayed:
-    """Run the history recalculation again from ``document`` alone."""
+async def replay(
+    document: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    noise: Mapping[str, Any] | None = None,
+) -> Replayed:
+    """Run the history recalculation again from ``document`` alone. ``noise`` is the noise
+    levels per PV input the run is given (ADR-030 decision 8; they count only if the
+    configuration has the switch on)."""
     inputs = document["inputs"]
     ran_at = datetime.fromisoformat(inputs["ran_at"])
     _FrozenDatetime.frozen = ran_at
@@ -217,7 +224,7 @@ async def replay(document: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> R
         for entity, (ts, state) in inputs["energy_reading_cache"].items()
     }
     result = await _history.async_recalculate_history(
-        object(), document["config"], energy_reading_cache=readings, storage=cache
+        object(), document["config"], energy_reading_cache=readings, storage=cache, noise=noise
     )
     actual = {
         key: {"mean": row["mean"], "state": row["state"]} for key, row in recorder.rows.items()
