@@ -83,6 +83,11 @@ It owns:
     charge and discharge counters and the SoC sensor, and no pair. The state lives here;
     the battery sensors restore it (restore_battery) and get it after every
     job (subscribe_battery). A history recalculation replays it (async_rebuild_battery).
+  - TASK-0061 (ADR-030 decision 5): the loss fit, fed after the standby update and the
+    noise levels (history.async_update_loss), whatever the switch says; it measures and
+    changes no value. The state lives here and in its own store (loss_state), loaded at the
+    first job, so a restart catches up from the recorder. A history recalculation replays
+    it right after the standby rebuild (async_rebuild_loss).
   - One lock that serializes the recent recalculation and the history
     recalculation (button), see "Thread safety".
   - A small, volatile, in-memory cache of each energy-family entity's
@@ -127,16 +132,21 @@ from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_state_change_event,
 )
+from homeassistant.helpers.storage import Store
 
 from .calculation import (
     DrainState,
     LossDistribution,
+    LossState,
     RunState,
     BatteryState,
     band_efficiency,
     drain_keep_estimate,
     drain_seed_estimate,
     drain_state_from_restore,
+    loss_keep_state,
+    loss_restore_data,
+    loss_state_from_restore,
     next_local_midnight,
     rebuild_summary,
     run_keep_estimates,
@@ -198,11 +208,13 @@ from .history import (
     async_recalculate_recent,
     async_rebuild_battery,
     async_rebuild_efficiency,
+    async_rebuild_loss,
     async_rebuild_standby,
     async_rederive_pv_combined,
     async_rewrite_hourly,
     async_update_battery,
     async_update_efficiency,
+    async_update_loss,
     async_update_standby,
     create_storage,
     recent_trigger_since,
@@ -243,6 +255,10 @@ EfficiencyCallback = Callable[[RunState], None]
 BatteryCallback = Callable[[BatteryState], None]
 # A PV delta integral after it changed: a booking, the midnight or the base (ADR-027 decision 3).
 DeltaIntegralCallback = Callable[[DeltaIntegral], None]
+# The version of the loss fit's store; ``loss_state_from_restore`` checks its own.
+_LOSS_STORE_VERSION = 1
+# How long a change waits before it is written (the slot job changes it every five minutes).
+_LOSS_SAVE_DELAY = 60.0
 
 
 def _next_slot_trigger_delay(
@@ -403,7 +419,15 @@ class EffyCoordinator:
             levels={k: v for k, v in restored_noise.levels.items() if k in self._pv_input_ids},
             discovered=restored_noise.discovered,
             complete=restored_noise.complete,
-        )  # The PV delta integrals (ADR-027 decisions 3 to 5, TASK-0045d): the live states the
+        )
+        # The loss fit (ADR-030 decision 5, TASK-0061): its sums are too large for the entry's
+        # data, so they have a store of their own. Loaded at the first job (under the lock),
+        # saved after every change; ``None`` until then.
+        self._loss_state: LossState | None = None
+        self._loss_store: Store[dict[str, Any]] = Store(
+            hass, _LOSS_STORE_VERSION, f"{DOMAIN}.loss_fit.{entry.entry_id}"
+        )
+        # The PV delta integrals (ADR-027 decisions 3 to 5, TASK-0045d): the live states the
         # sensors show, the booking of every run's deltas and the reset at local midnight.
         self._delta_integrals = DeltaIntegrals()
         self._delta_subscribers: dict[str, DeltaIntegralCallback] = {}
@@ -1262,6 +1286,7 @@ class EffyCoordinator:
             await self._async_update_efficiency(now)
             await self._async_update_battery(now)
             await self._async_update_noise_levels(now)
+            await self._async_update_loss(now)
             # The closing step (ADR-012 Amendment 2026-10-18, ADR-021): the update of
             # the recalculated-from sensor tells a listener that the statistics and
             # the states of this recalculation are final, so it comes last. The hour
@@ -1391,6 +1416,92 @@ class EffyCoordinator:
         self._battery_state = new_state
         for cb in list(self._battery_subscribers):
             cb(new_state)
+
+    @property
+    def loss_state(self) -> LossState | None:
+        """The loss fit's state, ``None`` until the first slot job or rebuild loaded it
+        (ADR-030 decision 5)."""
+        return self._loss_state
+
+    async def _async_loaded_loss_state(self) -> LossState:
+        """The loss fit's state, restored from its store at the first use; a store that cannot
+        be read or holds unusable data starts the fit from nothing, which the next job feeds
+        from the recorder (catch-up)."""
+        if self._loss_state is None:
+            restored: LossState | None = None
+            try:
+                data = await self._loss_store.async_load()
+                restored = loss_state_from_restore(data) if isinstance(data, dict) else None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOGGER.exception("Effy: restoring the loss fit failed")
+            self._loss_state = restored if restored is not None else LossState()
+        return self._loss_state
+
+    def _keep_loss_state(self, state: LossState) -> None:
+        self._loss_state = state
+        self._loss_store.async_delay_save(lambda: loss_restore_data(state), _LOSS_SAVE_DELAY)
+
+    async def _async_update_loss(self, now: datetime) -> None:
+        """Feed the loss fit the slots it has not seen (ADR-030 decision 5).
+
+        Called with the recalculation lock held, after the standby and the noise levels: the
+        fit measures and changes no value, whatever the switch says. Does nothing without a BMS
+        input or before the standby machine restored (its bursts are what the fit leaves out).
+        A failure is logged and never fails the slot job (ADR-000 §8): the state is left as it
+        was, so the next job feeds the same slots again.
+        """
+        standby = self._standby_state
+        if standby is None or not self._bms_input_ids:
+            return
+        try:
+            state = await self._async_loaded_loss_state()
+            new_state = await async_update_loss(
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                standby,
+                self._noise.levels,
+                storage=self._storage,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: updating the loss fit failed")
+            return
+        if new_state is not state:
+            self._keep_loss_state(new_state)
+
+    async def _async_rebuild_loss(self) -> None:
+        """Reset the loss fit and replay it over the history window (ADR-030 decision 5).
+
+        Called by the history recalculation's caller with the recalculation lock held, after
+        the standby rebuild (whose bursts it leaves out): the statistics the recalculation
+        rewrote are what is replayed. A replay with nothing to fit keeps the old state. A
+        failure is logged and the old state stays: it never fails the history recalculation
+        (ADR-000 §8).
+        """
+        standby = self._standby_state
+        if standby is None or not self._bms_input_ids:
+            return
+        try:
+            previous = await self._async_loaded_loss_state()
+            rebuilt = await async_rebuild_loss(
+                self._hass,
+                self._entry.options,
+                self._now(),
+                standby,
+                self._noise.levels,
+                storage=self._storage,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: rebuilding the loss fit failed")
+            return
+        self._keep_loss_state(loss_keep_state(rebuilt, previous))
 
     @property
     def noise_levels(self) -> Mapping[str, NoiseLevels]:
@@ -1536,6 +1647,9 @@ class EffyCoordinator:
         # reads the standby statistic the recorder holds, not the machine.
         self._rebuild_summary = {}
         await self._async_rebuild_standby()
+        # The loss fit follows the standby, whose bursts it leaves out, and the noise levels
+        # (their relearning on this button belongs in front of this line).
+        await self._async_rebuild_loss()
         await self._async_rebuild_efficiency()
         await self._async_rebuild_battery()
         self._estimates_recovered = False

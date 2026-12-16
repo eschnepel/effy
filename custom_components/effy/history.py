@@ -200,6 +200,8 @@ from .calculation import (
     DrainPeak,
     DrainSeen,
     DrainState,
+    LossSlot,
+    LossState,
     NoiseLevels,
     SensorReading,
     TRAPEZOID_MAX_MINUTES,
@@ -211,6 +213,7 @@ from .calculation import (
     drain_activity_start,
     drain_burst_slots,
     drain_feed,
+    drain_unconfirmed_from,
     drop_open_slot,
     distribute_loss,
     effective_in_original_unit,
@@ -218,6 +221,8 @@ from .calculation import (
     household_consumption,
     integral_rows,
     interpolate_slot_gaps,
+    loss_feed,
+    noise_deducted,
     noise_input_slots,
     noise_deducted,
     noise_levels,
@@ -3513,6 +3518,151 @@ def battery_enabled(entry_options: dict[str, Any]) -> bool:
     (ADR-023 decision 2); the standby sensor and the other counters are not needed (battery
     efficiency does not wait for standby)."""
     return bool(charge_id(entry_options) and discharge_id(entry_options) and soc_id(entry_options))
+
+
+# How far back the loss fit catches up after a first start or a restart (ADR-023 decision 9).
+LOSS_CATCHUP_MAX = EFFICIENCY_CATCHUP_MAX
+
+
+def loss_enabled(entry_options: dict[str, Any]) -> bool:
+    """The loss fit runs with a BMS input: its virtual output is the standby of ADR-018, which
+    exists only then (ADR-030 decision 5)."""
+    return bool(bms_input_ids(entry_options))
+
+
+def _slot_watts(kwh: float) -> float:
+    """The mean power (W) of the energy of one slot (kWh)."""
+    return kwh * 1000.0 * 60.0 / SLOT_MINUTES
+
+
+async def async_read_loss_pv(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    levels: Mapping[str, NoiseLevels],
+    storage: Storage | None = None,
+) -> dict[datetime, dict[str, float]]:
+    """The noise-deducted PV series per slot of ``[start, end)`` in W (ADR-030 decision 5).
+
+    Each power-family PV input's recorded ``mean`` is gated and deducted with its own noise
+    levels (``noise_deducted``, whatever the switch says; an input without levels keeps its
+    reading); an energy-family one is read from its derived power series, which has no levels.
+    A slot in which an input has no statistic lacks that input in the result: a string that has
+    reported nothing has no power (an inverter that sleeps at night records no row). One read
+    for all of them.
+    """
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}
+    recorder = get_recorder(hass)
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    classes = await _classify_sensors(hass, recorder, pv_ids, storage)
+    source_of: dict[str, str] = {}  # statistic id -> PV input entity id
+    kilowatts: set[str] = set()  # the PV inputs whose statistic is in kW
+    for eid in pv_ids:
+        unit, is_energy = classes[eid]
+        statistic_id = _effy_power_entity_id(eid) if is_energy else eid
+        source_of[statistic_id] = eid
+        if (effective_unit_for(unit) if is_energy else unit) == "kW":
+            kilowatts.add(eid)
+    rows: dict[str, list[StatRow]] = await storage.statistics(list(source_of), start, end)
+    series: dict[datetime, dict[str, float]] = {}
+    for statistic_id, stat_rows in rows.items():
+        eid = source_of[statistic_id]
+        for row in stat_rows:
+            slot, mean = row["start"], row.get("mean")
+            if mean is None or not start <= slot < end:
+                continue
+            value = mean if classes[eid][1] else noise_deducted(mean, levels.get(eid))
+            series.setdefault(slot, {})[eid] = value * 1000.0 if eid in kilowatts else value
+    return series
+
+
+async def async_update_loss(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    state: LossState,
+    now: datetime,
+    standby: DrainState,
+    levels: Mapping[str, NoiseLevels],
+    window: timedelta = LOSS_CATCHUP_MAX,
+    storage: Storage | None = None,
+) -> LossState:
+    """Feed the loss fit the slots it has not seen (ADR-030 decision 5, ADR-023 decision 9).
+
+    Call after the standby update, under the same lock: the statistics it and the recent
+    recalculation wrote are what the fit reads. A slot is taken when it is 125 min old, like the
+    efficiency machine takes it: the ones after ``state.last_slot``, and for a fresh state at
+    most ``window`` back (3 days unless a rebuild asks for more). A slot an interval that the
+    standby has not confirmed yet could still cover waits (``drain_unconfirmed_from``).
+
+    Every slot in which at least one input is active counts, silent or not, with the means of
+    the derived series, the noise-deducted PV series and the standby of the slot; a slot
+    below the counter resolution counts too. A slot that ``standby`` discarded as a burst
+    (``drain_burst_slots``) does not. A slot that lacks the statistic of a configured counter
+    or the standby statistic is unknown and is left out; a PV input without a statistic has no
+    power. The EPS input and the
+    additional sensors are not read. Nothing is read without a BMS input or without new slots.
+    """
+    if not loss_enabled(entry_options):
+        return state
+    slot_range = _unseen_settled_slots(state.last_slot, now, window)
+    if slot_range is None:
+        return state
+    first, last = slot_range
+    slot_width = timedelta(minutes=SLOT_MINUTES)
+    held = drain_unconfirmed_from(standby)
+    if held is not None:
+        last = min(last, held - slot_width)
+    if first > last:
+        return state
+    end = last + slot_width
+    energy, standby_kwh = await async_read_efficiency_energy(
+        hass, entry_options, first, end, storage=storage
+    )
+    pv = await async_read_loss_pv(hass, entry_options, first, end, levels, storage)
+    roles = efficiency_roles(entry_options)
+    configured = [
+        eid for eid in (roles.grid_import, roles.discharge, roles.charge, roles.grid_export) if eid
+    ]
+    pv_ids = pv_input_ids(entry_options)
+    bursts = drain_burst_slots(standby)
+    slots: list[LossSlot] = []
+    for slot in sorted(standby_kwh):
+        known, pv_known = energy.get(slot, {}), pv.get(slot, {})
+        if slot in bursts or any(eid not in known for eid in configured):
+            continue
+        inputs = {eid: pv_known.get(eid, 0.0) for eid in pv_ids}
+        inputs.update(
+            (eid, _slot_watts(known[eid])) for eid in (roles.grid_import, roles.discharge) if eid
+        )
+        outputs = {eid: _slot_watts(known[eid]) for eid in (roles.charge, roles.grid_export) if eid}
+        slots.append(LossSlot(slot, inputs, outputs, _slot_watts(standby_kwh[slot])))
+    return loss_feed(state, slots)
+
+
+async def async_rebuild_loss(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    now: datetime,
+    standby: DrainState,
+    levels: Mapping[str, NoiseLevels],
+    storage: Storage | None = None,
+) -> LossState:
+    """Replay the loss fit from empty over the history window (ADR-030 decision 5, ADR-023
+    decision 9).
+
+    Called after a history recalculation, like ``async_rebuild_efficiency`` and with the same
+    window: ``min(max_history_days, recorder retention)``, and after the standby rebuild whose
+    state (``standby``) holds the bursts of the whole window. The result is what a first start
+    with this window would catch up; the slot job then continues from its ``last_slot``.
+    """
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    window = efficiency_rebuild_window(entry_options, storage.retention_days())
+    return await async_update_loss(
+        hass, entry_options, LossState(), now, standby, levels, window=window, storage=storage
+    )
 
 
 async def async_update_battery(
