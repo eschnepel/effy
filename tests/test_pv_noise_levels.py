@@ -121,6 +121,44 @@ class TestBurstSlots:
         assert state.count == 1
         assert drain_burst_slots(state) == frozenset()
 
+    def test_a_burst_the_restored_estimate_has_already_seen_is_found_again(self) -> None:
+        interval = DrainInterval(
+            DISCHARGE,
+            T0 + timedelta(minutes=2),
+            T0 + timedelta(minutes=12),
+            300.0,
+            10.0,
+            10.0,
+            True,
+        )
+        state = DrainState(
+            resolution={DISCHARGE: 10.0},
+            estimate=12.0,
+            pending=(interval,),
+            last_slot=T0 - SLOT,
+            suppress_until=T0 + timedelta(hours=4),
+        )
+        quiet = {T0 - SLOT + k * SLOT: frozenset[str]() for k in range(40)}
+        replayed = drain_step(state, DrainSlot(T0 + timedelta(hours=3)), quiet, timedelta(0))
+        assert replayed.estimate == 12.0 and replayed.count == 0  # nothing counts twice
+        assert drain_burst_slots(replayed) == {T0, T0 + SLOT, T0 + 2 * SLOT}
+
+    def test_slots_from_the_first_unconfirmed_peak_are_not_settled(self) -> None:
+        assert _calculation.drain_unconfirmed_from(DrainState()) is None
+        interval = DrainInterval(
+            DISCHARGE,
+            T0 + timedelta(minutes=7),
+            T0 + timedelta(minutes=17),
+            300.0,
+            10.0,
+            10.0,
+            True,
+        )
+        armed = _calculation.DrainArmed(DISCHARGE, T0 + timedelta(minutes=33), 10.0, True)
+        state = DrainState(pending=(interval,), armed=armed)
+        assert _calculation.drain_unconfirmed_from(state) == T0 + SLOT
+        assert _calculation.drain_unconfirmed_from(DrainState(armed=armed)) == T0 + 6 * SLOT
+
 
 class TestHistogramAndGate:
     def test_bins_are_one_watt_with_the_upper_edge_inside(self) -> None:

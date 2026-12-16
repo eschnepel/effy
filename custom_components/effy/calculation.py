@@ -1151,13 +1151,21 @@ def power_drain_events(
     return events
 
 
-def drain_activity_start(state: DrainState) -> datetime | None:
-    """The oldest slot whose activity the machine still needs: the slot before the
-    first peak of the armed turn or of any pending interval (``None`` if neither)."""
+def drain_unconfirmed_from(state: DrainState) -> datetime | None:
+    """The first slot an interval that is not yet confirmed could cover: the one of the first
+    peak of the armed turn or of any pending interval (``None`` if neither). Whether a slot
+    from here on lies in a burst is not known yet."""
     starts = [_slot_aligned(p.t1, _DRAIN_SLOT) for p in state.pending]
     if state.armed is not None:
         starts.append(_slot_aligned(state.armed.t, _DRAIN_SLOT))
-    return min(starts) - _DRAIN_SLOT if starts else None
+    return min(starts) if starts else None
+
+
+def drain_activity_start(state: DrainState) -> datetime | None:
+    """The oldest slot whose activity the machine still needs: the slot before the
+    first peak of the armed turn or of any pending interval (``None`` if neither)."""
+    unconfirmed = drain_unconfirmed_from(state)
+    return None if unconfirmed is None else unconfirmed - _DRAIN_SLOT
 
 
 def _drain_disturbed(activity: DrainActivity, source: str, t1: datetime, slot: datetime) -> bool:
@@ -1227,11 +1235,15 @@ def _drain_confirm(state: DrainState, interval: DrainInterval, slot: datetime) -
             and interval.start_height < 1.5 * resolution
             and interval.end_height < 1.5 * resolution
         )
-    if not same or (state.suppress_until is not None and slot <= state.suppress_until):
+    if not same:
         return state
     basis = state.estimate if state.estimate is not None else state.reference
     if basis is not None and abs(interval.power_w - basis) > DRAIN_PLAUSIBLE_BAND * basis:
+        # also one the restored estimate has already seen: a replay after a restart must find
+        # the bursts again, the loss fit leaves their slots out (ADR-030 decision 5)
         return replace(state, bursts=(*state.bursts, interval))
+    if state.suppress_until is not None and slot <= state.suppress_until:
+        return state
     estimate = (
         interval.power_w
         if state.estimate is None
@@ -2594,6 +2606,15 @@ def loss_state_from_restore(data: Mapping[str, Any]) -> LossState | None:
         last_slot=last_slot,
         decay=decay,
     )
+
+
+def loss_keep_state(rebuilt: LossState, previous: LossState | None) -> LossState:
+    """``rebuilt``, or ``previous`` when the replay took no slot with an input active: a window
+    with nothing to fit says nothing about the losses, so what was measured before stays and
+    is fed on from where it stopped (like ``run_keep_estimates``)."""
+    if rebuilt.gram or previous is None:
+        return rebuilt
+    return previous
 
 
 def rebuild_summary(state: DrainState | RunState | BatteryState) -> dict[str, Any]:
