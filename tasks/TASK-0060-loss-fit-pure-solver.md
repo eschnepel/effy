@@ -1,6 +1,6 @@
 # Task: The pure loss fit: a bounded least squares with a date-seeded bootstrap
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-16)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decision 5), ADR-023 (decayed sums, decision 7),
   ADR-018 (standby), ADR-001, ADR-022 (numpy, as the proposed array path)\]
@@ -8,8 +8,8 @@
   with TASK-0052.
 - **Gate:** ADR-030 accepted by the human on 2026-12-14. **Adds the dependency
   numpy** (the human chose it on 2026-12-14 over a standard-library solver).
-  Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not
-  started.
+  Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Done
+  2026-12-16.
 
 ## Goal
 
@@ -58,3 +58,32 @@ The fits are measured, **never applied** to any value.
   the task.
 - Home Assistant minimum version still holds (numpy ships with core; the worker
   confirms it)
+
+## Decisions of the human
+
+- **numpy** (2026-12-16, final): `numpy>=1.26.0` is confirmed compatible with
+  the repo's minimum Home Assistant version; added as exactly that requirement,
+  no further availability check.
+
+## Evidence
+
+- **Bounded method** (Stage 1): the bounded-variable active set of Stark and
+  Parker (`loss_bounded_solve`) on the accumulated normal equations `X'X` and
+  `X'z`, with numpy's `lstsq` for the free variables; no scipy. The factors
+  `a` of the outputs enter as `b = 1/a ≥ 1`. The unconstrained fit
+  (`loss_fit(state, bounded=False)`) frees `a` and `c` but keeps `b ≥ 1`: with
+  `b` free every factor shrinks towards 0, as the standby (a few watts) is the
+  only fixed term. It is for the scoring of TASK-0063 and never published.
+- **Decay**: the fade is a field of the state (`LossState.decay`, default
+  `0.95` per kWh of gross input, ADR-023 decision 7). The ADR's fixture figures
+  are those of the accumulated slots **without** a fade, so the fixture test
+  uses `decay=1`. With the default fade the same factors sit at their bounds,
+  but grid import is 0.925 and discharge 0.946.
+- **Fixture** (noise level gate and offset both at the screenshot's ceiling,
+  `decay=1`, 200 resamples): 6,282 slots with a standby statistic (the ADR: 6,340;
+  heating bursts are not replayed, the standby machine confirms no interval on
+  the fixture); strings 1 and 2, charge and export `a = 1.000` at the bound in
+  every resample; grid import 0.932 (0.925 to 0.939), discharge 0.975 (0.965 to
+  0.985); the constants of strings 1 and 2, grid import, discharge, charge and
+  export are 0 at the bound in every resample. Strings 3 and 4 are not
+  identified (152 and 4 active slots).
