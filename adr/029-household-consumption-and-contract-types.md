@@ -135,6 +135,7 @@ started and takes over the rework.
 | Entry | series | quantity | scope | span | role | direction | function |
 | -- | -- | -- | -- | -- | -- | -- | -- |
 | PV input | effective / derived / smoothed | power | source | slot | pv | input | pv |
+| PV input, noise-deducted | noise_deducted | power | source | slot | pv | input | pv |
 | Grid import counter | effective / derived / smoothed | power | source | slot | bms | input | grid_import |
 | Discharge counter | effective / derived / smoothed | power | source | slot | bms | input | discharge |
 | Charge counter | derived / smoothed | power | source | slot | bms | output | charge |
@@ -381,3 +382,17 @@ now literals of their own in `const.py` (`charge_efficiency`, ...), because
 renaming the series must not change a unique ID. The household import meter's
 smoothed series has direction `both` exactly when `household_import_is_signed`
 holds, a counter's derived series never does.
+
+## Amendment — 2026-12-16 (implementation, TASK-0055)
+
+**Reason:** ADR-030 decision 7 publishes the noise-deducted series of each PV input
+(`sensor.effy_<slug>_noise_deducted`), which is no stage of the data the series
+values of decision 8 name.
+
+**Decision:** `series` gets one more value, `noise_deducted` (a PV input's raw
+readings with the noise level gate applied and the noise level offset deducted).
+The sensor has `quantity` `power`, `scope` `source` (listed under its input in
+`sources`), `span` `slot`, `role` `pv`, `direction` `input`, `function` `pv`
+and the aggregations `mean` and `state`: the row "PV input, noise-deducted" of
+the table above. A reader that does not know the value ignores the group.
+`schema_version` stays 2: the value is additive.
