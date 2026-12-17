@@ -539,3 +539,21 @@ recorded in the decisions above; nothing is left open. Raised separately, not
 part of this ADR and not drafted: whether the equal absolute loss allocation of
 ADR-001 is still needed once the noise is removed; the allocation table in the
 Context is only the input for that question.
+
+## Amendment 2026-12-17 (TASK-0056, the past of the noise-deducted series)
+
+How decisions 3 and 7 are implemented where they left room:
+
+- The window of the push is the history days, never earlier than the recorder's
+  retention, from the first whole hour on (an hour is never averaged from part
+  of its slots). Whether the stored series "covers the whole window" is judged
+  against that window: a recorder that holds fewer days than the history days
+  cannot be asked for more, so a series that reaches back to its start is used
+  as it is.
+- The push writes the 5-minute rows and the hourly rows of the whole hours (the
+  existing mechanism of decision 9 and ADR-024: rows already stored and equal
+  are skipped; the slots the recorder has not surely compiled are left to the
+  slot job).
+- It runs at the first slot job after a start (nothing is written when the
+  stored series covers the window) and, forced and whatever is stored, after
+  every refit of the levels and when Re-calculate History has learned new ones.

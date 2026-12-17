@@ -204,6 +204,7 @@ from .history import (
     async_derive_pv_delta_integrals,
     async_learn_noise_levels,
     async_probe_last_slot_ready,
+    async_push_noise_deducted_history,
     async_read_delta_bases,
     async_read_last_recorded_means,
     async_recalculate_history,
@@ -424,6 +425,11 @@ class EffyCoordinator:
             discovered=restored_noise.discovered,
             complete=restored_noise.complete,
         )
+        # The past of the noise-deducted series (TASK-0056): pushed at the first job after a start
+        # (a no-op when the stored series already covers the window) and again, forced, whenever
+        # a refit has changed the levels; kept until a push has succeeded.
+        self._noise_history_due = True
+        self._noise_history_force = False
         # The loss fit (ADR-030 decision 5, TASK-0061): its sums are too large for the entry's
         # data, so they have a store of their own. Loaded at the first job (under the lock),
         # saved after every change; ``None`` until then.
@@ -1297,6 +1303,7 @@ class EffyCoordinator:
             await self._async_update_battery(now)
             await self._async_update_noise_levels(now)
             await self._async_update_loss(now)
+            await self._async_update_noise_deducted_history(now)
             await self._async_update_noise_deducted(now, slot)
             # The closing step (ADR-012 Amendment 2026-10-18, ADR-021): the update of
             # the recalculated-from sensor tells a listener that the statistics and
@@ -1613,6 +1620,7 @@ class EffyCoordinator:
         )
         self._noise = learned
         self._loss_publish_due = True
+        self._noise_history_due = self._noise_history_force = True
         try:
             self._hass.config_entries.async_update_entry(
                 self._entry,
@@ -1621,6 +1629,46 @@ class EffyCoordinator:
         except Exception:
             _LOGGER.exception("Effy: keeping the PV noise levels failed")
             return False
+        return True
+
+    async def _async_update_noise_deducted_history(self, now: datetime) -> None:
+        """Fill the past of the noise-deducted series when it is due (ADR-030 decision 3, 7).
+
+        Called with the recalculation lock held, after the daily refit and before the live
+        slots: due at the first job after a start (the stored series is used as it is when it
+        covers the window) and after every refit, which changed the levels (forced). With the
+        switch on the levels are frozen, so after the first job nothing is due.
+        """
+        if self._noise_history_due:
+            await self.async_push_noise_deducted_history(now, force=self._noise_history_force)
+
+    async def async_push_noise_deducted_history(self, now: datetime, force: bool = False) -> bool:
+        """Push the past of the noise-deducted series with the levels held (TASK-0056).
+
+        The caller holds the recalculation lock. The slot job calls it when due; Re-calculate
+        History (TASK-0059) calls it with ``force`` after it has learned the new levels. It
+        writes only ``sensor.effy_<slug>_noise_deducted``: no stored effective row, no entity
+        and not the recalculated-from sensor change. A failure is logged and never fails the
+        caller (ADR-000 §8): the series stays as it was. Returns whether it succeeded.
+        """
+        if not self._pv_input_ids:
+            return True
+        try:
+            await async_push_noise_deducted_history(
+                self._hass,
+                self._entry.options,
+                self._noise.levels,
+                now,
+                storage=self._storage,
+                force=force,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: pushing the past of the noise-deducted series failed")
+            return False
+        if force or not self._noise_history_force:
+            self._noise_history_due = self._noise_history_force = False
         return True
 
     async def _async_update_noise_deducted(self, now: datetime, slot: datetime | None) -> None:

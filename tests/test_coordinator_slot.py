@@ -647,6 +647,35 @@ async def _fake_async_update_noise_deducted(
 
 
 _history_stub.async_update_noise_deducted = _fake_async_update_noise_deducted  # type: ignore[attr-defined]
+
+
+# The push of the past of that series (TASK-0056): (options, levels, now, force, lock_held) per
+# call, and the failure the next call raises.
+_noise_push_calls: list[tuple[Any, dict[str, Any], datetime, bool, bool]] = []
+_noise_push_raise_next: list[bool] = [False]
+
+
+async def _fake_async_push_noise_deducted_history(
+    hass: Any,
+    entry_options: Any,
+    levels: Any,
+    now: datetime,
+    storage: Any = None,
+    *,
+    force: bool = False,
+) -> int:
+    _storage_seen.append(("push_noise_deducted_history", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _noise_push_calls.append((entry_options, dict(levels), now, force, lock_held))
+    if _noise_deducted_hook[0] is not None:
+        await _noise_deducted_hook[0]("noise_push")
+    if _noise_push_raise_next[0]:
+        _noise_push_raise_next[0] = False
+        raise RuntimeError("noise push exploded")
+    return 0
+
+
+_history_stub.async_push_noise_deducted_history = _fake_async_push_noise_deducted_history  # type: ignore[attr-defined]
 _history_stub.async_read_last_recorded_means = _fake_async_read_last_recorded_means  # type: ignore[attr-defined]
 _history_stub.async_read_delta_bases = _fake_async_read_delta_bases  # type: ignore[attr-defined]
 _history_stub.async_derive_pv_delta_integrals = _fake_async_derive_pv_delta_integrals  # type: ignore[attr-defined]
@@ -1238,6 +1267,8 @@ def _reset_slot_job_fakes() -> None:
     _noise_deducted_return[0] = {}
     _noise_deducted_raise_next[0] = False
     _noise_deducted_hook[0] = None
+    _noise_push_calls.clear()
+    _noise_push_raise_next[0] = False
     _history_calls.clear()
     _history_full_calls.clear()
     _delta_skip_seen.clear()

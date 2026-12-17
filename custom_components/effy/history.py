@@ -203,6 +203,7 @@ from .calculation import (
     LossSlot,
     LossState,
     NoiseLevels,
+    NOISE_WINDOW_TOLERANCE,
     SensorReading,
     TRAPEZOID_MAX_MINUTES,
     _parse_energy_state,
@@ -3501,6 +3502,33 @@ async def async_learn_noise_levels(
     return levels, noise_window_complete(earliest, start)
 
 
+async def _noise_deducted_series(
+    storage: Storage,
+    pv_ids: list[str],
+    levels: Mapping[str, NoiseLevels],
+    start: datetime,
+    end: datetime,
+) -> dict[str, dict[str, Any]]:
+    """The noise-deducted series of ``pv_ids`` over the slots of ``[start, end)``, from their raw
+    states (``noise_deducted_slot_means``, the one function of the live slot and of the past).
+    An input that is an energy counter, or has no state in the range, has no series."""
+    stats_units = await storage.statistics_units(pv_ids)
+    series: dict[str, dict[str, Any]] = {}
+    for pv_id in pv_ids:
+        live_unit = storage.unit(pv_id)
+        unit = stats_units.get(pv_id) or live_unit
+        if _stat_field_for(storage.state_class(pv_id), unit) == "change":
+            continue
+        states = await storage.raw_states(pv_id, start, end)
+        means = noise_deducted_slot_means(states, levels.get(pv_id), start, end, SLOT_MINUTES)
+        if means:
+            series[_effy_noise_deducted_entity_id(pv_id)] = {
+                "unit": unit,
+                "slot_values": sorted(means.items()),
+            }
+    return series
+
+
 async def async_update_noise_deducted(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
@@ -3528,20 +3556,7 @@ async def async_update_noise_deducted(
     end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
     start_epoch = (end - RECENT_RECALC_WINDOW).timestamp()
     start = datetime.fromtimestamp(start_epoch - (start_epoch % slot_seconds), tz=timezone.utc)
-    stats_units = await storage.statistics_units(pv_ids)
-    series: dict[str, dict[str, Any]] = {}
-    for pv_id in pv_ids:
-        live_unit = storage.unit(pv_id)
-        unit = stats_units.get(pv_id) or live_unit
-        if _stat_field_for(storage.state_class(pv_id), unit) == "change":
-            continue
-        states = await storage.raw_states(pv_id, start, end)
-        means = noise_deducted_slot_means(states, levels.get(pv_id), start, end, SLOT_MINUTES)
-        if means:
-            series[_effy_noise_deducted_entity_id(pv_id)] = {
-                "unit": unit,
-                "slot_values": sorted(means.items()),
-            }
+    series = await _noise_deducted_series(storage, pv_ids, levels, start, end)
     if not series:
         return {}
     await _mark_unchanged(
@@ -3554,6 +3569,67 @@ async def async_update_noise_deducted(
     )
     await _write_and_forget(hass, storage, series, include_long_term=False)
     return _last_slot_values(series)
+
+
+async def async_push_noise_deducted_history(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    levels: Mapping[str, NoiseLevels],
+    now: datetime,
+    storage: Storage | None = None,
+    *,
+    force: bool = False,
+) -> int:
+    """Fill the past of the noise-deducted series from the recorder's raw states (ADR-030
+    decisions 3 and 7, TASK-0056); returns the number of 5-minute rows scheduled for write.
+
+    The window is the history days, but never earlier than the recorder's retention (nothing
+    older is read: the smoothed series stand), from the first whole hour on, so that no hour
+    is averaged from part of its slots, to the last completed slot. Without ``force`` an input
+    whose stored series already reaches the start of the window is used as it is and not read.
+    ``force`` (a refit or a recalculation changed the levels, so the stored series is out of
+    date) reads and writes every input. Every reading is gated and deducted and averaged per
+    slot with ``noise_deducted_slot_means``; the rows, 5-minute and hourly, are written as a
+    one-time write, those already stored and equal skipped (ADR-024). Slots the recorder has
+    not surely compiled are left to the slot job. Only ``sensor.effy_<slug>_noise_deducted``
+    is written: nothing else Effy stores or shows changes. The caller holds the recalculation
+    lock.
+    """
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return 0
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    slot_seconds = SLOT_MINUTES * 60
+    epoch = now.timestamp()
+    end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
+    window = efficiency_rebuild_window(entry_options, storage.retention_days())
+    hour_epoch = (int((end - window).timestamp()) + 3599) // 3600 * 3600
+    start = datetime.fromtimestamp(hour_epoch, tz=timezone.utc)
+    if start >= end:
+        return 0
+    if not force:
+        ids = {_effy_noise_deducted_entity_id(pv_id): pv_id for pv_id in pv_ids}
+        head = await storage.statistics(
+            list(ids), start, start + NOISE_WINDOW_TOLERANCE + timedelta(minutes=SLOT_MINUTES)
+        )
+        pv_ids = [pv_id for entity_id, pv_id in ids.items() if not head.get(entity_id)]
+        if not pv_ids:
+            return 0
+    series = await _noise_deducted_series(storage, pv_ids, levels, start, end)
+    if not series:
+        return 0
+    settled = settled_before(now)
+    for info in series.values():
+        info["settled_before"] = settled
+    await _mark_unchanged(
+        hass,
+        (series,),
+        short_term_cutoff=None,
+        include_long_term=True,
+        phases=_NO_TIMINGS,
+        storage=storage,
+    )
+    return await _write_and_forget(hass, storage, series, include_long_term=True)
 
 
 async def async_rebuild_efficiency(
