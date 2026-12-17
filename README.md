@@ -226,8 +226,23 @@ reading, gated and deducted, on every change of that reading (the 5-minute slot
 means are the series Home Assistant records and Effy publishes). It is recorded
 by Home Assistant like the other Effy sensors, is published in the contract
 below and serves the surplus calculation. With the switch off nothing else Effy
-shows changes, and the series' history before the first slot job is not filled
-yet.
+shows changes.
+
+The series has a history. On a fresh install Effy reads, once and by itself, the
+raw states of each PV sensor that the recorder still holds (never earlier than
+the recorder's retention, and not more than the history days), gates and deducts
+every reading, averages it per 5-minute slot, time-weighted, and writes the
+means as a one-time write (5-minute rows, and the hourly rows of the whole
+hours); rows that are already stored and equal are not written again. A series
+that already reaches back to the start of that window is used as it is and
+nothing more is read. While the switch is off and the recorder holds fewer days
+than the history days, the daily refit of the noise levels is followed by the
+same write for the whole available window, so the series stays consistent with
+the current levels; with the switch on the levels are frozen and nothing is
+written again. Only this series is written: stored effective rows, the Loss, the
+PV share and every other series stay as they are and change only on Re-calculate
+History. Before the recorder's retention there is nothing to read, and the
+smoothed series stand.
 
 ### PV share now
 

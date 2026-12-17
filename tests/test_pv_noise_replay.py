@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import gzip
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.replay import replay
+from tests.support import FakeClock, FakeStorage
 from tests.test_history_recent_equivalence import _MODULES, _const, _history
 
 NoiseLevels = _MODULES["calculation"].NoiseLevels
@@ -86,3 +88,75 @@ class TestTheCuratedFixture:
         assert loss == pytest.approx(8.51, abs=0.01)  # ADR-030 decision 6: 8.34 kWh
         assert share == pytest.approx(9.54, abs=0.05)  # ADR-030 decision 6: 9.7 %
         assert 9.0 <= share <= 10.0
+
+
+def _pv_readings(document: dict[str, Any]) -> dict[str, list[tuple[datetime, str]]]:
+    """Raw states of the four strings, made from the fixture's 5-minute means (it holds no raw
+    PV states): three readings per slot, built on the slot's mean but not constant, so the time
+    weighting counts. The same states are what both the live and the past code read."""
+    states: dict[str, list[tuple[datetime, str]]] = {}
+    for pv in document["config"]["pv_input_sensors"]:
+        readings: list[tuple[datetime, str]] = []
+        for row in document["cache"]["stats"][pv]["rows"]:
+            start = datetime.fromisoformat(row["start"])
+            mean = row["mean"]
+            for seconds, factor in ((1, 1.2), (101, 0.7), (221, 1.0)):
+                readings.append((start + timedelta(seconds=seconds), f"{mean * factor:.1f}"))
+        states[pv] = readings
+    return states
+
+
+class TestThePastSeriesOnTheCuratedFixture:
+    async def test_the_past_slot_means_equal_what_the_live_code_gives_for_the_same_readings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        document = json.loads(gzip.decompress(_FIXTURE.read_bytes()))
+        config = document["config"]
+        ran_at = datetime.fromisoformat(document["inputs"]["ran_at"])
+        levels = {
+            pv: NoiseLevels(gate, offset)
+            for pv, gate, offset in zip(config["pv_input_sensors"], _GATES, _OFFSETS, strict=True)
+        }
+        storage = FakeStorage(FakeClock(ran_at))
+        storage.retention = 60
+        for pv, readings in _pv_readings(document).items():
+            storage.units[pv] = "W"
+            storage.events[pv] = [(ts, state, ts) for ts, state in readings]
+        written: list[dict[str, dict[str, Any]]] = []
+
+        async def write(hass: Any, store: Any, series: dict[str, Any], **options: Any) -> int:
+            written.append({sid: dict(info) for sid, info in series.items()})
+            return 0
+
+        monkeypatch.setattr(_history, "_write_and_forget", write)
+
+        await _history.async_push_noise_deducted_history(
+            object(), config, levels, ran_at, storage=storage, force=True
+        )
+        [past] = written
+        written.clear()
+        last = ran_at - timedelta(hours=3)
+        for minutes in range(0, 3 * 60, 5):  # the slot jobs of the last three hours
+            now = last + timedelta(minutes=minutes, seconds=7)
+            await _history.async_update_noise_deducted(
+                object(), config, levels, now, storage=storage
+            )
+        live: dict[str, dict[datetime, float]] = {}
+        for call in written:
+            for sid, info in call.items():
+                for slot, value in info["slot_values"]:
+                    assert (
+                        live.setdefault(sid, {}).setdefault(slot, value) == value
+                    )  # every job agrees
+
+        assert set(past) == {_history._effy_noise_deducted_entity_id(pv) for pv in levels}
+        for sid, slots in live.items():
+            assert len(slots) >= 34
+            past_slots = dict(past[sid]["slot_values"])
+            assert slots == pytest.approx({slot: past_slots[slot] for slot in slots})
+        # the whole 28 days of the window: from the first whole hour to the last completed slot
+        rows = {sid: dict(info["slot_values"]) for sid, info in past.items()}
+        for slots in rows.values():
+            assert len(slots) == 28 * 288 - 7  # from 16:00, the first whole hour of the window
+            assert min(slots) == datetime(2026, 2, 15, 16, 0, tzinfo=timezone.utc)
+            assert max(slots) == datetime(2026, 3, 15, 15, 20, tzinfo=timezone.utc)
