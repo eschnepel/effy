@@ -1553,10 +1553,11 @@ def noise_levels(
 
 def noise_deducted(reading: float, levels: NoiseLevels | None) -> float:
     """The noise-deducted value of a raw reading: exactly 0 at or below the gate, the reading
-    less the offset above it. An input with no levels yet keeps its source reading."""
+    less the offset above it, never below 0 (the offset can exceed a reading just above the
+    gate). An input with no levels yet keeps its source reading."""
     if levels is None:
         return reading
-    return 0.0 if reading <= levels.gate else reading - levels.offset
+    return 0.0 if reading <= levels.gate else max(0.0, reading - levels.offset)
 
 
 def noise_deducted_slot_means(

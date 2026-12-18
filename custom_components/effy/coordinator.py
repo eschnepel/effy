@@ -1374,7 +1374,12 @@ class EffyCoordinator:
             return
         try:
             new_state = await async_update_standby(
-                self._hass, self._entry.options, state, now, storage=self._storage
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1399,7 +1404,12 @@ class EffyCoordinator:
             return
         try:
             new_state = await async_update_efficiency(
-                self._hass, self._entry.options, state, now, storage=self._storage
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1897,6 +1907,7 @@ class EffyCoordinator:
                 self._now(),
                 storage=self._storage,
                 reference=self._standby_state.estimate,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1921,7 +1932,11 @@ class EffyCoordinator:
             return
         try:
             rebuilt = await async_rebuild_efficiency(
-                self._hass, self._entry.options, self._now(), storage=self._storage
+                self._hass,
+                self._entry.options,
+                self._now(),
+                storage=self._storage,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise

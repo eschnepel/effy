@@ -502,6 +502,7 @@ class TestRebuildAfterTheHistoryRecalculation:
             now: datetime,
             window: timedelta | None = None,
             storage: Any = None,
+            noise: Any = None,
         ) -> Any:
             asked.append((state, window))  # type: ignore[arg-type]
             return await real(
@@ -510,6 +511,7 @@ class TestRebuildAfterTheHistoryRecalculation:
                 state,
                 now,
                 storage=storage,
+                noise=noise,
                 **({} if window is None else {"window": window}),
             )
 

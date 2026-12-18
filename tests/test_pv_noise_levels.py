@@ -253,6 +253,9 @@ class TestNoiseDeducted:
     ) -> None:
         assert noise_deducted(reading, self.LEVELS) == pytest.approx(expected)
 
+    def test_it_is_never_below_zero_when_the_offset_exceeds_a_reading_above_the_gate(self) -> None:
+        assert noise_deducted(10.0, NoiseLevels(gate=9.5, offset=12.0)) == 0.0
+
     def test_an_input_without_levels_keeps_its_source_reading(self) -> None:
         assert noise_deducted(9.0, None) == 9.0
         assert noise_deducted(0.0, None) == 0.0

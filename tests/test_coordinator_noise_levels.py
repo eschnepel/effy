@@ -241,3 +241,46 @@ class TestTheRecalculationsAreGivenTheLevels:
         coord = _coordinator(switch=True)
         await coord._async_recalculate_recent_and_report()
         assert _noise_seen == [("recent", {})]
+
+
+class TestTheMachinesAreGivenTheLevels:
+    """ADR-030 decision 10 (TASK-0058): the standby and the efficiency machine read a PV
+    input's noise-deducted value, so the slot job feeds them and the button's rebuilds replay
+    them with the levels the coordinator holds (the history module decides by the switch)."""
+
+    def _machines(self, data: dict[str, Any] | None) -> EffyCoordinator:
+        entry = _FakeEntry([PV_A, PV_B], ["sensor.charge"], ["sensor.grid_in"])
+        entry.options["pv_noise_deduction"] = True
+        entry.data = dict(data or {})
+        coord = EffyCoordinator(_FakeHass(), entry)
+        coord.restore_standby(None)
+        coord.restore_efficiency(None)
+        _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
+        return coord
+
+    async def _run(self, coord: EffyCoordinator) -> None:
+        async with coord._recorder_job_lock():
+            await coord._async_update_standby(NOW)
+            await coord._async_update_efficiency(NOW)
+            await coord._async_rebuild_standby()
+            await coord._async_rebuild_efficiency()
+
+    async def test_the_feeds_and_the_rebuilds_pass_the_kept_levels(self) -> None:
+        coord = self._machines({KEY: STORED})
+        await self._run(coord)
+        assert _noise_seen == [
+            ("update_standby", LEVELS),
+            ("update_efficiency", LEVELS),
+            ("rebuild_standby", LEVELS),
+            ("rebuild_efficiency", LEVELS),
+        ]
+
+    async def test_an_entry_without_levels_passes_none_to_deduct(self) -> None:
+        coord = self._machines(None)
+        await self._run(coord)
+        assert _noise_seen == [
+            ("update_standby", {}),
+            ("update_efficiency", {}),
+            ("rebuild_standby", {}),
+            ("rebuild_efficiency", {}),
+        ]

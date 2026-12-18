@@ -217,16 +217,16 @@ Per PV input Effy creates `sensor.effy_<name>_noise_deducted` ("PV South
 **noise-deducted series** is the string's raw readings with the **noise level
 gate** applied first (a reading at or below it counts as exactly 0) and the
 **noise level offset** deducted after (a reading above it counts as
-`reading − offset`). Effy calculates the 5-minute slot means itself from the raw
-states of the PV sensor (its own short-term cache), time-weighted and gated
-reading by reading, so the recorder's late compilation, or its absence, does not
-matter. An input with no noise levels yet has its source reading as
-noise-deducted value. The sensor shows the live value: the PV sensor's current
-reading, gated and deducted, on every change of that reading (the 5-minute slot
-means are the series Home Assistant records and Effy publishes). It is recorded
-by Home Assistant like the other Effy sensors, is published in the contract
-below and serves the surplus calculation. With the switch off nothing else Effy
-shows changes.
+`reading − offset`, never below 0). Effy calculates the 5-minute slot means
+itself from the raw states of the PV sensor (its own short-term cache),
+time-weighted and gated reading by reading, so the recorder's late compilation,
+or its absence, does not matter. An input with no noise levels yet has its
+source reading as noise-deducted value. The sensor shows the live value: the PV
+sensor's current reading, gated and deducted, on every change of that reading
+(the 5-minute slot means are the series Home Assistant records and Effy
+publishes). It is recorded by Home Assistant like the other Effy sensors, is
+published in the contract below and serves the surplus calculation. With the
+switch off nothing else Effy shows changes.
 
 The series has a history. On a fresh install Effy reads, once and by itself, the
 raw states of each PV sensor that the recorder still holds (never earlier than

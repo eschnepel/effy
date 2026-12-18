@@ -194,9 +194,10 @@ Agent's)*:
 1. **Gate, then deduct, per string** *(human: two live levels; the rule is
    proposed from the test of decision 6)*. A reading at or below the noise level
    gate of its string counts as exactly 0. A reading above it counts as
-   `reading − noise level offset`. The result is the **noise-deducted value**.
-   What the deduction would give at or below the noise level gate does not
-   matter.
+   `reading − noise level offset`, never below 0 *(human, 2026-12-18; the offset
+   can exceed a reading just above the gate)*. The result is the
+   **noise-deducted value**. What the deduction would give at or below the noise
+   level gate does not matter.
 
 1. **The loss is measured per input and per output, not deducted** *(human,
    settled; the per-string clip, the per-string loss, the extension to grid

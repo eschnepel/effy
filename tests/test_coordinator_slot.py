@@ -327,9 +327,12 @@ async def _fake_async_update_standby(
     state: Any,
     now: datetime,
     storage: Any = None,
+    window: Any = None,
+    noise: Any = None,
 ) -> Any:
     """Records the call and whether the lock was held; returns a state that moved on."""
     _storage_seen.append(("update_standby", storage))
+    _noise_seen.append(("update_standby", noise))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _standby_calls.append((entry_options, state, now, lock_held))
     if _job_hook[0] is not None:
@@ -351,9 +354,11 @@ async def _fake_async_update_efficiency(
     state: Any,
     now: datetime,
     storage: Any = None,
+    noise: Any = None,
 ) -> Any:
     """Records the call and whether the lock was held; returns a state that moved on."""
     _storage_seen.append(("update_efficiency", storage))
+    _noise_seen.append(("update_efficiency", noise))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _efficiency_calls.append((entry_options, state, now, lock_held))
     if _job_hook[0] is not None:
@@ -372,9 +377,10 @@ _rebuild_raise_next: list[bool] = [False]
 
 
 async def _fake_async_rebuild_efficiency(
-    hass: Any, entry_options: Any, now: datetime, storage: Any = None
+    hass: Any, entry_options: Any, now: datetime, storage: Any = None, noise: Any = None
 ) -> Any:
     _storage_seen.append(("rebuild_efficiency", storage))
+    _noise_seen.append(("rebuild_efficiency", noise))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _rebuild_calls.append((entry_options, now, lock_held))
     if _job_hook[0] is not None:
@@ -394,9 +400,15 @@ _rebuild_standby_references: list[Any] = []  # the ``reference`` each rebuild wa
 
 
 async def _fake_async_rebuild_standby(
-    hass: Any, entry_options: Any, now: datetime, storage: Any = None, reference: Any = None
+    hass: Any,
+    entry_options: Any,
+    now: datetime,
+    storage: Any = None,
+    reference: Any = None,
+    noise: Any = None,
 ) -> Any:
     _storage_seen.append(("rebuild_standby", storage))
+    _noise_seen.append(("rebuild_standby", noise))
     _rebuild_standby_references.append(reference)
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _rebuild_standby_calls.append((entry_options, now, lock_held))
