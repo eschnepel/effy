@@ -14,6 +14,7 @@ here is a later step (TASK-0036 findings).
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -26,10 +27,21 @@ if TYPE_CHECKING:
 class RecorderStorage:
     """Reads from the recorder; the storage underneath a ``Cache``."""
 
-    def __init__(self, hass: HomeAssistant, reads: Any, *, timings: Any = None) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        reads: Any,
+        *,
+        timings: Any = None,
+        max_ids: Collection[str] = (),
+    ) -> None:
         self._hass = hass
         self._reads = reads
         self._timings = timings
+        # The statistic ids whose rows carry the recorder's ``max`` (the PV inputs, ADR-030):
+        # always, whichever read asks for them first, so that the cache above never merges
+        # rows without it into a series that has it.
+        self._max_ids = frozenset(max_ids)
 
     def set_timing(self, timings: Any) -> None:
         """The timing record of the run that holds the recorder-job lock (ADR-022)."""
@@ -70,8 +82,9 @@ class RecorderStorage:
     async def statistics(
         self, entity_ids: list[str], start: datetime, end: datetime
     ) -> dict[str, list[StatRow]]:
+        extra = (self._max_ids,) if self._max_ids else ()
         result: dict[str, list[StatRow]] = await self._job(
-            "_fetch_statistics", list(entity_ids), start, end, label="power statistics"
+            "_fetch_statistics", list(entity_ids), start, end, *extra, label="power statistics"
         )
         return result
 

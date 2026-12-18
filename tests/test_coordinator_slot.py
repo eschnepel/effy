@@ -178,7 +178,13 @@ class _FakeStorage:
         return {"version": 1, "raw": {}, "stats": {}, "anchors": [], "observed": {}}
 
 
-def _fake_create_storage(hass: Any, *, clock: Any, warn: Any = None) -> _FakeStorage:
+_created_storage_max_ids: list[Any] = []
+
+
+def _fake_create_storage(
+    hass: Any, *, clock: Any, warn: Any = None, max_ids: Any = ()
+) -> _FakeStorage:
+    _created_storage_max_ids.append(list(max_ids))
     return _FakeStorage()
 
 
@@ -3122,6 +3128,11 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
 
 
 class TestTheCoordinatorOwnsOneStorage(_SlotCoordinatorBase):
+    def test_the_storage_reads_max_for_the_pv_inputs_only(self) -> None:
+        _created_storage_max_ids.clear()
+        self._coordinator()
+        assert _created_storage_max_ids == [["sensor.pv"]]  # not the grid export
+
     @pytest.mark.asyncio
     async def test_the_slot_job_hands_the_same_storage_to_everything_it_reads_with(self) -> None:
         coord = self._coordinator()

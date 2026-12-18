@@ -423,7 +423,7 @@ class TestFetchStatistics:
         )
         return calls
 
-    def test_the_five_minute_mean_max_and_change_of_the_given_statistics_are_asked_for(
+    def test_the_five_minute_mean_and_change_of_the_given_statistics_are_asked_for(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = {"sensor.a": [{"start": self.START, "mean": 1.0}]}
@@ -440,9 +440,52 @@ class TestFetchStatistics:
                     "statistic_ids": ["sensor.a"],
                     "period": "5minute",
                     "units": None,  # the unit the statistics are stored in (ADR-002)
-                    "types": {"mean", "change", "max"},  # max: the noise levels (ADR-030)
+                    "types": {"mean", "change"},
                 },
             )
+        ]
+
+    def test_max_is_asked_for_only_the_ids_that_want_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The PV inputs' noise levels need ``max`` (ADR-030); no other row carries it."""
+        calls: list[tuple[list[str], set[str]]] = []
+
+        def statistics_during_period(hass: Any, start: Any, end: Any, **kwargs: Any) -> Any:
+            calls.append((kwargs["statistic_ids"], kwargs["types"]))
+            return {sid: [{"start": self.START, "mean": 1.0}] for sid in kwargs["statistic_ids"]}
+
+        _register(
+            monkeypatch,
+            "homeassistant.components.recorder.statistics",
+            statistics_during_period=statistics_during_period,
+        )
+
+        result = _history._fetch_statistics(
+            object(), ["sensor.pv", "sensor.other"], self.START, self.END, frozenset({"sensor.pv"})
+        )
+
+        assert sorted(calls) == [
+            (["sensor.other"], {"mean", "change"}),
+            (["sensor.pv"], {"mean", "change", "max"}),
+        ]
+        assert set(result) == {"sensor.pv", "sensor.other"}
+
+    def test_one_read_only_of_ids_that_want_max_is_one_call_and_an_unrelated_set_changes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = self._stub(monkeypatch, {})
+
+        _history._fetch_statistics(
+            object(), ["sensor.pv"], self.START, self.END, frozenset({"sensor.pv"})
+        )
+        _history._fetch_statistics(
+            object(), ["sensor.a"], self.START, self.END, frozenset({"sensor.pv"})
+        )
+
+        assert [(c[2]["statistic_ids"], c[2]["types"]) for c in calls] == [
+            (["sensor.pv"], {"mean", "change", "max"}),
+            (["sensor.a"], {"mean", "change"}),
         ]
 
     def test_a_start_given_as_a_unix_timestamp_becomes_a_utc_datetime(

@@ -255,7 +255,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
         return valid[-1] if valid else None
 
     def fetch_stats(
-        _hass: Any, eids: list[str], start: datetime, end: datetime
+        _hass: Any, eids: list[str], start: datetime, end: datetime, _max_ids: Any = ()
     ) -> dict[str, list[dict[str, Any]]]:
         world.stats_calls.append((start, end))
         slot = timedelta(minutes=5)

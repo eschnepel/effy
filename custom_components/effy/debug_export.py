@@ -5,8 +5,10 @@ Effy's configuration, the clock, and what the recorder returned; the cache holds
 last (``Cache.snapshot()``), so one file with those three is enough to run the same
 recalculation again, offline (``tests/replay.py``).
 
-The file is plain JSON, written with line breaks and two-space indentation so it can be
-read in an editor, with an explicit ``format_version``. Sections:
+The file is plain JSON with an explicit ``format_version``. The small sections are written
+with line breaks and two-space indentation so they can be read in an editor; ``cache`` and
+``written`` (tens of MB) are written compact, on one line each, without spaces. ``loads``
+reads both layouts. Sections:
 
 - ``meta``: versions, the time zone, when it was written, which sections were left out
   for size (``omitted``) and how large each one is (``section_bytes``);
@@ -105,6 +107,12 @@ def _dumps(value: Any) -> str:
     return json.dumps(value, indent=2, allow_nan=True)
 
 
+def _dumps_compact(value: Any) -> str:
+    """The bulk sections on one line without spaces: about a third of the indented size, and
+    ``loads`` reads either."""
+    return json.dumps(value, separators=(",", ":"), allow_nan=True)
+
+
 def encode(
     record: ExportRecord,
     *,
@@ -131,7 +139,7 @@ def encode(
         "inputs": _dumps(inputs),
         "result": _dumps(record.result),
     }
-    bulk = {"cache": _dumps(dict(cache)), "written": _dumps(record.written)}
+    bulk = {"cache": _dumps_compact(dict(cache)), "written": _dumps_compact(record.written)}
     used = sum(len(text) for text in small.values())
     omitted: list[str] = []
     kept: dict[str, str] = {}
