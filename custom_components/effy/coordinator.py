@@ -364,7 +364,12 @@ class EffyCoordinator:
         # Everything the recalculations read from the recorder goes through this one
         # storage: a cache over the recorder (ADR-025). One per config entry, in memory,
         # never persisted; the history button clears it before it reads.
-        self._storage: Any = create_storage(hass, clock=lambda: self._now(), warn=_LOGGER.warning)
+        self._storage: Any = create_storage(
+            hass,
+            clock=lambda: self._now(),
+            warn=_LOGGER.warning,
+            max_ids=self._pv_input_ids,
+        )
         # The record of an exported history run, until the rebuilds are done and it is written.
         self._pending_export: ExportRecord | None = None
         self._rebuild_summary: dict[str, dict[str, Any]] = {}

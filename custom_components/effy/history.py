@@ -1231,10 +1231,22 @@ _SELF = sys.modules[__name__]
 
 
 def create_storage(
-    hass: HomeAssistant, *, clock: Callable[[], datetime], warn: Callable[[str], None] | None = None
+    hass: HomeAssistant,
+    *,
+    clock: Callable[[], datetime],
+    warn: Callable[[str], None] | None = None,
+    max_ids: Collection[str] = (),
 ) -> Cache:
-    """The storage the coordinator hands to every run: a cache over the recorder (ADR-025)."""
-    return Cache(RecorderStorage(hass, _SELF), clock=clock, settle=RECORDER_SETTLE, warn=warn)
+    """The storage the coordinator hands to every run: a cache over the recorder (ADR-025).
+
+    ``max_ids``: the statistic ids that are read with the recorder's ``max`` (the PV inputs).
+    """
+    return Cache(
+        RecorderStorage(hass, _SELF, max_ids=max_ids),
+        clock=clock,
+        settle=RECORDER_SETTLE,
+        warn=warn,
+    )
 
 
 def _cache_counters(storage: Storage) -> tuple[int, int] | None:
@@ -1255,14 +1267,20 @@ def _note_cache_reads(
 
 
 def _storage_or_default(
-    hass: HomeAssistant, storage: Storage | None, phases: _PhaseTimings
+    hass: HomeAssistant,
+    storage: Storage | None,
+    phases: _PhaseTimings,
+    max_ids: Collection[str] = (),
 ) -> Storage:
     """The storage a run reads through: the one it was given, else the recorder's own.
 
     A caller that gives none (the tests of single functions) gets the behaviour the
     functions had before the storage interface: every read goes to the recorder.
+    ``max_ids`` is for such a caller that reads ``max`` (the noise levels).
     """
-    return storage if storage is not None else RecorderStorage(hass, _SELF, timings=phases)
+    if storage is not None:
+        return storage
+    return RecorderStorage(hass, _SELF, timings=phases, max_ids=max_ids)
 
 
 async def _write_and_forget(
@@ -3468,7 +3486,7 @@ async def async_learn_noise_levels(
     is no minimum number of readings. Also says whether the recorder reaches back to the history
     days, the window being full. Reads only; the caller holds the recalculation lock.
     """
-    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS, pv_input_ids(entry_options))
     pv_ids = pv_input_ids(entry_options)
     if not pv_ids:
         return {}, False
@@ -3968,21 +3986,38 @@ def _fetch_statistics(
     entity_ids: list[str],
     start: datetime,
     end: datetime,
+    max_ids: Collection[str] = frozenset(),
 ) -> dict[str, list[StatRow]]:
-    """Blocking call to fetch 5-minute statistics – run in executor."""
+    """Blocking call to fetch 5-minute statistics – run in executor.
+
+    Every row has ``mean`` and ``change``; the ids in ``max_ids`` (the PV inputs, whose noise
+    levels need the recorder's ``max``, ADR-030) also have ``max``. No other row carries it:
+    it would add a quarter to every statistics row of the cache and the debug export.
+    """
     from homeassistant.components.recorder.statistics import (  # noqa: PLC0415
         statistics_during_period,
     )
 
-    result: dict[str, list[StatRow]] = statistics_during_period(
-        hass,
-        start,
-        end,
-        statistic_ids=entity_ids,
-        period="5minute",
-        units=None,
-        types={"mean", "change", "max"},
-    )
+    # The ids that want ``max`` are read apart from the others; a read of one kind is one call.
+    with_max = [sid for sid in entity_ids if sid in max_ids]
+    without_max = [sid for sid in entity_ids if sid not in max_ids]
+    result: dict[str, list[StatRow]] = {}
+    for ids, types in (
+        (with_max, {"mean", "change", "max"}),
+        (without_max, {"mean", "change"}),
+    ):
+        if ids:
+            result.update(
+                statistics_during_period(
+                    hass,
+                    start,
+                    end,
+                    statistic_ids=ids,
+                    period="5minute",
+                    units=None,
+                    types=types,
+                )
+            )
 
     # Defensive normalization: statistics_during_period is documented to
     # return "start" as a tz-aware datetime, but some HA core versions

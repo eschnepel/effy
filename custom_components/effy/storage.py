@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-# One row of ``statistics_during_period``: ``start`` (a datetime), ``mean``,
-# ``change`` (the two types Effy asks for).
+# One row of ``statistics_during_period``: ``start`` (a datetime), ``mean``, ``change``
+# (the types Effy asks for) and, for the PV inputs only, ``max`` (their noise levels, ADR-030).
 StatRow = dict[str, Any]
 
 # One state: ``(time, state string)``.
@@ -63,7 +63,9 @@ class Storage(Protocol):
     ) -> dict[str, list[StatRow]]:
         """5-minute ``mean`` and ``change`` rows with ``start <= row start < end``.
 
-        An id with no row in the range is absent from the result.
+        The ids that were configured to want it (the PV inputs) also have ``max``, in every
+        row and whichever read asks for them first. An id with no row in the range is absent
+        from the result.
         """
         ...
 

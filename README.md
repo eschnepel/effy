@@ -1156,8 +1156,10 @@ recalculation can be run again on another machine, with no Home Assistant.
   the 5-minute job.
 - **Where:**
   `<config>/effy_debug/effy-export-<UTC time of the run>-<entry>.json`. The file
-  is plain JSON with line breaks and indentation, so it opens in any editor (a
-  few times larger than compact JSON). The newest 5 per entry are kept. The
+  is plain JSON, readable in any editor: the small parts (options, inputs,
+  result) have line breaks and indentation, the two bulk parts (Effy's read
+  cache and the rows written) are compact, on one line each, which keeps the
+  file a third of its indented size. The newest 5 per entry are kept. The
   recalculation's log line (logger `custom_components.effy.history`) ends with
   the path, the size and the time it took:
   `debug export 812 KiB in 0.40 s -> /config/effy_debug/...`. If a part would

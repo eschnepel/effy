@@ -14,6 +14,7 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,6 +94,7 @@ class TestTheFile:
         text = payload.decode("utf-8")
         assert text.startswith('{\n  "format_version": 1,\n  "meta": {\n    "')
         assert text.endswith("\n}\n")
+        assert '\n  "config": {\n    "pv_input_sensors": [' in text  # the small ones are indented
         document = json.loads(text)
         assert document["format_version"] == debug_export.SCHEMA_VERSION == 1
         assert list(document) == [
@@ -130,6 +132,36 @@ class TestTheFile:
         assert document["inputs"]["ran_at"] == "2026-11-03T12:00:07.123456+00:00"
         assert datetime.fromisoformat(document["inputs"]["ran_at"]) == record.ran_at
         assert document["written"][0]["rows"][0]["start"] == "2026-11-03T12:00:00+00:00"
+
+    def test_the_bulk_sections_are_compact_and_round_trip_through_loads(self) -> None:
+        start = datetime(2026, 11, 1, tzinfo=UTC)
+        rows = [
+            {"start": (start + timedelta(minutes=5 * i)).isoformat(), "mean": i / 3, "max": None}
+            for i in range(2000)
+        ]
+        rows[5]["mean"] = float("nan")
+        cache = {"version": 1, "raw": {}, "stats": {"sensor.pv": {"lo": "x", "rows": rows}}}
+
+        payload, _ = _encode(cache=cache)
+        text = payload.decode("utf-8")
+        document = debug_export.loads(payload)
+
+        cache_line = next(line for line in text.splitlines() if line.startswith('  "cache": '))
+        assert cache_line.endswith("},") and ", " not in cache_line
+        assert '": ' not in cache_line[11:]
+        assert '\n  "written": [{"statistic_id":' in text
+        assert document["cache"]["stats"]["sensor.pv"]["rows"][4] == rows[4]
+        assert math.isnan(document["cache"]["stats"]["sensor.pv"]["rows"][5]["mean"])
+        indented = len(json.dumps(cache, indent=2, allow_nan=True))
+        sizes = document["meta"]["section_bytes"]
+        assert sizes["cache"] == len(json.dumps(cache, separators=(",", ":"), allow_nan=True))
+        assert sizes["cache"] < indented * 0.6
+        assert document["config"] == {"pv_input_sensors": ["sensor.pv"]}
+
+    def test_an_older_file_with_indented_bulk_sections_is_read_too(self) -> None:
+        document = json.loads(_encode()[0])
+        old = json.dumps(document, indent=2).encode()
+        assert debug_export.loads(old)["cache"] == _snapshot()
 
     def test_a_gzip_file_of_an_older_build_is_read_too(self) -> None:
         raw = gzip.compress(_encode()[0])

@@ -534,3 +534,87 @@ class TestNoReadGoesAroundTheInterface:
                     self._READERS - {name}
                 )
                 assert called <= self._INSIDE_READERS, (name, called)
+
+
+class _MaxReads:
+    """The ``history`` module as ``RecorderStorage`` sees it: a recorder that has a ``max``
+    for every row, and a log of the statistics reads (ids, and the ids that asked for max)."""
+
+    _NO_TIMINGS = _history._NO_TIMINGS
+
+    def __init__(self) -> None:
+        self.reads: list[tuple[list[str], frozenset[str]]] = []
+
+    @staticmethod
+    def get_recorder(hass: Any) -> Any:
+        class _Recorder:
+            async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
+                return func(*args)
+
+        return _Recorder()
+
+    def _fetch_statistics(
+        self,
+        hass: Any,
+        ids: list[str],
+        start: datetime,
+        end: datetime,
+        max_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, list[dict[str, Any]]]:
+        self.reads.append((list(ids), max_ids))
+        result: dict[str, list[dict[str, Any]]] = {}
+        for sid in ids:
+            rows = []
+            moment = start
+            while moment < end:
+                row: dict[str, Any] = {"start": moment, "mean": 1.0, "change": None}
+                if sid in max_ids:
+                    row["max"] = 2.0
+                rows.append(row)
+                moment += timedelta(minutes=5)
+            result[sid] = rows
+        return result
+
+
+class TestMaxIsReadForTheIdsThatWantItWhicheverReadComesFirst:
+    PV, OTHER = "sensor.pv", "sensor.other"
+
+    def _cache(self) -> tuple[Any, _MaxReads]:
+        reads = _MaxReads()
+        storage = _history.RecorderStorage(object(), reads, max_ids={self.PV})
+        return _cache_over(storage), reads
+
+    @staticmethod
+    def _keys(rows: dict[str, list[dict[str, Any]]], sid: str) -> set[str]:
+        return {key for row in rows[sid] for key in row}
+
+    @pytest.mark.asyncio
+    async def test_a_read_of_the_other_ids_first_and_the_pv_id_later(self) -> None:
+        cache, _ = self._cache()
+        first, last = _at(9, 0), _at(11, 0)
+        await cache.statistics([self.OTHER], first, _at(10, 0))
+        mixed = await cache.statistics([self.OTHER, self.PV], first, _at(10, 0))
+        later = await cache.statistics([self.PV, self.OTHER], first, last)  # the tail
+
+        assert self._keys(mixed, self.PV) == {"start", "mean", "change", "max"}
+        assert self._keys(later, self.PV) == {"start", "mean", "change", "max"}
+        assert self._keys(mixed, self.OTHER) == self._keys(later, self.OTHER)
+        assert "max" not in self._keys(later, self.OTHER)
+
+    @pytest.mark.asyncio
+    async def test_the_pv_id_first_and_a_head_read_of_it_later(self) -> None:
+        cache, _ = self._cache()
+        await cache.statistics([self.PV], _at(10, 0), _at(11, 0))
+        rows = await cache.statistics([self.OTHER, self.PV], _at(9, 0), _at(11, 0))  # a head
+
+        assert len(rows[self.PV]) == 24
+        assert all("max" in row for row in rows[self.PV])
+        assert all("max" not in row for row in rows[self.OTHER])
+
+    @pytest.mark.asyncio
+    async def test_a_recorder_without_pv_ids_is_asked_without_max(self) -> None:
+        reads = _MaxReads()
+        cache = _cache_over(_history.RecorderStorage(object(), reads))
+        await cache.statistics([self.PV], _at(10, 0), _at(11, 0))
+
+        assert reads.reads == [([self.PV], frozenset())]
