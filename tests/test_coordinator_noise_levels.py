@@ -25,6 +25,8 @@ from tests.test_coordinator_slot import (
     _noise_return,
     _noise_seen,
     _reset_slot_job_fakes,
+    _storage_events,
+    _storage_seen,
 )
 
 UTC = timezone.utc
@@ -231,11 +233,15 @@ class TestTheRecalculationsAreGivenTheLevels:
     """ADR-030 decision 8: the waterfall of the slot job and of the button deducts internally
     with the levels the coordinator holds (the history module decides by the switch)."""
 
-    async def test_the_slot_job_and_the_button_pass_the_kept_levels(self) -> None:
+    async def test_the_slot_job_passes_the_kept_levels_and_the_button_the_relearned_ones(
+        self,
+    ) -> None:
         coord = _coordinator({KEY: STORED}, switch=True)
         await coord._async_recalculate_recent_and_report()
+        relearned = {PV_A: NoiseLevels(16.0, 11.0), PV_B: NoiseLevels(10.0, 7.8)}
+        _noise_return[0] = (relearned, False)  # the button learns before its run (TASK-0059)
         await coord.async_recalculate_history_and_report()
-        assert _noise_seen == [("recent", LEVELS), ("history", LEVELS)]
+        assert _noise_seen == [("recent", LEVELS), ("history", relearned)]
 
     async def test_an_entry_without_levels_passes_none_to_deduct(self) -> None:
         coord = _coordinator(switch=True)
@@ -284,3 +290,66 @@ class TestTheMachinesAreGivenTheLevels:
             ("rebuild_standby", {}),
             ("rebuild_efficiency", {}),
         ]
+
+
+class TestTheButtonRelearnsTheLevels:
+    """ADR-030 decisions 3 and 9 (TASK-0059): Re-calculate History is the one moment the levels
+    change once the switch is on; it relearns them with the switch on or off, before its run, so
+    the run rewrites the stored slots with the new levels. Not the formula's recalculation."""
+
+    RELEARNED = {PV_A: NoiseLevels(16.0, 11.0), PV_B: NoiseLevels(10.0, 7.8)}
+
+    @pytest.mark.parametrize("switch", [False, True])
+    async def test_the_levels_are_relearned_kept_and_given_to_the_run(self, switch: bool) -> None:
+        coord = _coordinator({KEY: STORED}, switch=switch)
+        _noise_return[0] = (self.RELEARNED, True)
+        await coord.async_recalculate_history_and_report()
+        assert coord.noise_levels == self.RELEARNED
+        assert _stored(coord)["levels"][PV_A] == {"gate": 16.0, "offset": 11.0}
+        assert _stored(coord)["complete"] is True
+        assert _noise_seen == [("history", self.RELEARNED)]
+
+    async def test_it_learns_under_the_lock_before_the_history_run_and_after_the_clear(
+        self,
+    ) -> None:
+        coord = _coordinator({KEY: STORED}, switch=True)
+        await coord.async_recalculate_history_and_report()
+        [(_options, _now, _reference, lock_held)] = _noise_calls
+        assert lock_held is True
+        names = [name for name, _ in _storage_seen]
+        assert names.index("learn_noise_levels") < names.index("recalculate_history")
+        assert _storage_events[0] == "clear" and _storage_events.count("clear") == 1
+
+    async def test_with_the_switch_on_the_slot_job_afterwards_keeps_the_levels_frozen(self) -> None:
+        coord = _coordinator({KEY: STORED}, switch=True)
+        _noise_return[0] = (self.RELEARNED, False)
+        await coord.async_recalculate_history_and_report()
+        _noise_calls.clear()
+        await _job(coord, NOW + timedelta(days=1))  # the daily refit is frozen by the switch
+        assert _noise_calls == [] and coord.noise_levels == self.RELEARNED
+
+    async def test_the_standby_replay_of_the_learning_gets_the_standby_estimate(self) -> None:
+        coord = _coordinator({KEY: STORED})
+        coord._standby_state = _calc_mod.DrainState(estimate=12.5)
+        await coord.async_recalculate_history_and_report()
+        assert _noise_calls[0][2] == 12.5
+
+    async def test_a_failing_learning_keeps_the_levels_and_the_run_goes_on(self) -> None:
+        coord = _coordinator({KEY: STORED}, switch=True)
+        _noise_raise_next[0] = True
+        written = await coord.async_recalculate_history_and_report()
+        assert written >= 0
+        assert coord.noise_levels == LEVELS and _stored(coord) == STORED
+        assert _noise_seen == [("history", LEVELS)]
+
+    async def test_without_a_pv_input_nothing_is_learned(self) -> None:
+        coord = _coordinator(pv=[])
+        await coord.async_recalculate_history_and_report()
+        assert _noise_calls == []
+
+    async def test_the_formula_recalculation_leaves_the_levels_alone(self) -> None:
+        coord = _coordinator({KEY: STORED}, switch=True)
+        async with coord._recorder_job_lock():
+            await coord._async_recalculate_history_locked()
+        assert _noise_calls == [] and coord.noise_levels == LEVELS
+        assert _noise_seen == [("history", LEVELS)]
