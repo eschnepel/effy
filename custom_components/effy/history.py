@@ -3094,6 +3094,7 @@ async def async_read_drain_activity(
     start: datetime,
     end: datetime,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> dict[datetime, frozenset[str]]:
     """Which sensors show flow in which slot of ``[start, end)`` (ADR-018 §3).
 
@@ -3104,6 +3105,14 @@ async def async_read_drain_activity(
     The result maps a slot to the *source* entity IDs with a value that is not
     zero. A slot in which no sensor has a statistic at all is left out: it is
     unknown, which the machine never treats as quiet. One read for all sensors.
+
+    ``noise`` (ADR-030 decision 10, TASK-0058) is the noise levels per PV input. With the noise
+    switch of ``entry_options`` on, a PV input's value is gated and deducted
+    (``noise_deducted``) before it is tested, so a string that only toggles at or below its
+    gate is not active, exactly as the waterfall reads it; an input without levels keeps its
+    reading. Without ``noise``, or with the switch off, every value is tested as it is: any
+    non-zero PV reading is flow, no tolerance. The learning of the noise levels passes none: it
+    finds the silent slots on the readings the levels are for.
     """
     input_ids = all_input_ids(entry_options)
     output_ids: list[str] = configured_output_ids(entry_options)
@@ -3123,6 +3132,12 @@ async def async_read_drain_activity(
         else:
             statistic_ids[eid] = eid
     rows: dict[str, list[StatRow]] = await storage.statistics(list(statistic_ids), start, end)
+    # ADR-030 decision 10: with the switch on, the PV inputs are tested on their noise-deducted
+    # value, the rule the waterfall applies to the same smoothed value (TASK-0057)
+    deduct: Mapping[str, NoiseLevels] = (
+        (noise or {}) if pv_noise_deduction_on(entry_options) else {}
+    )
+    pv_ids = set(pv_input_ids(entry_options)) if deduct else set()
     active: dict[datetime, set[str]] = {}
     for statistic_id, stat_rows in rows.items():
         source = statistic_ids.get(statistic_id)
@@ -3133,6 +3148,8 @@ async def async_read_drain_activity(
             value = row.get("mean")
             if value is None or not start <= slot < end:
                 continue
+            if source in pv_ids:
+                value = noise_deducted(value, deduct.get(source))
             members = active.setdefault(slot, set())
             if value != 0.0:
                 members.add(source)
@@ -3146,6 +3163,7 @@ async def async_update_standby(
     now: datetime,
     storage: Storage | None = None,
     window: timedelta | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> DrainState:
     """Feed the standby machine every slot that completed since it last ran (ADR-018 §3, §5).
 
@@ -3162,6 +3180,11 @@ async def async_update_standby(
     state is fed from ``window`` before the last completed slot, the way
     ``async_rebuild_efficiency`` does, instead of from the restart replay's start, and
     nothing is suppressed because nothing was restored.
+
+    ``noise`` (ADR-030 decision 10) is the noise levels per PV input: with the noise switch on,
+    the activity test reads a PV input's noise-deducted value (``async_read_drain_activity``),
+    so a toggling string no longer breaks a drain interval. Live feed, restart replay and
+    rebuild all pass the same levels.
     """
     if not bms_input_ids(entry_options):
         return state  # the sensor only exists with a BMS input (ADR-018 D4)
@@ -3200,7 +3223,7 @@ async def async_update_standby(
     needed = drain_activity_start(state)
     activity_start = min(needed, first - slot_width) if needed is not None else first - slot_width
     activity = await async_read_drain_activity(
-        hass, entry_options, activity_start, end, storage=storage
+        hass, entry_options, activity_start, end, storage=storage, noise=noise
     )
     return drain_feed(state, events, slots, activity)
 
@@ -3365,6 +3388,7 @@ async def async_update_efficiency(
     now: datetime,
     window: timedelta = EFFICIENCY_CATCHUP_MAX,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> RunState:
     """Feed the efficiency machine the slots it has not seen (ADR-023 decisions 3, 9).
 
@@ -3377,6 +3401,11 @@ async def async_update_efficiency(
     counter reaches the machine as a missing slot, never as zero; one that lacks the
     standby statistic reaches it
     without standby energy and does not count.
+
+    ``noise`` (ADR-030 decision 10, amending ADR-023 decision 4) is the noise levels per PV
+    input: with the noise switch on, a PV input is active in the pure-slot test only when its
+    noise-deducted value is not zero (``async_read_drain_activity``); with it off, any non-zero
+    PV reading disqualifies the slot.
     """
     if not efficiency_enabled(entry_options):
         return state
@@ -3385,7 +3414,9 @@ async def async_update_efficiency(
         return state
     first, last = slot_range
     end = last + timedelta(minutes=SLOT_MINUTES)
-    activity = await async_read_drain_activity(hass, entry_options, first, end, storage=storage)
+    activity = await async_read_drain_activity(
+        hass, entry_options, first, end, storage=storage, noise=noise
+    )
     energy, standby = await async_read_efficiency_energy(
         hass, entry_options, first, end, storage=storage
     )
@@ -3421,6 +3452,7 @@ async def async_rebuild_standby(
     now: datetime,
     storage: Storage | None = None,
     reference: float | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> DrainState:
     """The standby machine as a history recalculation would leave it (ADR-018 Amendment).
 
@@ -3430,12 +3462,19 @@ async def async_rebuild_standby(
     counts is what the rewritten statistics and the recorded counters say now. It is not
     the restart replay: nothing is restored, so nothing is suppressed. ``reference`` is the
     estimate held before: until the replay has an estimate of its own, the intervals are
-    judged against it (ADR-018 Amendment 2026-12-09); it is not part of the result.
+    judged against it (ADR-018 Amendment 2026-12-09); it is not part of the result. ``noise`` is
+    what ``async_update_standby`` takes: the rebuild reads activity by the rule of the live feed.
     """
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     rebuilt = await async_update_standby(
-        hass, entry_options, DrainState(reference=reference), now, storage=storage, window=window
+        hass,
+        entry_options,
+        DrainState(reference=reference),
+        now,
+        storage=storage,
+        window=window,
+        noise=noise,
     )
     return replace(rebuilt, reference=None)
 
@@ -3477,6 +3516,9 @@ async def async_learn_noise_levels(
     end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
     history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
     start = end - timedelta(days=history_days)
+    # raw activity and a raw standby replay, whatever the switch says: the silent slots are
+    # found on the readings the levels are for, and a level cannot depend on itself (ADR-030
+    # decision 10 leaves the learning alone)
     activity = await async_read_drain_activity(hass, entry_options, start, end, storage=storage)
     replayed = await async_update_standby(
         hass,
@@ -3637,6 +3679,7 @@ async def async_rebuild_efficiency(
     entry_options: dict[str, Any],
     now: datetime,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> RunState:
     """Replay the efficiency machine from empty over the history window (ADR-023 decision 9).
 
@@ -3644,12 +3687,13 @@ async def async_rebuild_efficiency(
     statistics it rewrote are what the machine reads: a reconfigured system gets values
     at once instead of after weeks. The result is exactly what a first start with this
     window would catch up; the slot job then continues from its ``last_slot``. Slots
-    without a standby statistic do not count and are no failure.
+    without a standby statistic do not count and are no failure. ``noise`` is what
+    ``async_update_efficiency`` takes: the rebuild applies the rule of the live feed.
     """
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     return await async_update_efficiency(
-        hass, entry_options, RunState(), now, window=window, storage=storage
+        hass, entry_options, RunState(), now, window=window, storage=storage, noise=noise
     )
 
 

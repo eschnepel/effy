@@ -1029,6 +1029,28 @@ The same loss-distribution algorithm is applied to each 5-minute slot. Existing
 statistics for the `effy_*` sensors are **overwritten**, which is useful after
 first installation or after changing the sensor list.
 
+### The button and the PV noise (ADR-030)
+
+Re-calculate History is the one moment the PV noise levels change once the
+**Deduct the PV noise** switch is on, and the one moment the stored slots follow
+the switch. It first **relearns the noise levels** of every PV input from the
+window the recorder holds, with the switch on or off, and keeps them for the
+entry. The run then reads the PV inputs by the switch:
+
+- **Switch off:** the run is the run it always was. The new levels are kept (and
+  shown on the diagnostic sensor), but no stored effective row changes.
+- **Switch on:** the stored slots are rewritten **noise-deducted**, with the new
+  levels. Each PV delta is taken from the old stored values, so the difference
+  is booked **once**, as a negative step in the PV delta integrals; rows that
+  come out the same are not written again, and *recalculated from* is the
+  earliest slot that changed. A second press with the same levels changes
+  nothing.
+
+Without a press the stored history stays as it is: with the switch on, only the
+slots Effy computes from then on (the last minutes at each slot job) are written
+noise-deducted. Saving the switch starts no recalculation, and neither does the
+automatic recalculation after a change of the sensor list relearn the levels.
+
 ### How long did a recalculation take?
 
 Every history recalculation writes one line to the Home Assistant log (logger

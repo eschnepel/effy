@@ -1369,7 +1369,12 @@ class EffyCoordinator:
             return
         try:
             new_state = await async_update_standby(
-                self._hass, self._entry.options, state, now, storage=self._storage
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1394,7 +1399,12 @@ class EffyCoordinator:
             return
         try:
             new_state = await async_update_efficiency(
-                self._hass, self._entry.options, state, now, storage=self._storage
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1735,19 +1745,40 @@ class EffyCoordinator:
         number of slots written. Exceptions propagate to the caller.
         """
         async with self._recorder_job_lock():
-            return await self._async_recalculate_history_locked()
+            return await self._async_recalculate_history_locked(relearn_noise=True)
 
-    async def _async_recalculate_history_locked(self) -> int:
+    async def _async_relearn_noise_levels(self) -> None:
+        """Re-calculate History relearns the noise levels first (ADR-030 decisions 3, 9).
+
+        The button is the one moment the levels change once the switch is on, and it relearns
+        them with the switch on or off, from the window the recorder has. It comes before the
+        history run, so a run with the switch on rewrites the stored slots with the new levels
+        and books the difference once (a negative PV delta step, ADR-027 decision 1). The
+        implicit recalculation after a change of the formula is not the human's press and leaves
+        the levels alone. The caller holds the recorder lock and has cleared the storage. A
+        failure is logged inside and leaves the levels as they were: it never fails the
+        recalculation (ADR-000 §8).
+        """
+        if not self._pv_input_ids:
+            return
+        await self.async_learn_noise_levels(self._now())
+
+    async def _async_recalculate_history_locked(self, *, relearn_noise: bool = False) -> int:
         """The full history recalculation of the button; the caller holds the recorder lock.
 
         The button and the implicit recalculation after a change of the formula
-        (``async_run_formula_recalculation``) are this one body, so that they cannot differ.
+        (``async_run_formula_recalculation``) are this one body, so that they cannot differ;
+        only the button's press relearns the noise levels (``relearn_noise``, ADR-030 decision 3).
         """
         # The button reads fresh (ADR-025 decision 8): what is held may predate a purge,
         # an edit of the recorder's history or a changed unit. What this run reads
         # then fills the cache for the slot jobs that follow.
         self._storage.clear()
         self._pending_export = None
+        if relearn_noise:
+            # before the run: with the switch on it rewrites the stored slots with these levels.
+            # What the learning read stays in the cache; every write of the run forgets its ids.
+            await self._async_relearn_noise_levels()
         # With the debug export on, the cache of this run is the export (TASK-0037):
         # the lock keeps other recalculations out.
         export_kwargs: dict[str, Any] = {}
@@ -1781,7 +1812,7 @@ class EffyCoordinator:
         self._rebuild_summary = {}
         await self._async_rebuild_standby()
         # The loss fit follows the standby, whose bursts it leaves out, and the noise levels
-        # (their relearning on this button belongs in front of this line).
+        # (relearned by ``async_recalculate_history_and_report`` before this run).
         await self._async_rebuild_loss()
         await self._async_rebuild_efficiency()
         await self._async_rebuild_battery()
@@ -1892,6 +1923,7 @@ class EffyCoordinator:
                 self._now(),
                 storage=self._storage,
                 reference=self._standby_state.estimate,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1916,7 +1948,11 @@ class EffyCoordinator:
             return
         try:
             rebuilt = await async_rebuild_efficiency(
-                self._hass, self._entry.options, self._now(), storage=self._storage
+                self._hass,
+                self._entry.options,
+                self._now(),
+                storage=self._storage,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
