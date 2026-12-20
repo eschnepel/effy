@@ -9,6 +9,7 @@ import importlib.util
 import json
 import random
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -233,6 +234,69 @@ def _days(
     return slots
 
 
+def _site(days: int, slot_type: Any = OffsetScoreSlot) -> list[Any]:
+    """Three PV strings with different noise, 24 slots a day: noise only (some of them with grid
+    import), then real PV flow charging the battery and exporting. Deterministic and
+    irregular, so that the levels differ from day to day."""
+    rng = random.Random(7)
+    names = ["pv1", "pv2", "pv3"]
+    slots: list[Any] = []
+    for day in range(days):
+        for k in range(24):
+            start = T0 + timedelta(days=day) + k * SLOT
+            if k < 14:
+                means = {n: 2.0 + rng.random() * (6.0 + 5 * i) for i, n in enumerate(names)}
+                if k % 5 == 4:
+                    slots.append(
+                        slot_type(
+                            start,
+                            False,
+                            {"grid": 90.0},
+                            means,
+                            dict.fromkeys(means, 17.0),
+                            {"c": 80.0},
+                            2.0,
+                        )
+                    )
+                else:
+                    slots.append(
+                        slot_type(start, True, {}, means, dict.fromkeys(means, 17.0), {}, 2.0)
+                    )
+            else:
+                means = {n: 30.0 + rng.random() * 150 for n in names}
+                charge = (sum(means.values()) - 2.0) * 0.9
+                outputs = {"c": charge * 0.7, "e": charge * 0.3 + rng.random()}
+                maxima = {n: v + 4.0 for n, v in means.items()}
+                slots.append(slot_type(start, False, {}, means, maxima, outputs, 2.0))
+    return slots
+
+
+def _assert_walk_forward(variant: str, change: Any) -> None:
+    """Change every slot of the 10th of 12 days (index 9, scored, not the last) with ``change``
+    and check what a leak of the future would show: the scored days before it keep their score
+    to the last digit, the day itself is scored from the days before it only (the same as when
+    it is the last day of the window, where nothing after it exists) and the days after it
+    train on it, so they change."""
+    base = _days(12)
+    day = T0 + timedelta(days=9)
+    changed = [change(s) if s.start.date() == day.date() else s for s in base]
+    for d in (0, 20, 80):
+        before = offset_scorer(base, variant=variant).day_scores(d)
+        after = offset_scorer(changed, variant=variant).day_scores(d)
+        assert [s.day for s in before] == [s.day for s in after]
+        assert [s.day for s in after] == [(T0 + timedelta(days=k)).date() for k in range(7, 12)]
+        assert after[:2] == before[:2]  # days 8 and 9 know nothing of day 10
+        assert after[2] != before[2]  # its own residual is another one
+        assert after[3] != before[3] and after[4] != before[4]  # they train on it
+        cut = [s for s in changed if s.start.date() <= day.date()]
+        assert offset_scorer(cut, variant=variant).day_scores(d)[-1] == after[2]
+        # a change of the last day alone touches no day before it
+        last = T0 + timedelta(days=11)
+        last_changed = [change(s) if s.start.date() == last.date() else s for s in base]
+        later = offset_scorer(last_changed, variant=variant).day_scores(d)
+        assert later[:4] == before[:4] and later[4] != before[4]
+
+
 class TestScorer:
     def test_the_first_scored_day_has_seven_days_before_it(self) -> None:
         assert offset_scorer(_days(7))(20) is None
@@ -250,23 +314,57 @@ class TestScorer:
         assert offset_scorer([])(20) is None
 
     def test_a_day_is_scored_from_the_days_before_only(self) -> None:
-        base = _days(10)
-        changed = list(base)
-        for i, slot in enumerate(changed):  # the last day's noise and charge are different
-            if slot.start >= T0 + timedelta(days=9):
-                changed[i] = OffsetScoreSlot(
-                    slot.start,
-                    slot.silent,
-                    slot.bms_inputs,
-                    {k: v * 2 for k, v in slot.pv_means.items()},
-                    slot.pv_maxima,
-                    {k: v * 0.5 for k, v in slot.outputs.items()},
-                    slot.standby,
-                )
-        before = offset_scorer(base[: len(base) - 44])  # days 1 to 9
-        after_change = offset_scorer(changed[: len(changed) - 44])
-        for d in (0, 20, 80):
-            assert before(d) == after_change(d)  # nothing of day 10 enters the days before
+        # the 10th of 12 days (not the last) gets other noise readings and another charge
+        _assert_walk_forward(
+            PV_SLOTS,
+            lambda s: replace(
+                s,
+                pv_means={k: v * 2 for k, v in s.pv_means.items()},
+                outputs={k: v * 0.5 for k, v in s.outputs.items()},
+            ),
+        )
+
+    def test_the_levels_of_a_day_are_those_of_the_days_before_it(self) -> None:
+        slots = _site(12)
+        scorer = offset_scorer(slots)
+        for day in range(7, 13):  # day 12 stands for all days
+            cutoff = (T0 + timedelta(days=day)).date()
+            for d in (0, 20, 80):
+                found = scorer.levels(d, day)
+                for pv in ("pv1", "pv2", "pv3"):
+                    pairs = [
+                        (s.pv_maxima[pv], s.pv_means[pv])
+                        for s in slots
+                        if s.silent and s.start.date() < cutoff
+                    ]
+                    assert found[pv] == _calculation.noise_levels(pairs, d)
+        assert scorer.levels(20) == scorer.levels(20, 12)
+
+    def test_a_day_is_not_fitted_on_itself(self) -> None:
+        # a PV input that reads on the 10th day only has no slot to be fitted from before it: its
+        # parameters are the defaults that day (a loss of nothing), and the flow it reads and the
+        # outputs do not show is the residual
+        day = (T0 + timedelta(days=9)).date()
+        slots = [
+            replace(
+                s,
+                pv_means={**s.pv_means, "pvx": 1000.0},
+                pv_maxima={**s.pv_maxima, "pvx": 1005.0},
+            )
+            if s.start.date() == day
+            else s
+            for s in _days(12)
+        ]
+        for variant in (PV_SLOTS, ALL_SLOTS):
+            scores = offset_scorer(slots, variant=variant).day_scores(20)
+            assert scores[2].day == day and scores[2].score > 1e6
+            assert all(s.score < 1e5 for s in scores[:2])
+
+    def test_a_day_beyond_the_window_still_trains_the_days_after_it(self) -> None:
+        scores = offset_scorer(_days(12), max_days=2).day_scores(20)
+        assert [s.day for s in scores] == [(T0 + timedelta(days=k)).date() for k in (10, 11)]
+        full = offset_scorer(_days(12)).day_scores(20)
+        assert scores == full[-2:]  # the days before the window are not scored, but they train
 
     def test_slots_with_bms_flow_are_left_out_of_fit_and_score(self) -> None:
         plain = _days(10)
@@ -340,6 +438,111 @@ class TestTheBranchesOfTheScorer:
         assert scored.score == pytest.approx(4.0 * scored.slots)  # standby 2 W, nothing explains it
 
 
+class TestTheFitOfEveryDay:
+    """The scores are those of a fit made from scratch from every earlier slot for each day (the
+    implementation before TASK-0063's review), to the last digits."""
+
+    @pytest.mark.parametrize(
+        ("variant", "slots", "scores"),
+        [
+            (
+                PV_SLOTS,
+                198,
+                {
+                    0: 1539.7062402722709,
+                    20: 1957.4301088735976,
+                    50: 3033.8711313376816,
+                    100: 11820.698520602078,
+                },
+            ),
+            (
+                ALL_SLOTS,
+                216,
+                {
+                    0: 1537.2180719764456,
+                    20: 1965.1694900686125,
+                    50: 3036.166747009377,
+                    100: 11820.69852060208,
+                },
+            ),
+        ],
+    )
+    def test_the_scores_are_those_of_the_full_refit(
+        self, variant: str, slots: int, scores: dict[int, float]
+    ) -> None:
+        scorer = offset_scorer(_site(16), variant=variant)
+        for d, expected in scores.items():
+            scored = scorer(d)
+            assert scored is not None and scored.slots == slots and scored.days == 9
+            assert scored.score == pytest.approx(expected, rel=1e-9)
+
+    def test_the_call_sums_the_scores_of_the_days(self) -> None:
+        scorer = offset_scorer(_site(16))
+        days = scorer.day_scores(20)
+        scored = scorer(20)
+        assert scored is not None
+        assert scored.score == pytest.approx(sum(s.score for s in days), rel=1e-12)
+        assert scored.slots == sum(s.slots for s in days) and scored.days == len(days)
+
+    def test_only_the_most_recent_days_are_scored_the_earlier_ones_still_train(self) -> None:
+        slots = _site(80)
+        capped = offset_scorer(slots, max_days=_calculation.OFFSET_SCORE_MAX_DAYS)
+        scored = capped(20)
+        assert scored is not None and scored.days == 60
+        every = offset_scorer(slots, max_days=1000)
+        assert every.day_scores(20)[-60:] == capped.day_scores(20)  # the same days, the same fit
+
+
+class TestUnitsOfTheInputs:
+    """The levels are learned and deducted in the unit of the input, like the live path, and
+    taken to W for the fit afterwards."""
+
+    @staticmethod
+    def _kilowatts(slots: list[Any]) -> list[Any]:
+        return [replace(s, pv_scale=dict.fromkeys(s.pv_means, 1000.0)) for s in slots]
+
+    def test_the_levels_are_the_levels_of_the_native_readings_whatever_the_scale(self) -> None:
+        slots = _site(12)
+        native = offset_scorer(slots).levels(20)
+        scaled = offset_scorer(self._kilowatts(slots)).levels(20)
+        assert native == scaled
+        for pv, levels in native.items():
+            pairs = [
+                (s.pv_maxima[pv], s.pv_means[pv])
+                for s in slots
+                if s.silent and s.pv_maxima.get(pv, 0.0) > 0.0
+            ]
+            expected = _calculation.noise_levels(pairs, 20)
+            assert levels == expected and levels is not None
+
+    def test_a_scale_takes_the_deducted_reading_to_w_for_the_fit_and_nothing_else(self) -> None:
+        # a string in kW: noise of 0.2 kW (ceiling 0.4 kW, so the gate is 1 kW), real flow of 2 to
+        # 4 kW, and a charge in W that is exactly what the fit explains with the reading in W
+        def slots(scale: dict[str, float]) -> list[Any]:
+            return [
+                OffsetScoreSlot(
+                    T0 + timedelta(days=day) + k * SLOT,
+                    k < 10,
+                    {},
+                    {"pv": 0.2 if k < 10 else 2.0 + 0.1 * k},
+                    {"pv": 0.4 if k < 10 else 5.0},
+                    {} if k < 10 else {"c": (2.0 + 0.1 * k - 0.2) * 1000.0 - 2.0},
+                    2.0,
+                    scale,
+                )
+                for day in range(10)
+                for k in range(20)
+            ]
+
+        scaled = offset_scorer(slots({"pv": 1000.0}))
+        assert scaled.levels(20)["pv"] == _calculation.NoiseLevels(1.0, 0.2)
+        first = scaled.day_scores(20)[0]
+        # the 10 noise-only slots keep the standby (4 W²) each, the 10 real ones are explained
+        assert first.slots == 20 and first.score == pytest.approx(10 * 4.0, abs=1e-3)
+        assert offset_scorer(slots({})).day_scores(20)[0].score > 1e6  # in kW the fit cannot
+        assert offset_scorer(slots({})).levels(20) == scaled.levels(20)  # same levels
+
+
 class TestVariants:
     def test_the_default_is_pv_slots_and_an_unknown_variant_is_too(self) -> None:
         slots = _days(10)
@@ -377,25 +580,15 @@ class TestVariants:
         )(20)
 
     def test_all_slots_is_walk_forward_too(self) -> None:
-        base = _days(10)
-        changed = [
-            OffsetScoreSlot(
-                s.start,
-                s.silent,
-                {k: v * 3 for k, v in s.bms_inputs.items()},
-                {k: v * 2 for k, v in s.pv_means.items()},
-                s.pv_maxima,
-                s.outputs,
-                s.standby,
-            )
-            if s.start >= T0 + timedelta(days=9)
-            else s
-            for s in base
-        ]
-        before = offset_scorer(base[: len(base) - 44], variant=ALL_SLOTS)
-        after = offset_scorer(changed[: len(changed) - 44], variant=ALL_SLOTS)
-        for d in (0, 20, 80):
-            assert before(d) == after(d)
+        # the 10th of 12 days (not the last) has other grid and PV readings
+        _assert_walk_forward(
+            ALL_SLOTS,
+            lambda s: replace(
+                s,
+                bms_inputs={k: v * 3 for k, v in s.bms_inputs.items()},
+                pv_means={k: v * 2 for k, v in s.pv_means.items()},
+            ),
+        )
 
     def test_the_payload_names_the_variant(self) -> None:
         for variant in (PV_SLOTS, ALL_SLOTS):

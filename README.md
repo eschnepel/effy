@@ -892,8 +892,12 @@ the option **Offset percentile scoring slots**:
 
 The first day that is scored has seven days before it, so there is no score
 before the eighth day of history; a day without a scorable slot counts for
-nothing. An energy-family PV input has no noise levels and is not part of the
-scoring.
+nothing. Only the 60 most recent days are scored (the noise levels and the fit
+of each of them still use every day before it), which keeps the daily search
+fast on a long history; `days` says how many days a score rests on. A kW PV
+sensor is handled in its own unit, like the live deduction, and taken to W only
+for the fit. An energy-family PV input has no noise levels and is not part of
+the scoring.
 
 *The candidates.* Effy does not try every percentile. It scores `d` = 0, 50 and
 100 first and then whole percentiles, by the algorithm of the option **Offset

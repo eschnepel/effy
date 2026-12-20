@@ -62,6 +62,7 @@ def _coordinator(
 async def _score(coord: EffyCoordinator, now: datetime = NOW) -> None:
     async with coord._recorder_job_lock():
         await coord._async_update_offset_scores(now)
+    await coord._async_score_offset_candidates()  # the search runs with the lock released
 
 
 def _spy(monkeypatch: Any) -> list[tuple[Any, ...]]:
@@ -90,6 +91,45 @@ class TestSchedule:
         assert now == datetime(2026, 12, 16, 23, 30, tzinfo=UTC)
         assert ("read_offset_scoring_slots", coord._storage) in _storage_seen
         assert calls == [(["a slot"], "wider_gap", 20, "2026-12-17", "pv_slots")]
+
+    async def test_the_search_runs_with_the_lock_released_the_read_with_it_held(
+        self, monkeypatch: Any
+    ) -> None:
+        coord = _coordinator()
+        coord._now = lambda: NOW  # type: ignore[method-assign]
+        held: list[bool] = []
+
+        def published(*_args: Any) -> dict[str, Any]:
+            held.append(coord._recorder_job_lock().locked())
+            return {"algorithm": "wider_gap"}
+
+        monkeypatch.setattr(_coord_mod, "noise_offset_published", published)
+        await coord._async_recalculate_recent_and_report()
+        assert held == [False]
+        assert [lock_held for *_rest, lock_held in _offset_slot_calls] == [True]
+        assert coord._offset_search == {"algorithm": "wider_gap"}
+
+    async def test_a_search_that_a_later_one_overtook_is_dropped(self, monkeypatch: Any) -> None:
+        _spy(monkeypatch)
+        coord = _coordinator()
+        release, started = asyncio.Event(), asyncio.Event()
+
+        async def executor(func: Any, *args: Any) -> Any:
+            if args[1] == "wider_gap":  # the first search is slow
+                started.set()
+                await release.wait()
+            return func(*args)
+
+        coord._hass.async_add_executor_job = executor
+        async with coord._recorder_job_lock():
+            await coord._async_update_offset_scores(NOW)
+        first = asyncio.ensure_future(coord._async_score_offset_candidates())
+        await started.wait()
+        coord._entry.options["noise_offset_search"] = "two_best"
+        await _score(coord, NOW + timedelta(minutes=5))  # the lock was free for it
+        release.set()
+        await first
+        assert coord._offset_search == {"algorithm": "two_best", "call": 1}
 
     async def test_it_is_scored_once_per_local_day(self, monkeypatch: Any) -> None:
         calls = _spy(monkeypatch)
