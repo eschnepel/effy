@@ -1233,6 +1233,89 @@ class TestNoiseOptions:
     def test_the_ends_of_the_range_are_accepted(self, good: Any) -> None:
         assert self._save({self.PERCENTILE: good})["type"] == "create_entry"
 
+    SEARCH = _const.CONF_NOISE_OFFSET_SEARCH
+
+    def test_both_flows_offer_the_search_as_a_dropdown_with_wider_gap_as_default(self) -> None:
+        for step in ("user", "init"):
+            form = self._form(step)
+            assert _keys(form)[self.SEARCH].default == "wider_gap"
+            by_key = {m.schema: cfg for m, cfg in form["data_schema"].schema.items()}
+            select = by_key[self.SEARCH]["select"]
+            assert select["options"] == ["wider_gap", "two_best"]
+            assert select["mode"] == "dropdown"
+            assert select["translation_key"] == "noise_offset_search"
+
+    def test_an_entry_saved_before_shows_wider_gap_and_a_saved_choice_is_shown(self) -> None:
+        old = self._form("init", {PV: ["sensor.pv"], CHARGE: "sensor.charge"})
+        assert _keys(old)[self.SEARCH].default == "wider_gap"
+        saved = self._form("init", {self.SEARCH: "two_best"})
+        assert _keys(saved)[self.SEARCH].default == "two_best"
+
+    @pytest.mark.parametrize("choice", ["wider_gap", "two_best"])
+    def test_a_choice_is_saved_as_given(self, choice: str) -> None:
+        saved = self._save({self.SEARCH: choice})
+        assert saved["type"] == "create_entry"
+        assert saved["data"][self.SEARCH] == choice
+
+    def test_an_unknown_search_is_a_field_error(self) -> None:
+        result = self._save({self.SEARCH: "golden_section"})
+        assert result["type"] == "form"
+        assert result["errors"] == {self.SEARCH: "noise_offset_search_unknown"}
+
+    SCORE = _const.CONF_NOISE_OFFSET_SCORE
+
+    def test_both_flows_offer_the_scoring_slots_as_a_dropdown_with_pv_slots_as_default(
+        self,
+    ) -> None:
+        for step in ("user", "init"):
+            form = self._form(step)
+            assert _keys(form)[self.SCORE].default == "pv_slots"
+            by_key = {m.schema: cfg for m, cfg in form["data_schema"].schema.items()}
+            select = by_key[self.SCORE]["select"]
+            assert select["options"] == ["pv_slots", "all_slots"]
+            assert select["mode"] == "dropdown"
+            assert select["translation_key"] == "noise_offset_score"
+
+    def test_an_entry_saved_before_shows_pv_slots_and_a_saved_choice_is_shown(self) -> None:
+        old = self._form("init", {PV: ["sensor.pv"], CHARGE: "sensor.charge"})
+        assert _keys(old)[self.SCORE].default == "pv_slots"
+        assert (
+            _keys(self._form("init", {self.SCORE: "all_slots"}))[self.SCORE].default == "all_slots"
+        )
+
+    @pytest.mark.parametrize("choice", ["pv_slots", "all_slots"])
+    def test_a_scoring_choice_is_saved_as_given(self, choice: str) -> None:
+        saved = self._save({self.SCORE: choice})
+        assert saved["type"] == "create_entry"
+        assert saved["data"][self.SCORE] == choice
+
+    def test_an_unknown_scoring_choice_is_a_field_error(self) -> None:
+        result = self._save({self.SCORE: "some_slots"})
+        assert result["type"] == "form"
+        assert result["errors"] == {self.SCORE: "noise_offset_score_unknown"}
+
+    def test_en_and_de_name_the_scoring_slots_their_error_and_their_choices(self) -> None:
+        import json
+
+        for lang in ("en", "de"):
+            data = json.loads((_base / "translations" / f"{lang}.json").read_text("utf-8"))
+            for section, step in (("config", "user"), ("options", "init")):
+                assert data[section]["step"][step]["data"][self.SCORE], (lang, step)
+                assert data[section]["error"]["noise_offset_score_unknown"], (lang, step)
+            options = data["selector"]["noise_offset_score"]["options"]
+            assert set(options) == {"pv_slots", "all_slots"} and all(options.values()), lang
+
+    def test_en_and_de_name_the_search_its_error_and_its_choices(self) -> None:
+        import json
+
+        for lang in ("en", "de"):
+            data = json.loads((_base / "translations" / f"{lang}.json").read_text("utf-8"))
+            for section, step in (("config", "user"), ("options", "init")):
+                assert data[section]["step"][step]["data"][self.SEARCH], (lang, step)
+                assert data[section]["error"]["noise_offset_search_unknown"], (lang, step)
+            options = data["selector"]["noise_offset_search"]["options"]
+            assert set(options) == {"wider_gap", "two_best"} and all(options.values()), lang
+
     def test_en_and_de_name_both_and_the_error_in_both_flows(self) -> None:
         import json
 

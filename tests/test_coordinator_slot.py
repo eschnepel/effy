@@ -638,6 +638,30 @@ async def _fake_async_rebuild_loss(
     return calc.LossState(gram={("a:x", "a:x"): 1.0}, gross=99.0, last_slot=_ts(1, 0))
 
 
+# The slots of the offset scoring (TASK-0063): (options, now, reference, lock_held) per call, the
+# slots it returns and the failure the next call raises.
+_offset_slot_calls: list[tuple[Any, datetime, Any, bool]] = []
+_offset_slot_return: list[list[Any]] = [[]]
+_offset_slot_raise_next: list[bool] = [False]
+
+
+async def _fake_async_read_offset_scoring_slots(
+    hass: Any,
+    entry_options: Any,
+    now: datetime,
+    storage: Any = None,
+    reference: Any = None,
+) -> list[Any]:
+    _storage_seen.append(("read_offset_scoring_slots", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _offset_slot_calls.append((entry_options, now, reference, lock_held))
+    if _offset_slot_raise_next[0]:
+        _offset_slot_raise_next[0] = False
+        raise RuntimeError("offset slots exploded")
+    return list(_offset_slot_return[0])
+
+
+_history_stub.async_read_offset_scoring_slots = _fake_async_read_offset_scoring_slots  # type: ignore[attr-defined]
 _history_stub.async_update_loss = _fake_async_update_loss  # type: ignore[attr-defined]
 _history_stub.async_rebuild_loss = _fake_async_rebuild_loss  # type: ignore[attr-defined]
 
@@ -1276,6 +1300,9 @@ def _reset_slot_job_fakes() -> None:
     _noise_calls.clear()
     _noise_return[0] = ({}, False)
     _noise_raise_next[0] = False
+    _offset_slot_calls.clear()
+    _offset_slot_return[0] = []
+    _offset_slot_raise_next[0] = False
     _loss_calls.clear()
     _loss_rebuild_calls.clear()
     _loss_raise_next[0] = False

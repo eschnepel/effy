@@ -77,7 +77,7 @@
 | TASK-0060-loss-fit-pure-solver | Pure loss fit: bounded least squares on decayed normal equations, per-day statistics, date-seeded bootstrap; adds numpy (CAP-16, ADR-030 decision 5) | done (2026-12-16) | TASK-0052-pv-noise-levels-pure | — |
 | TASK-0061-loss-fit-feed-restore-and-rebuild | The loss fit fed from the recorder after the standby, restored, rebuilt by Re-calculate History; heating bursts excluded, standby as virtual output (CAP-16, ADR-030 decisions 3, 5) | done (2026-12-16) | TASK-0060-loss-fit-pure-solver, TASK-0054-learn-and-keep-noise-levels | — |
 | TASK-0062-loss-fit-diagnostic-sensor | `sensor.effy_loss_fit`: fit, intervals, noise levels and histogram per PV string, published (CAP-16, ADR-030 decisions 3, 5) | done (2026-12-16) | TASK-0061-loss-fit-feed-restore-and-rebuild | — |
-| TASK-0063-walk-forward-offset-scoring | Daily walk-forward scoring of offset percentile candidates, reported on the diagnostic sensor, never applied (CAP-16, ADR-030 decision 6) | todo — Gate 2 approved | TASK-0062-loss-fit-diagnostic-sensor | — |
+| TASK-0063-walk-forward-offset-scoring | Daily walk-forward scoring of offset percentile candidates found by a search (two algorithms behind an option), every candidate reported on the diagnostic sensor, never applied (CAP-16, ADR-030 decision 6 and Amendment 2026-12-18) | done | TASK-0062-loss-fit-diagnostic-sensor | — |
 | TASK-0064-pv-noise-acceptance-and-docs | CAP-16 acceptance test; README, ADR-018/019/023 "with the switch off" amendments, ADR index (CAP-16) | todo — Gate 2 approved | TASK-0056-past-noise-deducted-series, TASK-0058-switch-on-purity-and-standby-activity, TASK-0059-recalculate-history-with-switch-on, TASK-0063-walk-forward-offset-scoring | — |
 
 CAP-16 tasks (TASK-0052 to TASK-0064, proposed 2026-12-14 from the accepted
@@ -322,4 +322,26 @@ decides an hour from the share's own rows and its source series (no hourly read,
 ADR-024 stands); the slot job's hour rewrite recomputes the share over the whole
 hour; ADR-027 and ADR-024 amended; ten existing tests updated for one more
 series/entity | the energy-weighted hour needs the denominators the stored
-5-minute shares cannot give back |
+5-minute shares cannot give back | | 2026-12-18 |
+TASK-0063-walk-forward-offset-scoring | scope changed by the human and recorded
+as ADR-030 Amendment 2026-12-18: the score is the bounded fit's residual in the
+slots with a PV reading and no BMS input flow (the unconstrained fit is no part
+of it: flat across candidates; all slots: 1.7 % spread), candidates are searched
+(0, 50, 100, then whole percentiles) by *wider gap* (default) or *two best*,
+chosen by the option `noise_offset_search`, the `d` in use is scored too, every
+scored candidate goes onto `sensor.effy_loss_fit` as (percentile, score) pairs.
+A split into two tasks was proposed and declined by the human: one task. Status
+`in-progress` | the human's chat of 2026-12-18: "Wider gap search. Provide both
+algorithms, switched by a config flow option. All discovered candidates should
+go into the loss fit sensor, ready to be shown in a x/y diagram." and "No task
+split. Add both algorithms." Prototype on the curated fixture: wider gap p15
+(45.9 k, 13 candidates), two best p25 (47.2 k, 8) | | 2026-12-19 |
+TASK-0063-walk-forward-offset-scoring | scope extended by the human and recorded
+as ADR-030 Amendment 2026-12-19: the slots of the score are the option
+`noise_offset_score`, `pv_slots` (default, variant B) or `all_slots` (variant A:
+grid import and discharge are fit inputs, every slot with a PV reading or a BMS
+input is fitted and scored); `OffsetScoreSlot.bms_flow` became `bms_inputs`, the
+attribute names `score_slots`. The task was reopened before its hand-over
+instead of a patch task (status `in-progress`, then `done` again) | the human's
+chat of 2026-12-19: "What meant with both algorithms was to choose between
+variant a and b. Add an option for that too." |

@@ -89,6 +89,22 @@ CONF_PV_NOISE_DEDUCTION = "pv_noise_deduction"
 CONF_NOISE_OFFSET_PERCENTILE = "noise_offset_percentile"
 DEFAULT_PV_NOISE_DEDUCTION = False
 DEFAULT_NOISE_OFFSET_PERCENTILE = 20
+# How Effy searches the offset percentile candidates it scores each day (ADR-030 decision 6,
+# Amendment 2026-12-18, TASK-0063): "wider_gap" (default) or "two_best". Advice only: it changes
+# which candidates are scored and reported, never a level, a series or the formula signature.
+CONF_NOISE_OFFSET_SEARCH = "noise_offset_search"
+NOISE_OFFSET_SEARCH_WIDER_GAP = "wider_gap"
+NOISE_OFFSET_SEARCH_TWO_BEST = "two_best"
+NOISE_OFFSET_SEARCH_CHOICES = (NOISE_OFFSET_SEARCH_WIDER_GAP, NOISE_OFFSET_SEARCH_TWO_BEST)
+DEFAULT_NOISE_OFFSET_SEARCH = NOISE_OFFSET_SEARCH_WIDER_GAP
+# Which slots that scoring fits and measures on (Amendment 2026-12-19): "pv_slots" (default,
+# variant B: slots with a PV reading and no BMS input flow) or "all_slots" (variant A: every slot
+# with a PV reading or a BMS input). Advice only, like the search.
+CONF_NOISE_OFFSET_SCORE = "noise_offset_score"
+NOISE_OFFSET_SCORE_PV_SLOTS = "pv_slots"
+NOISE_OFFSET_SCORE_ALL_SLOTS = "all_slots"
+NOISE_OFFSET_SCORE_CHOICES = (NOISE_OFFSET_SCORE_PV_SLOTS, NOISE_OFFSET_SCORE_ALL_SLOTS)
+DEFAULT_NOISE_OFFSET_SCORE = NOISE_OFFSET_SCORE_PV_SLOTS
 # The learned noise levels (ADR-030 decisions 2, 3, TASK-0054) are kept per config entry in its
 # *data*, like the formula signature: storing them reloads nothing.
 CONF_NOISE_LEVELS = "noise_levels"

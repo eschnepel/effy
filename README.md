@@ -99,6 +99,8 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
 | **Deduct the PV noise** | One switch for the whole of Effy, "raw or noise-deducted" (ADR-030): off, Effy works with the raw PV readings; on, the waterfall, the Loss, the PV share, the effective PV series and sum and the PV delta integrals use each PV input's noise-deducted value (see "How the algorithm works"). Slots computed from then on are written noise-deducted; stored slots change only when you press Re-calculate History. Changing it starts no recalculation | off |
 | **Noise level offset percentile** | The percentile `d` of the noise level offset, a whole number from 0 to 100 (ADR-030 decision 2); a value outside the range is refused. Like the switch it starts no recalculation | 20 |
+| **Offset percentile search** | How Effy searches the candidates for the offset percentile that it scores every day on the loss fit sensor (ADR-030 decision 6): *Wider gap* (default) or *Two best*, see "Which offset percentile fits your site?". Advice only: it changes nothing Effy calculates, so it starts no recalculation | Wider gap |
+| **Offset percentile scoring slots** | Which slots the daily scoring fits and measures on: *PV slots only* (default) or *All slots*, see "Which offset percentile fits your site?". Advice only, like the search: it starts no recalculation | PV slots only |
 
 The four BMS counters are one optional picker each. At least one input in total
 is required (a PV sensor, the grid import or the discharge counter) and at least
@@ -849,6 +851,9 @@ of the source sensor:
   `k` W) and one last bin for everything above, from which the gate is taken. A
   string with noise levels but no fit has only these three.
 
+The attributes also hold `noise_offset_search`, the daily scoring of the offset
+percentile described in the next section (reported only, never applied).
+
 The fit, the noise levels and the histogram are refreshed together, on the
 schedule of the noise levels: with the switch "Deduct the PV noise" off, once a
 day until the recorder holds the history days; once the switch is on, only on
@@ -856,6 +861,85 @@ Re-calculate History. The first values appear after a start. The sensor is
 recorded like the other Effy sensors (state class measurement, `mean`, `min` and
 `max`) and published as series `loss`, quantity `count`, function `loss_fit`,
 role `bms`, direction `output` (see "For other integrations").
+
+### Which offset percentile fits your site?
+
+The noise level offset percentile `d` (option, default 20) decides how much of a
+PV string's noise Effy deducts. Once a day (at the first job of the local day,
+after Re-calculate History and after you change the search, the scoring slots or
+`d`) Effy tests which `d` would have fitted your site best and puts the answer
+on `sensor.effy_loss_fit` as the attribute `noise_offset_search`. **It only
+reports: the best candidate is never applied, the `d` you set stays what Effy
+uses.** Change the option yourself if you agree.
+
+*The score.* For a candidate `d`, each day is judged with only what the days
+before it show: the noise levels (gate and offset at percentile `d`) and the
+bounded loss fit of the days before are applied to that day, and the score is
+the sum of the squared residual (W²) over the day's scored slots, so a `d` that
+is too low pays for the noise it lets through and one that is too high pays for
+the real PV it takes away. Lower is better. Which slots are fitted and scored is
+the option **Offset percentile scoring slots**:
+
+- **PV slots only** (default): slots with a PV reading and no grid import or
+  discharge, noise-only slots included. Only PV feeds the outputs there, so a
+  level error cannot hide behind the large grid and battery flows, and the
+  candidates are separated clearly (on the test data the best and the worst
+  differ by about a fifth).
+- **All slots**: every slot with a PV reading or a grid or battery input, the
+  grid import and the discharge being inputs of the fit too. Same ranking, but
+  the grid and battery slots dominate the residual, so the candidates differ
+  only by a percent or two (on the test data).
+
+The first day that is scored has seven days before it, so there is no score
+before the eighth day of history; a day without a scorable slot counts for
+nothing. An energy-family PV input has no noise levels and is not part of the
+scoring.
+
+*The candidates.* Effy does not try every percentile. It scores `d` = 0, 50 and
+100 first and then whole percentiles, by the algorithm of the option **Offset
+percentile search**:
+
+- **Wider gap** (default): look at the best candidate so far and the gap to its
+  nearest scored neighbour on each side, and score the middle of the wider gap
+  (the upper one on a tie, rounded down). It ends when both gaps are one
+  percentile wide, so the best candidate has a neighbour on each side. It takes
+  a dozen or so candidates and does not miss a best point that lies left of the
+  second best probe.
+- **Two best**: score the middle between the two best candidates so far. It ends
+  when that middle is already scored. It takes fewer candidates but can end
+  beside the best point (a poor `d` of 0 pushes it right).
+
+Your current `d` is scored as well, if the search has not scored it, so you can
+see where your setting stands.
+
+*The attribute.* `noise_offset_search` holds:
+
+| Key | Meaning |
+| -- | -- |
+| `candidates` | `[[percentile, score], ...]` for every candidate scored, in the order of the percentile: x and y of a diagram. Empty until there are enough days |
+| `best` | the percentile with the lowest score (the lower one on a tie), `null` without scores |
+| `in_use` | your setting `d` |
+| `algorithm` | `wider_gap` or `two_best` |
+| `score_slots` | `pv_slots` or `all_slots`, the scoring slots used |
+| `scored_on` | the local date of the scoring |
+| `days`, `slots` | how many days and slots each score rests on |
+
+For example, with the ApexCharts card:
+
+```yaml
+type: custom:apexcharts-card
+chart_type: line
+series:
+  - entity: sensor.effy_loss_fit
+    name: Score by offset percentile (W², lower is better)
+    type: line
+    data_generator: |
+      return entity.attributes.noise_offset_search.candidates.map((c) => [c[0], c[1]]);
+```
+
+The curve is often flat around its minimum: percentiles whose scores differ by a
+fraction of a percent are equally good. A best candidate far from 20 is worth a
+look; one next to it is not worth a change.
 
 ### The contract as a file you can copy
 

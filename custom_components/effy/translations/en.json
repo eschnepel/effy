@@ -23,7 +23,9 @@
           "max_history_days": "Maximum history (days)",
           "debug_export": "Write a debug export with every history recalculation (a file in effy_debug,           for a bug report)",
                     "pv_noise_deduction": "Deduct the PV noise from the PV inputs (off: Effy works with the raw PV readings; on: with the noise-deducted ones. Re-calculate History afterwards to apply it to the history)",
-                    "noise_offset_percentile": "Noise level offset percentile d (0 to 100, whole number; the share of the per-slot means that counts as the offset to deduct)"
+                    "noise_offset_percentile": "Noise level offset percentile d (0 to 100, whole number; the share of the per-slot means that counts as the offset to deduct)",
+                    "noise_offset_search": "Offset percentile search (how Effy searches the candidates it scores each day on the loss fit sensor: wider gap halves the wider gap beside the best candidate and finds it most reliably; two best halves between the two best and is cheaper but can stop beside it; advice only, nothing is applied)",
+                    "noise_offset_score": "Offset percentile scoring slots (which slots the daily offset percentile scoring on the loss fit sensor fits and measures on: PV slots only looks at slots with a PV reading and no grid import or discharge, where a level error cannot hide behind grid and battery flows, and separates the candidates clearly; all slots includes every slot with a PV reading or a grid or battery input and separates them only slightly; advice only, nothing is applied)"
         }
       }
     },
@@ -40,7 +42,9 @@
       "household_unit_not_supported": "A household sensor must report W, kW, Wh or kWh. Please pick a different sensor or fix its unit.",
       "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one.",
       "installed_capacity_needs_soc": "An installed capacity sensor needs the state of charge sensor. Please set it too,       or remove this one.",
-            "noise_offset_percentile_out_of_range": "The offset percentile d must be a whole number from 0 to 100."
+            "noise_offset_percentile_out_of_range": "The offset percentile d must be a whole number from 0 to 100.",
+            "noise_offset_search_unknown": "The search must be one of the offered choices.",
+            "noise_offset_score_unknown": "The scoring slots must be one of the offered choices."
     }
   },
   "options": {
@@ -64,7 +68,9 @@
           "max_history_days": "Maximum history (days)",
           "debug_export": "Write a debug export with every history recalculation (a file in effy_debug,           for a bug report)",
                     "pv_noise_deduction": "Deduct the PV noise from the PV inputs (off: Effy works with the raw PV readings; on: with the noise-deducted ones. Re-calculate History afterwards to apply it to the history)",
-                    "noise_offset_percentile": "Noise level offset percentile d (0 to 100, whole number; the share of the per-slot means that counts as the offset to deduct)"
+                    "noise_offset_percentile": "Noise level offset percentile d (0 to 100, whole number; the share of the per-slot means that counts as the offset to deduct)",
+                    "noise_offset_search": "Offset percentile search (how Effy searches the candidates it scores each day on the loss fit sensor: wider gap halves the wider gap beside the best candidate and finds it most reliably; two best halves between the two best and is cheaper but can stop beside it; advice only, nothing is applied)",
+                    "noise_offset_score": "Offset percentile scoring slots (which slots the daily offset percentile scoring on the loss fit sensor fits and measures on: PV slots only looks at slots with a PV reading and no grid import or discharge, where a level error cannot hide behind grid and battery flows, and separates the candidates clearly; all slots includes every slot with a PV reading or a grid or battery input and separates them only slightly; advice only, nothing is applied)"
         },
         "description": "Set up effective PV loss distribution. Assign your PV inputs and the four BMS counters: grid import and discharge (inputs), charge and grid export (outputs). At least one input and one output (charge or grid export) are required. Optional, for the battery efficiency: the state of charge sensor and, for the global value, the BMS's minimum and maximum state of charge sensors (only the bands inside that range count). Optional, for the EPS/UPS port of the inverter: one signed power sensor (positive when energy leaves through the port, negative when it enters). While the port is in use, the standby and efficiency sensors wait for a quiet or pure slot. Optional, for any other sensor you want Effy's counter and gap logic for (for example the house's grid import): the additional sensors. Each gets a derived power (energy counter) or smoothed (power sensor) series and takes part in no loss calculation; press the history button to fill the history of a new one. Optional, for the house's own meter at the grid connection (a different measuring point from the grid import and export counters above): the household import and, if the meter has one, the household export. Each gets a derived power (energy counter) or smoothed (power sensor) series and takes part in no loss calculation; a power sensor for the household import alone is read with its sign, the negative part being the export."
       }
@@ -82,7 +88,23 @@
       "household_unit_not_supported": "A household sensor must report W, kW, Wh or kWh. Please pick a different sensor or fix its unit.",
       "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one.",
       "installed_capacity_needs_soc": "An installed capacity sensor needs the state of charge sensor. Please set it too,       or remove this one.",
-            "noise_offset_percentile_out_of_range": "The offset percentile d must be a whole number from 0 to 100."
+            "noise_offset_percentile_out_of_range": "The offset percentile d must be a whole number from 0 to 100.",
+            "noise_offset_search_unknown": "The search must be one of the offered choices.",
+            "noise_offset_score_unknown": "The scoring slots must be one of the offered choices."
+    }
+  },
+  "selector": {
+    "noise_offset_search": {
+      "options": {
+        "wider_gap": "Wider gap (default)",
+        "two_best": "Two best"
+      }
+    },
+    "noise_offset_score": {
+      "options": {
+        "pv_slots": "PV slots only (default)",
+        "all_slots": "All slots"
+      }
     }
   },
   "entity": {

@@ -24,17 +24,28 @@ from .const import (
     CONF_MAX_SOC_SENSOR,
     CONF_MIN_SOC_SENSOR,
     CONF_NOISE_OFFSET_PERCENTILE,
+    CONF_NOISE_OFFSET_SCORE,
+    CONF_NOISE_OFFSET_SEARCH,
     CONF_PV_INPUT_SENSORS,
     CONF_PV_NOISE_DEDUCTION,
     CONF_SOC_SENSOR,
     DEFAULT_MAX_HISTORY_DAYS,
     DEFAULT_NOISE_OFFSET_PERCENTILE,
+    DEFAULT_NOISE_OFFSET_SCORE,
+    DEFAULT_NOISE_OFFSET_SEARCH,
+    NOISE_OFFSET_SCORE_CHOICES,
+    NOISE_OFFSET_SEARCH_CHOICES,
     DEFAULT_PV_NOISE_DEDUCTION,
     DOMAIN,
     EPS_UNITS,
     HOUSEHOLD_UNITS,
 )
-from .inputs import noise_offset_percentile, pv_noise_deduction_on
+from .inputs import (
+    noise_offset_percentile,
+    noise_offset_score,
+    noise_offset_search,
+    pv_noise_deduction_on,
+)
 
 # The four BMS counters, one optional picker each (ADR-023 decision 1), in the
 # order they are validated. The two outputs must have a device class (power or
@@ -109,6 +120,8 @@ def _build_schema(
     household_export_sensor: str | None = None,
     pv_noise_deduction: bool = DEFAULT_PV_NOISE_DEDUCTION,
     noise_offset_percentile: int = DEFAULT_NOISE_OFFSET_PERCENTILE,
+    noise_offset_search: str = DEFAULT_NOISE_OFFSET_SEARCH,
+    noise_offset_score: str = DEFAULT_NOISE_OFFSET_SCORE,
 ) -> vol.Schema:
     # The PV list is an optional key with a *suggested* value: a PV-less system
     # must be able to clear it. "At least one input in total" and "at least one
@@ -182,6 +195,24 @@ def _build_schema(
                 }
             }
         )
+    )
+    schema[vol.Optional(CONF_NOISE_OFFSET_SEARCH, default=noise_offset_search)] = selector.selector(
+        {
+            "select": {
+                "options": list(NOISE_OFFSET_SEARCH_CHOICES),
+                "mode": "dropdown",
+                "translation_key": CONF_NOISE_OFFSET_SEARCH,
+            }
+        }
+    )
+    schema[vol.Optional(CONF_NOISE_OFFSET_SCORE, default=noise_offset_score)] = selector.selector(
+        {
+            "select": {
+                "options": list(NOISE_OFFSET_SCORE_CHOICES),
+                "mode": "dropdown",
+                "translation_key": CONF_NOISE_OFFSET_SCORE,
+            }
+        }
     )
     schema[vol.Optional(CONF_DEBUG_EXPORT, default=debug_export)] = selector.selector(
         {"boolean": {}}
@@ -274,21 +305,27 @@ def _validate_household_option(hass: Any, user_input: dict[str, Any]) -> dict[st
 
 
 def _validate_noise_option(user_input: dict[str, Any]) -> dict[str, str]:
-    """The offset percentile ``d`` must be a whole number from 0 to 100 (ADR-030 decision 2).
+    """The offset percentile ``d`` must be a whole number from 0 to 100 (ADR-030 decision 2) and
+    the search of its candidates and the slots they are scored on one of the choices (decision 6,
+    Amendments 2026-12-18 and 2026-12-19).
 
     The number selector enforces the range in the frontend; this re-checks it at submit time. An
-    unset value is no error: the default (20) applies.
+    unset value is no error: the default applies (20, wider gap).
     """
     value = user_input.get(CONF_NOISE_OFFSET_PERCENTILE)
-    if value is None:
-        return {}
-    if (
+    if value is not None and (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or value != int(value)
         or not _PERCENTILE_MIN <= value <= _PERCENTILE_MAX
     ):
         return {CONF_NOISE_OFFSET_PERCENTILE: "noise_offset_percentile_out_of_range"}
+    search = user_input.get(CONF_NOISE_OFFSET_SEARCH)
+    if search is not None and search not in NOISE_OFFSET_SEARCH_CHOICES:
+        return {CONF_NOISE_OFFSET_SEARCH: "noise_offset_search_unknown"}
+    score = user_input.get(CONF_NOISE_OFFSET_SCORE)
+    if score is not None and score not in NOISE_OFFSET_SCORE_CHOICES:
+        return {CONF_NOISE_OFFSET_SCORE: "noise_offset_score_unknown"}
     return {}
 
 
@@ -487,6 +524,8 @@ class EffyOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ignore[mis
                 household_export_sensor=current.get(CONF_HOUSEHOLD_EXPORT_SENSOR),
                 pv_noise_deduction=pv_noise_deduction_on(current),
                 noise_offset_percentile=noise_offset_percentile(current),
+                noise_offset_search=noise_offset_search(current),
+                noise_offset_score=noise_offset_score(current),
             ),
             errors=errors,
         )

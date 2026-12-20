@@ -1,15 +1,18 @@
 # ADR Summary — Effy (architectural ground truth for sub-agents)
 
-Last updated: 2026-12-06 (ADR-023 summary corrected to the band machine; Draft
-decision 15, the calculated battery capacity, TASK-0051); 2026-11-14 (TASK-0050,
-the household consumption energy sensors, TASK-0049, the household consumption
-power sensor, and TASK-0048, the household meter inputs, delivered; TASK-0046,
-the PV share, delivered; CAP-14 delivered: the additional sensors, ADR-028;
-CAP-12 delivered: the EPS/UPS port, ADR-026; TASK-0025: the battery feed;
-TASK-0024: the valley and span machine; TASK-0023: SoC, capacity and hysteresis
-options; ADR-023 accepted 2026-10-27; the ADR-019 amendment is in force: four
-counter pickers, no update listener; `effy_exports.py` added). Keep this
-concise; ADRs in `adr/` are authoritative.
+Last updated: 2026-12-19 (ADR-030 decision 6 amended again: the scoring slots of
+the offset percentile are an option, TASK-0063); 2026-12-18 (ADR-030 decision 6
+amended: scoring and search of the offset percentile, TASK-0063); 2026-12-06
+(ADR-023 summary corrected to the band machine; Draft decision 15, the
+calculated battery capacity, TASK-0051); 2026-11-14 (TASK-0050, the household
+consumption energy sensors, TASK-0049, the household consumption power sensor,
+and TASK-0048, the household meter inputs, delivered; TASK-0046, the PV share,
+delivered; CAP-14 delivered: the additional sensors, ADR-028; CAP-12 delivered:
+the EPS/UPS port, ADR-026; TASK-0025: the battery feed; TASK-0024: the valley
+and span machine; TASK-0023: SoC, capacity and hysteresis options; ADR-023
+accepted 2026-10-27; the ADR-019 amendment is in force: four counter pickers, no
+update listener; `effy_exports.py` added). Keep this concise; ADRs in `adr/` are
+authoritative.
 
 ## Tech stack
 
@@ -139,6 +142,27 @@ concise; ADRs in `adr/` are authoritative.
 - No setup check or repair issue about the recorder (ADR-017 retired, ADR-020).
 
 ## Recent ADRs
+
+- **ADR-030 (Accepted, 2026-12-14; amended 2026-12-18 and 2026-12-19), PV noise,
+  decision 6 only (the other decisions are in the ADR and the tasks that cite
+  them):** the offset percentile `d` (default 20, option) is a site parameter
+  that Effy *reports* on, never applies. Each day it scores candidates
+  walk-forward: the score is the sum of squares (W²) of the residual of the
+  **bounded** loss fit (decision 5) on the day, in the slots with a PV reading
+  and no BMS input flow (grid import and discharge 0 W), levels and fit from the
+  days before (first scored day has 7 days before it; no fade); the
+  unconstrained fit is no part of the score. The slots are an option
+  `noise_offset_score` (Amendment 2026-12-19): `pv_slots` (default, as just
+  said) or `all_slots` (the grid import and the discharge are fit inputs too,
+  every slot with a PV reading or a BMS input is fitted and scored); the
+  attribute names it as `score_slots`. Candidates are **searched**, not gridded:
+  `d` = 0, 50, 100, then whole percentiles by the algorithm of a config-flow
+  option, *wider gap* (default: halve the wider gap beside the best candidate,
+  stop when both gaps are 1 wide) or *two best* (halve between the two best,
+  stop when the middle is scored). The `d` in use is scored too. Every scored
+  candidate is published on `sensor.effy_loss_fit` as (percentile, score) pairs
+  for an x/y diagram, with the best and the `d` in use. Pure scoring and search
+  live in `calculation.py`.
 
 - **ADR-029 (Accepted 2026-11-13, CAP-15, TASK-0048 to TASK-0050, TASK-0045f;
   the household meter inputs are delivered with TASK-0048, the consumption power

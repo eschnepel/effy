@@ -30,10 +30,16 @@ from .const import (
     CONF_MAX_SOC_SENSOR,
     CONF_MIN_SOC_SENSOR,
     CONF_NOISE_OFFSET_PERCENTILE,
+    CONF_NOISE_OFFSET_SCORE,
+    CONF_NOISE_OFFSET_SEARCH,
     CONF_PV_INPUT_SENSORS,
     CONF_PV_NOISE_DEDUCTION,
     CONF_SOC_SENSOR,
     DEFAULT_NOISE_OFFSET_PERCENTILE,
+    DEFAULT_NOISE_OFFSET_SCORE,
+    DEFAULT_NOISE_OFFSET_SEARCH,
+    NOISE_OFFSET_SCORE_CHOICES,
+    NOISE_OFFSET_SEARCH_CHOICES,
     DEFAULT_PV_NOISE_DEDUCTION,
 )
 
@@ -231,6 +237,22 @@ def pv_noise_deduction_on(options: Mapping[str, Any]) -> bool:
 def noise_offset_percentile(options: Mapping[str, Any]) -> int:
     """The noise level offset percentile ``d`` (ADR-030 decision 2): 20 for an entry without it."""
     return int(options.get(CONF_NOISE_OFFSET_PERCENTILE, DEFAULT_NOISE_OFFSET_PERCENTILE))
+
+
+def noise_offset_search(options: Mapping[str, Any]) -> str:
+    """The search of the offset percentile candidates (ADR-030 decision 6, Amendment
+    2026-12-18): ``wider_gap`` for an entry without it or with a value that is none of the
+    choices."""
+    value = options.get(CONF_NOISE_OFFSET_SEARCH, DEFAULT_NOISE_OFFSET_SEARCH)
+    return value if value in NOISE_OFFSET_SEARCH_CHOICES else DEFAULT_NOISE_OFFSET_SEARCH
+
+
+def noise_offset_score(options: Mapping[str, Any]) -> str:
+    """The slots the offset percentile candidates are scored on (ADR-030 decision 6, Amendment
+    2026-12-19): ``pv_slots`` for an entry without it or with a value that is none of the
+    choices."""
+    value = options.get(CONF_NOISE_OFFSET_SCORE, DEFAULT_NOISE_OFFSET_SCORE)
+    return value if value in NOISE_OFFSET_SCORE_CHOICES else DEFAULT_NOISE_OFFSET_SCORE
 
 
 def formula_signature(options: Mapping[str, Any]) -> dict[str, Any]:

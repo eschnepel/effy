@@ -42,3 +42,27 @@ changes" statements now hold only for the default say so.
 - README, translations, ADR texts and `tasks/INDEX.md` updated; the capability
   marked delivered
 - `tasks/DEPENDENCIES.md` lists numpy once, with the task that added it
+
+## Consumed Interfaces
+
+<!-- Filled by the Lead Agent from the Delivered Artifacts of the dependency tasks. -->
+
+From TASK-0063-walk-forward-offset-scoring (done 2026-12-18; ADR-030 decision 6
+as amended 2026-12-18):
+
+- `sensor.effy_loss_fit` attribute `noise_offset_search` =
+  `{algorithm, scored_on, in_use, best, days, slots, candidates: [[percentile, score], ...]}`
+  (→ `calculation.noise_offset_published`,
+  `coordinator._async_update_offset_scores`)
+- Option `noise_offset_search` (`wider_gap` default, `two_best`) →
+  `const.CONF_NOISE_OFFSET_SEARCH`, `inputs.noise_offset_search`, translations
+  `en.json` / `de.json`
+- Option `noise_offset_score` (`pv_slots` default, `all_slots`) →
+  `const.CONF_NOISE_OFFSET_SCORE`, `inputs.noise_offset_score`, translations;
+  the attribute `noise_offset_search` also holds `score_slots`
+- Pure scoring and search: `calculation.offset_scorer`,
+  `calculation.offset_search`, `OffsetScoreSlot`; reader
+  `history.async_read_offset_scoring_slots`
+- The README section "Which offset percentile fits your site?" and the option
+  row "Offset percentile search" already exist; the acceptance test and the ADR
+  index of this task must list them and must not duplicate them

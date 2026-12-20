@@ -2755,6 +2755,283 @@ def loss_keep_state(rebuilt: LossState, previous: LossState | None) -> LossState
     return previous
 
 
+# --- Walk-forward scoring of the offset percentile (ADR-030 decision 6, TASK-0063) -------------
+
+# The first day that is scored has this many days before it (day 8 on the curated fixture).
+OFFSET_SCORE_MIN_DAYS = 7
+# The first candidates of every search, in this order (whole percentiles from then on).
+OFFSET_SEARCH_SEEDS = (0, 50, 100)
+OFFSET_SEARCH_WIDER_GAP = "wider_gap"
+OFFSET_SEARCH_TWO_BEST = "two_best"
+OFFSET_SEARCH_ALGORITHMS = (OFFSET_SEARCH_WIDER_GAP, OFFSET_SEARCH_TWO_BEST)
+OFFSET_SEARCH_DEFAULT = OFFSET_SEARCH_WIDER_GAP
+# A search ends after a few dozen candidates at most (two gaps of at most 100 percentiles).
+_OFFSET_SEARCH_LIMIT = 40
+# Which slots the score fits and measures on (ADR-030 decision 6, Amendment 2026-12-19):
+# "pv_slots" (variant B, default): slots with a PV reading and no BMS input flow, where only PV
+# feeds the outputs; "all_slots" (variant A): every slot with a PV reading or a BMS input.
+OFFSET_SCORE_PV_SLOTS = "pv_slots"
+OFFSET_SCORE_ALL_SLOTS = "all_slots"
+OFFSET_SCORE_VARIANTS = (OFFSET_SCORE_PV_SLOTS, OFFSET_SCORE_ALL_SLOTS)
+OFFSET_SCORE_DEFAULT = OFFSET_SCORE_PV_SLOTS
+
+
+@dataclass(frozen=True)
+class OffsetScoreSlot:
+    """One slot of the scoring window, with the raw readings the noise levels are learned from.
+
+    ``pv_means`` and ``pv_maxima`` are the recorder's raw ``mean`` and ``max`` per power-family PV
+    input in W (an input without a row is absent), ``bms_inputs`` the grid import and the battery
+    discharge in W, ``outputs`` the charge and the export in W, ``standby`` the virtual output in
+    W. ``silent`` says whether the slot is silent for the noise logic (``noise_silent_slot``,
+    heating bursts excluded by the caller, who also leaves bursts out of the slots altogether)."""
+
+    start: datetime
+    silent: bool
+    bms_inputs: Mapping[str, float]
+    pv_means: Mapping[str, float]
+    pv_maxima: Mapping[str, float]
+    outputs: Mapping[str, float]
+    standby: float
+
+    @property
+    def bms_flow(self) -> bool:
+        """Whether grid import or battery discharge flows in the slot."""
+        return any(power > 0.0 for power in self.bms_inputs.values())
+
+
+@dataclass(frozen=True)
+class OffsetScore:
+    """The score of one candidate ``d``: the sum of squares (W²) of the residual over the scored
+    days, the slots and the days it rests on."""
+
+    d: int
+    score: float
+    slots: int
+    days: int
+
+
+@dataclass(frozen=True)
+class OffsetSearch:
+    """What a search scored, in the order of ``d``, and the best of it (lowest score, the lower
+    ``d`` on a tie); ``best`` is ``None`` when nothing could be scored."""
+
+    algorithm: str
+    candidates: tuple[OffsetScore, ...]
+    best: int | None
+
+
+def offset_scorer(
+    slots: Iterable[OffsetScoreSlot],
+    min_days: int = OFFSET_SCORE_MIN_DAYS,
+    variant: str = OFFSET_SCORE_DEFAULT,
+) -> Callable[[int], OffsetScore | None]:
+    """The walk-forward score of a candidate ``d`` (ADR-030 decision 6, Amendments 2026-12-18
+    and 2026-12-19).
+
+    For every day after the first ``min_days`` days: the noise levels of each PV input come
+    from the silent awake slots of the days before (gate: modal bin of the maxima, offset:
+    percentile ``d`` of the means, ``noise_levels``; an input with none keeps its reading), the
+    bounded fit of ``loss_fit`` (``a <= 1``, ``c >= 0``, ``b >= 1``) is made on the days before
+    from the slots in which an input is active after the deduction, and the residual of that
+    fit is measured on the day. Nothing fades and the training days are all days before. Each
+    day is scored with what the days before it show, never with itself or later days.
+
+    ``variant`` chooses the slots of the fit and of the score. ``pv_slots`` (default, variant
+    B): only slots with no BMS input flow, scored where a PV reading (a raw mean above 0 W)
+    exists, noise-only slots included; only PV feeds the outputs there, so a level error cannot
+    hide in the large grid and battery slots. ``all_slots`` (variant A): every slot, the grid
+    import and the discharge are inputs of the fit too, scored where a PV reading or a BMS
+    input exists. An unknown variant is ``pv_slots``.
+
+    Returns a function from ``d`` (0 to 100) to its ``OffsetScore``, ``None`` when no day could
+    be scored (too few days or no scorable slot). The slots are prepared once."""
+    every_slot = variant == OFFSET_SCORE_ALL_SLOTS
+    ordered = sorted(slots, key=lambda slot: slot.start)
+    dates = sorted({slot.start.date() for slot in ordered})
+    day_of = {day: index for index, day in enumerate(dates)}
+    count = len(ordered)
+    day_index = np.array([day_of[slot.start.date()] for slot in ordered], dtype=np.int64)
+    first = np.searchsorted(day_index, np.arange(len(dates) + 1))  # first slot of each day
+    pv_ids = sorted({pv for slot in ordered for pv in slot.pv_means})
+    bms_ids = sorted({bms for slot in ordered for bms in slot.bms_inputs})
+    out_ids = sorted({out for slot in ordered for out in slot.outputs})
+    mean = {pv: np.array([slot.pv_means.get(pv, 0.0) for slot in ordered]) for pv in pv_ids}
+    peak = {pv: np.array([slot.pv_maxima.get(pv, 0.0) for slot in ordered]) for pv in pv_ids}
+    bms = {bid: np.array([slot.bms_inputs.get(bid, 0.0) for slot in ordered]) for bid in bms_ids}
+    out = {oid: np.array([slot.outputs.get(oid, 0.0) for slot in ordered]) for oid in out_ids}
+    standby = np.array([slot.standby for slot in ordered])
+    silent = np.array([slot.silent for slot in ordered], dtype=bool)
+    bms_flow = np.zeros(count, dtype=bool)
+    for bid in bms_ids:
+        bms_flow |= bms[bid] > 0.0
+    reading = np.zeros(count, dtype=bool)
+    for pv in pv_ids:
+        reading |= mean[pv] > 0.0
+    usable = np.ones(count, dtype=bool) if every_slot else ~bms_flow
+    scored_rows = reading | bms_flow if every_slot else usable & reading
+    columns = (
+        [f"{kind}:{pv}" for pv in pv_ids for kind in ("a", "c")]
+        + [f"{kind}:{bid}" for bid in bms_ids for kind in ("a", "c")]
+        + [f"{kind}:{oid}" for oid in out_ids for kind in ("b", "c")]
+    )
+    start_value = np.array([1.0 if column.startswith(("a:", "b:")) else 0.0 for column in columns])
+    silent_pairs: dict[tuple[int, str], list[tuple[float, float]]] = {}
+
+    def awake_pairs(day: int, pv: str) -> list[tuple[float, float]]:
+        key = (day, pv)
+        if key not in silent_pairs:
+            rows = np.nonzero(silent[: first[day]] & (peak[pv][: first[day]] > 0.0))[0]
+            silent_pairs[key] = list(zip(peak[pv][rows].tolist(), mean[pv][rows].tolist()))
+        return silent_pairs[key]
+
+    def score(d: int) -> OffsetScore | None:
+        total, scored_slots, scored_days = 0.0, 0, 0
+        for day in range(min(min_days, len(dates)), len(dates)):
+            upto = int(first[day + 1])
+            test = np.zeros(upto, dtype=bool)
+            test[first[day] : upto] = scored_rows[first[day] : upto]
+            if not test.any():
+                continue
+            design = np.zeros((upto, len(columns)))
+            column = 0
+            active = np.zeros(upto, dtype=bool)
+            for pv in pv_ids:
+                levels = noise_levels(awake_pairs(day, pv), d)
+                reading_pv = mean[pv][:upto]
+                if levels is None:
+                    deducted = reading_pv
+                else:
+                    deducted = np.where(
+                        reading_pv <= levels.gate, 0.0, np.maximum(0.0, reading_pv - levels.offset)
+                    )
+                design[:, column] = deducted
+                design[:, column + 1] = -(deducted > 0.0).astype(np.float64)
+                active |= deducted > 0.0
+                column += 2
+            for bid in bms_ids:
+                power = bms[bid][:upto]
+                design[:, column] = power
+                design[:, column + 1] = -(power > 0.0).astype(np.float64)
+                active |= power > 0.0
+                column += 2
+            for oid in out_ids:
+                power = out[oid][:upto]
+                design[:, column] = -power
+                design[:, column + 1] = -(power > 0.0).astype(np.float64)
+                column += 2
+            train = np.zeros(upto, dtype=bool)
+            train[: first[day]] = (usable[:upto] & active)[: first[day]]
+            fitted = design[train]
+            gram = fitted.T @ fitted
+            used = [i for i in range(len(columns)) if gram[i, i] > 0.0]
+            parameters = start_value.copy()
+            if used:
+                lower, upper = _loss_bounds([columns[i] for i in used])
+                parameters[used] = loss_bounded_solve(
+                    gram[np.ix_(used, used)], (fitted.T @ standby[:upto][train])[used], lower, upper
+                )
+            residual = standby[:upto][test] - design[test] @ parameters
+            total += float(residual @ residual)
+            scored_slots += int(test.sum())
+            scored_days += 1
+        if scored_days == 0:
+            return None
+        return OffsetScore(d, total, scored_slots, scored_days)
+
+    return score
+
+
+def _offset_best(seen: Mapping[int, OffsetScore]) -> int:
+    return min(seen, key=lambda d: (seen[d].score, d))
+
+
+def _wider_gap_next(seen: Mapping[int, OffsetScore]) -> int | None:
+    """The middle of the wider gap beside the best candidate (the upper gap on a tie), ``None``
+    when both gaps are one percentile wide."""
+    best = _offset_best(seen)
+    points = sorted(seen)
+    at = points.index(best)
+    gaps: list[tuple[int, int]] = []
+    if at > 0:
+        gaps.append((best - points[at - 1], (points[at - 1] + best) // 2))
+    if at < len(points) - 1:
+        gaps.append((points[at + 1] - best, (best + points[at + 1]) // 2))
+    wide = [gap for gap in gaps if gap[0] > 1]
+    return max(wide)[1] if wide else None
+
+
+def _two_best_next(seen: Mapping[int, OffsetScore]) -> int | None:
+    """The middle between the two best candidates, ``None`` when it is scored already."""
+    two = sorted(seen, key=lambda d: (seen[d].score, d))[:2]
+    middle = (min(two) + max(two)) // 2
+    return None if middle in seen else middle
+
+
+def offset_search(
+    score: Callable[[int], OffsetScore | None],
+    algorithm: str = OFFSET_SEARCH_DEFAULT,
+    also: Iterable[int] = (),
+) -> OffsetSearch:
+    """Search the offset percentile ``d`` that scores best (ADR-030 decision 6, Amendment
+    2026-12-18). Scores 0, 50 and 100, then whole percentiles by ``algorithm``: *wider gap*
+    scores the middle of the wider gap beside the best candidate and ends when both gaps are
+    one percentile wide, *two best* the middle between the two best and ends when that is
+    scored already (an unknown algorithm is *wider gap*). Every ``d`` of ``also`` (the one in
+    use) is scored afterwards when the search has not scored it and never changes the search.
+    Nothing is scored when the first candidate cannot be scored."""
+    seen: dict[int, OffsetScore] = {}
+
+    def add(d: int) -> bool:
+        if d not in seen:
+            scored = score(d)
+            if scored is None:
+                return False
+            seen[d] = scored
+        return True
+
+    if not all(add(d) for d in OFFSET_SEARCH_SEEDS):
+        return OffsetSearch(algorithm, (), None)
+    pick = _two_best_next if algorithm == OFFSET_SEARCH_TWO_BEST else _wider_gap_next
+    for _ in range(_OFFSET_SEARCH_LIMIT):
+        following = pick(seen)
+        if following is None or not add(following):
+            break
+    for d in also:
+        add(min(max(int(d), 0), 100))
+    return OffsetSearch(algorithm, tuple(seen[d] for d in sorted(seen)), _offset_best(seen))
+
+
+def noise_offset_published(
+    slots: Iterable[OffsetScoreSlot],
+    algorithm: str,
+    in_use: int,
+    date: str,
+    variant: str = OFFSET_SCORE_DEFAULT,
+) -> dict[str, Any]:
+    """The attribute ``noise_offset_search`` of the loss fit diagnostic sensor (ADR-030
+    decision 6, Amendments 2026-12-18 and 2026-12-19): the search of ``algorithm`` over ``slots``
+    scored by ``variant``, the ``d`` in use scored as well, as plain JSON.
+
+    ``candidates`` holds a ``[percentile, score]`` pair for every candidate scored, in the order
+    of the percentile (x and y of a diagram; the score is the sum of squares of the residual in
+    W²), ``best`` the percentile with the lowest score, ``in_use`` the setting, ``days`` and
+    ``slots`` what each score rests on. Without a scorable day ``candidates`` is empty and
+    ``best`` ``None``. Reported only: nothing is applied."""
+    search = offset_search(offset_scorer(slots, variant=variant), algorithm, also=(in_use,))
+    first = search.candidates[0] if search.candidates else None
+    return {
+        "algorithm": search.algorithm,
+        "score_slots": variant if variant in OFFSET_SCORE_VARIANTS else OFFSET_SCORE_DEFAULT,
+        "scored_on": date,
+        "in_use": in_use,
+        "best": search.best,
+        "days": 0 if first is None else first.days,
+        "slots": 0 if first is None else first.slots,
+        "candidates": [[c.d, round(c.score, 1)] for c in search.candidates],
+    }
+
+
 def rebuild_summary(state: DrainState | RunState | BatteryState) -> dict[str, Any]:
     """What a rebuilt machine holds, as plain JSON: where it began and ended and what it
     counted. The debug export records it (TASK-0037) and its fixture replay compares it."""

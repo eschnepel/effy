@@ -147,6 +147,7 @@ from .calculation import (
     drain_state_from_restore,
     loss_keep_state,
     loss_published,
+    noise_offset_published,
     loss_restore_data,
     loss_state_from_restore,
     next_local_midnight,
@@ -191,6 +192,9 @@ from .inputs import (
     household_import_id,
     max_soc_id,
     min_soc_id,
+    noise_offset_percentile,
+    noise_offset_score,
+    noise_offset_search,
     output_ids,
     pv_input_ids,
     pv_noise_deduction_on,
@@ -207,6 +211,7 @@ from .history import (
     async_push_noise_deducted_history,
     async_read_delta_bases,
     async_read_last_recorded_means,
+    async_read_offset_scoring_slots,
     async_recalculate_history,
     async_recalculate_recent,
     async_rebuild_battery,
@@ -444,6 +449,14 @@ class EffyCoordinator:
         # levels, a history recalculation); ``_loss_publish_due`` is set by a refit.
         self._loss_published: LossPublished | None = None
         self._loss_publish_due = False
+        # The daily scoring of the offset percentile candidates (ADR-030 decision 6, Amendment
+        # 2026-12-18, TASK-0063): its result is the attribute ``noise_offset_search`` of the
+        # loss fit sensor. Scored at the first job of each local day and at the first job after
+        # the levels were learned again (a recalculation); advice only, nothing is applied.
+        self._offset_search: dict[str, Any] | None = None
+        self._offset_scored_on: date | None = None
+        self._offset_scored_for: tuple[str, int, str] | None = None
+        self._offset_scores_due = False
         self._loss_subscribers: list[LossCallback] = []
         self._loss_store: Store[dict[str, Any]] = Store(
             hass, _LOSS_STORE_VERSION, f"{DOMAIN}.loss_fit.{entry.entry_id}"
@@ -1308,6 +1321,7 @@ class EffyCoordinator:
             await self._async_update_battery(now)
             await self._async_update_noise_levels(now)
             await self._async_update_loss(now)
+            await self._async_update_offset_scores(now)
             await self._async_update_noise_deducted_history(now)
             await self._async_update_noise_deducted(now, slot)
             # The closing step (ADR-012 Amendment 2026-10-18, ADR-021): the update of
@@ -1545,9 +1559,74 @@ class EffyCoordinator:
             _LOGGER.exception("Effy: publishing the loss fit failed")
             return
         self._loss_publish_due = False
-        self._loss_published = published
+        self._loss_published = self._with_offset_search(published)
         for cb in list(self._loss_subscribers):
-            cb(published)
+            cb(self._loss_published)
+
+    def _with_offset_search(self, published: LossPublished) -> LossPublished:
+        """``published`` with the last scoring of the offset percentile candidates, if any."""
+        if self._offset_search is None:
+            return published
+        return LossPublished(
+            published.count, {**published.attributes, "noise_offset_search": self._offset_search}
+        )
+
+    async def _async_update_offset_scores(self, now: datetime) -> None:
+        """Score the offset percentile candidates once a day (ADR-030 decision 6, Amendment
+        2026-12-18).
+
+        Called with the recalculation lock held. Due at the first job of each local day, after
+        the levels were learned again (a history recalculation) and after the option of the
+        search, the scoring slots or the percentile in use changed. Reads the history window, runs
+        the search the option chooses in an executor and puts every scored candidate onto the
+        loss fit sensor's attributes. Whatever the switch says: it only reports, a level, a
+        series or a recalculation never changes. Does nothing without a PV input or a BMS
+        input. A failure is logged and never fails the slot job (ADR-000 §8); it is not retried
+        before the next day, the scoring being the heaviest read there is.
+        """
+        if not self._pv_input_ids or not self._bms_input_ids:
+            return
+        today = now.astimezone(_local_tz(self._hass)).date()
+        algorithm = noise_offset_search(self._entry.options)
+        in_use = noise_offset_percentile(self._entry.options)
+        variant = noise_offset_score(self._entry.options)
+        if (
+            self._offset_scored_on == today
+            and self._offset_scored_for == (algorithm, in_use, variant)
+            and not self._offset_scores_due
+        ):
+            return
+        # a changed option is due at once (there is no update listener, ADR-019 amendment)
+        self._offset_scored_on = today
+        self._offset_scored_for = (algorithm, in_use, variant)
+        self._offset_scores_due = False
+        standby = self._standby_state
+        try:
+            slots = await async_read_offset_scoring_slots(
+                self._hass,
+                self._entry.options,
+                now,
+                storage=self._storage,
+                reference=None if standby is None else standby.estimate,
+            )
+            payload = await self._hass.async_add_executor_job(
+                noise_offset_published,
+                slots,
+                algorithm,
+                in_use,
+                today.isoformat(),
+                variant,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: scoring the offset percentile candidates failed")
+            return
+        self._offset_search = payload
+        if self._loss_published is not None:
+            self._loss_published = self._with_offset_search(self._loss_published)
+            for cb in list(self._loss_subscribers):
+                cb(self._loss_published)
 
     async def _async_rebuild_loss(self) -> None:
         """Reset the loss fit and replay it over the history window (ADR-030 decision 5).
@@ -1635,6 +1714,7 @@ class EffyCoordinator:
         )
         self._noise = learned
         self._loss_publish_due = True
+        self._offset_scores_due = True
         self._noise_history_due = self._noise_history_force = True
         try:
             self._hass.config_entries.async_update_entry(

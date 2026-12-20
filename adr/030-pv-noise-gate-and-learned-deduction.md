@@ -330,7 +330,9 @@ Agent's)*:
      that a level that is too low pays for the noise it lets through. The
      unconstrained fit of each PV string, `a` near 1 and `c` near 0, is
      evaluated for the score but not published (decision 5). The scores go onto
-     the diagnostic sensor of decision 5.
+     the diagnostic sensor of decision 5. *Amended 2026-12-18 and 2026-12-19
+     (see the end): how the score is measured, which candidates are scored and
+     how they are found.*
 
    Effy **reports** the best-scoring candidate; the `d` in use is the setting
    *(human, 2026-12-14)*. What is applied automatically is the noise-deducted
@@ -558,3 +560,97 @@ How decisions 3 and 7 are implemented where they left room:
 - It runs at the first slot job after a start (nothing is written when the
   stored series covers the window) and, forced and whatever is stored, after
   every refit of the levels and when Re-calculate History has learned new ones.
+
+## Amendment 2026-12-18 (decision 6, the score, the candidates and their search)
+
+**Reason:** decision 6 asks for the residual in all slots with a PV reading or a
+BMS input and for the unconstrained fit of each PV string to be evaluated for
+the score. Tried on the curated fixture (walk-forward, days 8 to 28, levels and
+fit from earlier days only, the gate at the live ceilings 17 / 16 / 10 / 10 W
+taken as the maximum of an awake silent slot), neither ranks the candidates as
+the evidence of the same decision does:
+
+| Score | p10 | p20 | p50 | p90 | p95 |
+| -- | -- | -- | -- | -- | -- |
+| unconstrained fit, all slots | 5,266.7 k | 5,266.5 k | 5,266.4 k | 5,266.4 k | 5,266.4 k |
+| bounded fit, all slots | 5,233.5 k | 5,258.8 k | 5,296.3 k | 5,308.7 k | 5,324.0 k |
+| bounded fit, slots with a PV reading and no BMS flow | 46.2 k | 46.3 k | 49.4 k | 51.2 k | 56.3 k |
+
+The unconstrained fit is flat: its free constant `c` absorbs the level error.
+The bounded fit ranks correctly, but over all slots the spread is 1.7 %, because
+the large grid and battery slots dominate the residual; over the slots where
+only PV feeds the outputs it is 22 %, the size of the ADR's own figures.
+
+**Decision:** *(human, 2026-12-18)*
+
+- **The score** of a candidate `d` is the sum of squares (W²) of the residual of
+  the **bounded** fit of decision 5, measured on the day, in the slots with a PV
+  reading (a raw mean above 0 W) and **no BMS input flow** (grid import and
+  battery discharge both 0 W), noise-only slots included. The levels and the fit
+  of a day come from the days before, from slots of the same kind, with the
+  levels learned for that candidate (gate: modal bin of the maxima, offset:
+  percentile `d` of the means, decision 2). The first scored day has seven days
+  before it (day 8 on the fixture), the window grows, nothing fades. With fewer
+  days there is no score. The unconstrained fit is **no part of the score**; the
+  sentence of decision 6 about it is dropped.
+- **The candidates are searched, not a fixed grid.** The search scores `d` of 0,
+  50 and 100 first and then whole percentiles only, by one of two algorithms,
+  chosen by an option (default *wider gap*):
+  - *Wider gap*: take the best candidate so far, look at the gap to its nearest
+    scored neighbour on each side, and score the whole-number middle of the
+    wider gap (the upper gap on a tie of widths, the middle rounded down); stop
+    when both gaps are one percentile wide. It brackets the best point, so a
+    minimum left of the second-best probe is still found.
+  - *Two best*: score the whole-number middle between the two best candidates so
+    far; stop when that middle is already scored. It is cheaper and can stop
+    beside the best point.
+- The **`d` in use** is scored as well when the search has not scored it, so the
+  human sees where the setting stands; it never changes the search.
+- **Every scored candidate** goes onto the diagnostic sensor as pairs of
+  percentile and score, in the order of the percentile, for an x/y diagram, with
+  the best candidate and the `d` in use. Nothing is applied: the best candidate
+  stays a report, the `d` in use stays the setting.
+
+**Evidence on the fixture, same setup, scored in the slots without BMS flow:**
+*wider gap* ends at p15 after 13 candidates (45.9 k; p12 to p18 lie within 46.1
+k, the curve is flat there; p0 53.8 k, p50 49.4 k, p100 233.2 k), *two best*
+ends at p25 after 8 (47.2 k) and misses the p10 to p18 region (46.2 k at p10),
+because p0 scores badly and the left of the second-best probe is not visited
+again. Scored over all slots, *wider gap* ends at p7 (5,230.6 k) and *two best*
+at p12. The fixture holds means only; the maxima are synthesised.
+
+## Amendment 2026-12-19 (decision 6, the slots of the score are an option)
+
+**Reason:** the Amendment 2026-12-18 fixed the slots the score is fitted and
+measured on to the slots with a PV reading and no BMS input flow (variant B).
+Variant A, every slot with a PV reading or a BMS input, is the literal text of
+decision 6 and ranks the candidates in the same order, but with a spread of only
+1.7 % on the fixture. The human wants both available.
+
+**Decision:** *(human, 2026-12-19)* The slots of the score are an option of the
+options flow, `noise_offset_score`:
+
+- `pv_slots` (default, variant B): as in the Amendment 2026-12-18. The fit of a
+  day comes from the slots of the days before with no BMS input flow in which a
+  PV input is active after the deduction, and the residual is measured on the
+  day in the slots with a PV reading and no BMS input flow.
+- `all_slots` (variant A): the fit gets the grid import and the battery
+  discharge as inputs too (`a` and `c` each, bounded as in decision 5), is made
+  on every slot of the days before in which an input is active after the
+  deduction, and the residual is measured on the day in every slot with a PV
+  reading or a BMS input.
+
+Everything else of the Amendment 2026-12-18 holds for both: the bounded fit, the
+first scored day with seven days before it, no fade, the levels learned per
+candidate from the days before, the search and its option, the `d` in use scored
+too, every scored candidate on the diagnostic sensor. The attribute names the
+variant used (`score_slots`). Like the search, the option is advice only: it
+changes which candidates are scored and reported, never a level, a series or the
+formula signature, and a changed option is scored at once.
+
+**Evidence on the fixture** (gate at the live ceilings, maxima synthesised,
+scored in W²): variant A scores p10 5,233.5 k, p20 5,258.8 k, p50 5,296.3 k, p95
+5,324.0 k over 5,018 slots on 22 days; *wider gap* ends at p7 (5,230.6 k), *two
+best* at p12 (5,241.4 k). Variant B scores 46.2 k at p10, 46.3 k at p20, 49.4 k
+at p50 and 56.3 k at p95 over 469 slots; *wider gap* ends at p15, *two best* at
+p25.
