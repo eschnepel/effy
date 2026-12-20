@@ -3594,11 +3594,14 @@ async def async_read_offset_scoring_slots(
     The history window up to the last completed slot as of ``now``, every slot of it that has
     the standby statistic and the statistic of every configured counter (the loss feed's own
     rule) and is no heating burst, with the raw ``mean`` and ``max`` of each power-family PV
-    input in W, the charge and export in W, the standby in W, whether it is silent for the
-    noise logic (the same slots the levels are learned from, ``_read_noise_silent_slots``) and
-    the grid import and the discharge in W. An energy-family PV input has no noise levels and no
-    maximum, so it is not part of the scoring. Reads only; the caller holds the recalculation
-    lock. Nothing without a PV input, a BMS input or an output role.
+    input in the unit of its sensor (the levels are learned and deducted there, like
+    ``async_learn_noise_levels`` and ``async_read_loss_pv`` do) and ``pv_scale`` taking that unit
+    to W (1000 for a kW sensor), the charge and export in W, the standby in W, whether it is
+    silent for the noise logic (the same slots the levels are learned from,
+    ``_read_noise_silent_slots``) and the grid import and the discharge in W. An energy-family PV
+    input has no noise levels and no maximum, so it is not part of the scoring. Reads only; the
+    caller holds the recalculation lock. Nothing without a PV input, a BMS input or an output
+    role.
     """
     pv_ids = pv_input_ids(entry_options)
     if not pv_ids or not loss_enabled(entry_options):
@@ -3612,17 +3615,17 @@ async def async_read_offset_scoring_slots(
     if not power_ids:
         return []
     kilowatts = {eid for eid in power_ids if classes[eid][0] == "kW"}
+    scale = {eid: 1000.0 for eid in kilowatts}
     rows = await storage.statistics(power_ids, start, end)
     readings: dict[datetime, dict[str, tuple[float, float]]] = {}
     for eid, pv_rows in rows.items():
-        scale = 1000.0 if eid in kilowatts else 1.0
         for row in pv_rows:
             mean, peak = row.get("mean"), row.get("max")
             if mean is None:
                 continue
             readings.setdefault(row["start"], {})[eid] = (
-                float(mean) * scale,
-                float(peak if peak is not None else 0.0) * scale,
+                float(mean),
+                float(peak if peak is not None else 0.0),
             )
     energy, standby_kwh = await async_read_efficiency_energy(
         hass, entry_options, start, end, storage=storage
@@ -3651,6 +3654,7 @@ async def async_read_offset_scoring_slots(
                     eid: _slot_watts(known[eid]) for eid in (roles.charge, roles.grid_export) if eid
                 },
                 standby=_slot_watts(standby_kwh[slot]),
+                pv_scale=scale,
             )
         )
     return slots

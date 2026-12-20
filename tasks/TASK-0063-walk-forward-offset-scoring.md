@@ -1,7 +1,8 @@
 # Task: Walk-forward scoring of the offset percentile candidates
 
 - **Status:** done (reviewed PASS 2026-12-19; reopened once for the scoring
-  slots option, the first review 2026-12-18)
+  slots option, the first review 2026-12-18; review follow-up 2026-12-20, see
+  the end)
 - **Capability:** CAP-16
 - **Related ADRs:** [ADR-030 (decision 6 and its Amendment 2026-12-18)]
 - **Dependencies:** [TASK-0062-loss-fit-diagnostic-sensor]. Shares
@@ -91,14 +92,20 @@ setting.
   (7), `OFFSET_SEARCH_SEEDS` (0, 50, 100), `OFFSET_SEARCH_WIDER_GAP`,
   `OFFSET_SEARCH_TWO_BEST`, `OFFSET_SEARCH_ALGORITHMS`, `OFFSET_SEARCH_DEFAULT`,
   `OFFSET_SCORE_PV_SLOTS`, `OFFSET_SCORE_ALL_SLOTS`, `OFFSET_SCORE_VARIANTS`,
-  `OFFSET_SCORE_DEFAULT`; dataclasses
-  `OffsetScoreSlot(start, silent, bms_flow, pv_means, pv_maxima, outputs, standby)`,
-  `OffsetScore(d, score, slots, days)`,
-  `OffsetSearch(algorithm, candidates, best)`; functions
-  `offset_scorer(slots, min_days, variant) -> Callable[[int], OffsetScore | None]`,
+  `OFFSET_SCORE_DEFAULT`, `OFFSET_SCORE_MAX_DAYS` (60); dataclasses
+  `OffsetScoreSlot(start, silent, bms_inputs, pv_means, pv_maxima, outputs, standby, pv_scale)`
+  (`bms_flow` is a property: whether any BMS input flows; `pv_means` and
+  `pv_maxima` are in the unit of the sensor, `pv_scale` takes it to W),
+  `OffsetScore(d, score, slots, days)`, `OffsetDayScore(day, score, slots)`,
+  `OffsetSearch(algorithm, candidates, best)`; class
+  `OffsetScorer(slots, min_days, variant, max_days)` (call it with `d` for the
+  `OffsetScore | None`; `day_scores(d)` is the score of every scored day,
+  `levels(d, day)` the noise levels learned from the days before a day);
+  functions `offset_scorer(slots, min_days, variant, max_days) -> OffsetScorer`,
   `offset_search(score, algorithm, also) -> OffsetSearch`,
   `noise_offset_published(slots, algorithm, in_use, date, variant) -> dict` (the
-  attribute payload); private `_wider_gap_next`, `_two_best_next`
+  attribute payload); `percentile_of_sorted`; private `_wider_gap_next`,
+  `_two_best_next`
 - `custom_components/effy/history.py` →
   `async_read_offset_scoring_slots(hass, entry_options, now, storage, reference) -> list[OffsetScoreSlot]`;
   private `_read_noise_silent_slots` (extracted from `async_learn_noise_levels`,
@@ -120,12 +127,15 @@ setting.
   `selector.noise_offset_score.options`
 - `custom_components/effy/coordinator.py` →
   `EffyCoordinator._async_update_offset_scores` (called after
-  `_async_update_loss` in the slot job), `_with_offset_search`; attributes
-  `_offset_search`, `_offset_scored_on`, `_offset_scored_for` (algorithm,
-  percentile, variant), `_offset_scores_due`; `async_learn_noise_levels` sets
-  the scoring due
+  `_async_update_loss` in the slot job, with the lock held: it only reads the
+  slots), `_async_score_offset_candidates` (the search in an executor, after the
+  lock was released; a result that a later search overtook is dropped),
+  `_with_offset_search`; attributes `_offset_search`, `_offset_scored_on`,
+  `_offset_scored_for` (algorithm, percentile, variant), `_offset_scores_due`,
+  `_offset_pending`, `_offset_score_seq`; `async_learn_noise_levels` sets the
+  scoring due
 - `sensor.effy_loss_fit` attribute `noise_offset_search` =
-  `{algorithm, scored_on, in_use, best, days, slots, candidates: [[percentile, score], ...]}`;
+  `{algorithm, score_slots, scored_on, in_use, best, days, slots, candidates: [[percentile, score], ...]}`;
   the sensor class itself is unchanged
 - Tests: `tests/test_offset_scoring.py`, `tests/test_offset_scoring_feed.py`,
   `tests/test_coordinator_offset_scores.py`, additions to
@@ -155,3 +165,47 @@ setting.
   of the closing gate was not delivered yet): "both algorithms" meant the two
   scoring variants, A and B, as a second option next to the search option. No
   patch task.
+
+## Review follow-up 2026-12-20
+
+A code review of this task found four points; the first three were fixed on
+branch `task-0063-review`, the fourth is these docs.
+
+- **Cost.** The score rebuilt the design matrix and the fit from every earlier
+  slot for each scored day, so a candidate cost grew with the square of the
+  days, and the search ran while the recalculation lock was held. The levels
+  change from day to day and so does the design of every earlier slot (the
+  deducted reading, the "an input is active" mask of the training rows), so the
+  fit cannot be accumulated across days with the same figures. Instead: (a) the
+  slots are read under the lock and the search runs after it was released
+  (`_async_score_offset_candidates`); (b) the levels are accumulated across days
+  (a cumulative histogram for the gate, a sorted array for the percentile) and
+  the design is built once from the slots instead of from scratch; the scores
+  are identical to the former implementation to the last digit (pinned by
+  `TestTheFitOfEveryDay`); (c) at most the 60 most recent days are scored
+  (`OFFSET_SCORE_MAX_DAYS`), the levels and the fit of each of them still learn
+  from every day before it, so the cost of a candidate is linear in the history.
+  A window of up to 67 days (the 28-day curated fixture, the default) is scored
+  as before; a longer one scores its last 60 days. Measured on a synthetic site
+  (288 slots a day, 4 strings), one candidate: 28 days 0.16 s before and 0.1 s
+  after, 120 days 2.5 s before and 0.5 s after, 365 days 25 s before and 1.3 s
+  after; a whole search of 9 candidates at 365 days about 225 s before, 10.6 s
+  after.
+- **Units.** The slot reader multiplied a kW sensor's readings by 1000 before
+  the levels were learned, but the live path learns and deducts in the unit of
+  the sensor (1-unit bins). The levels and the deduction are now in the unit of
+  the sensor (`OffsetScoreSlot.pv_means`, `pv_maxima`) and `pv_scale` takes the
+  deducted reading to W for the fit, so the candidate in use is scored with the
+  levels `async_learn_noise_levels` learns (tested for kW and W sensors).
+- **Tests.** The two no-look-ahead tests altered the last day and compared
+  scorers cut at that day, so the cut removed every altered slot. They now alter
+  the 10th of 12 days and compare the per-day scores of the scorer
+  (`OffsetScorer.day_scores`): the days before keep their score, the day itself
+  equals its score as the last day of the window, the days after change; a PV
+  input that reads on one day only shows that a day is not fitted on itself, and
+  `levels` shows that the levels of a day come from the days before. Checked by
+  mutation: training on the day itself, on the next day, and levels that include
+  the day each fail the tests.
+- **Docs.** This file named `bms_flow` as a field and left out `score_slots`
+  from the attribute; TASK-0064 said "done 2026-12-18". Corrected, with ADR-030,
+  the README, `tasks/INDEX.md` and `tasks/adr-summary.md`.

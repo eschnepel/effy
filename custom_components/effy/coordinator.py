@@ -161,6 +161,7 @@ from .calculation import (
     battery_state_from_restore,
     NoiseLearned,
     NoiseLevels,
+    OffsetScoreSlot,
     noise_learned_from_data,
     noise_learned_to_data,
     noise_refit_due,
@@ -457,6 +458,9 @@ class EffyCoordinator:
         self._offset_scored_on: date | None = None
         self._offset_scored_for: tuple[str, int, str] | None = None
         self._offset_scores_due = False
+        # slots read under the lock, waiting for the search that runs after it
+        self._offset_pending: tuple[list[OffsetScoreSlot], str, int, str, str] | None = None
+        self._offset_score_seq = 0
         self._loss_subscribers: list[LossCallback] = []
         self._loss_store: Store[dict[str, Any]] = Store(
             hass, _LOSS_STORE_VERSION, f"{DOMAIN}.loss_fit.{entry.entry_id}"
@@ -1331,6 +1335,8 @@ class EffyCoordinator:
             # and cannot skip it.
             if earliest is not None:
                 self.set_recalculated_from(earliest)
+        # the offset percentile search needs no recorder: it runs with the lock released
+        await self._async_score_offset_candidates()
 
     async def _async_recover_estimates(self, now: datetime) -> None:
         """Seed the estimates that are missing with the sensors' last recorded values.
@@ -1577,9 +1583,9 @@ class EffyCoordinator:
 
         Called with the recalculation lock held. Due at the first job of each local day, after
         the levels were learned again (a history recalculation) and after the option of the
-        search, the scoring slots or the percentile in use changed. Reads the history window, runs
-        the search the option chooses in an executor and puts every scored candidate onto the
-        loss fit sensor's attributes. Whatever the switch says: it only reports, a level, a
+        search, the scoring slots or the percentile in use changed. Reads the history window and
+        keeps the slots for ``_async_score_offset_candidates``, which runs the search once the
+        lock is released. Whatever the switch says: it only reports, a level, a
         series or a recalculation never changes. Does nothing without a PV input or a BMS
         input. A failure is logged and never fails the slot job (ADR-000 §8); it is not retried
         before the next day, the scoring being the heaviest read there is.
@@ -1609,18 +1615,35 @@ class EffyCoordinator:
                 storage=self._storage,
                 reference=None if standby is None else standby.estimate,
             )
-            payload = await self._hass.async_add_executor_job(
-                noise_offset_published,
-                slots,
-                algorithm,
-                in_use,
-                today.isoformat(),
-                variant,
-            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: reading the slots to score the offset percentile failed")
+            return
+        self._offset_pending = (slots, algorithm, in_use, today.isoformat(), variant)
+
+    async def _async_score_offset_candidates(self) -> None:
+        """Run the search over the slots ``_async_update_offset_scores`` read, in an executor, and
+        put every scored candidate onto the loss fit sensor's attributes.
+
+        Called after the recalculation lock was released: the search is the heaviest computation
+        there is and needs nothing of the recorder, so it must not hold the lock. A result that
+        a later search (another option) has overtaken is dropped. A failure is logged and keeps
+        the last result (ADR-000 §8).
+        """
+        pending, self._offset_pending = self._offset_pending, None
+        if pending is None:
+            return
+        self._offset_score_seq += 1
+        sequence = self._offset_score_seq
+        try:
+            payload = await self._hass.async_add_executor_job(noise_offset_published, *pending)
         except asyncio.CancelledError:
             raise
         except Exception:
             _LOGGER.exception("Effy: scoring the offset percentile candidates failed")
+            return
+        if sequence != self._offset_score_seq:
             return
         self._offset_search = payload
         if self._loss_published is not None:

@@ -344,4 +344,17 @@ input is fitted and scored); `OffsetScoreSlot.bms_flow` became `bms_inputs`, the
 attribute names `score_slots`. The task was reopened before its hand-over
 instead of a patch task (status `in-progress`, then `done` again) | the human's
 chat of 2026-12-19: "What meant with both algorithms was to choose between
-variant a and b. Add an option for that too." |
+variant a and b. Add an option for that too." | | 2026-12-20 |
+TASK-0063-walk-forward-offset-scoring | review follow-up (branch
+`task-0063-review`, no scope change, status stays `done`): the search no longer
+holds the recalculation lock (the slots are read under it, the search runs after
+it); the score scores at most the 60 most recent days (the levels and the fit
+still learn from all days before a scored day), because an incremental fit
+cannot give the same figures (the levels, so the design of every earlier slot,
+change from day to day) and the cost per candidate was quadratic in the days
+(365 days: 25 s a candidate, now 1.3 s); the levels and the deduction are in the
+unit of the sensor like the live path (`OffsetScoreSlot.pv_scale` takes them to
+W; a kW sensor was scored with W levels); the no-look-ahead tests are
+non-vacuous; ADR-030 Amendment 2026-12-20, README and the task texts corrected
+(`bms_inputs`, `score_slots`, dates) | a code review of TASK-0063 on 2026-12-20
+|

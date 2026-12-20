@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from tests.support import role_options
-from tests.test_history_recent_equivalence import _history
+from tests.test_history_recent_equivalence import _MODULES, _history
 from tests.test_loss_feed import (
     CHARGE,
     DISCHARGE,
@@ -176,13 +176,36 @@ class TestWhatIsNotScored:
 
 
 class TestUnits:
-    async def test_a_kilowatt_pv_sensor_is_read_in_watts(self) -> None:
+    async def test_a_kilowatt_pv_sensor_is_read_in_its_own_unit_with_the_scale_to_w(self) -> None:
         storage = _with_maxima(_storage())
         storage.units[PV] = "kW"
         slot = {s.start: s for s in await _read(storage)}[FIRST + 5 * SLOT]
         v = _values(FIRST + 5 * SLOT)
-        assert slot.pv_means[PV] == pytest.approx(v["raw"] * 1000.0)
-        assert slot.pv_maxima[PV] == pytest.approx((v["raw"] + PEAK) * 1000.0)
+        assert slot.pv_means[PV] == pytest.approx(v["raw"])
+        assert slot.pv_maxima[PV] == pytest.approx(v["raw"] + PEAK)
+        assert slot.pv_scale == {PV: 1000.0}
+
+    async def test_a_watt_pv_sensor_has_no_scale(self) -> None:
+        slots = await _read(_with_maxima(_storage()))
+        assert all(s.pv_scale == {} for s in slots)
+
+    @pytest.mark.parametrize("unit", ["kW", "W"])
+    @pytest.mark.parametrize("percentile", [20, 60])
+    async def test_the_levels_of_the_scoring_are_those_the_setting_produces(
+        self, unit: str, percentile: int
+    ) -> None:
+        """The candidate in use is scored with the levels ``async_learn_noise_levels`` learns for
+        the same sensor: in its own unit, kW or W alike."""
+        storage = _with_maxima(_storage())
+        storage.units[PV] = unit
+        options = {**OPTIONS, "noise_offset_percentile": percentile}
+        slots = await _read(storage, options)
+        learned, _complete = await _history.async_learn_noise_levels(
+            object(), options, NOW, storage=storage
+        )
+        scored = _MODULES["calculation"].offset_scorer(slots).levels(percentile)
+        assert learned[PV] is not None
+        assert scored == learned
 
 
 class TestWindow:

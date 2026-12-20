@@ -330,9 +330,10 @@ Agent's)*:
      that a level that is too low pays for the noise it lets through. The
      unconstrained fit of each PV string, `a` near 1 and `c` near 0, is
      evaluated for the score but not published (decision 5). The scores go onto
-     the diagnostic sensor of decision 5. *Amended 2026-12-18 and 2026-12-19
-     (see the end): how the score is measured, which candidates are scored and
-     how they are found.*
+     the diagnostic sensor of decision 5. *Amended 2026-12-18, 2026-12-19 and
+     2026-12-20 (see the end): how the score is measured, which candidates are
+     scored, how they are found, what the search costs and in which unit the
+     levels are learned.*
 
    Effy **reports** the best-scoring candidate; the `d` in use is the setting
    *(human, 2026-12-14)*. What is applied automatically is the noise-deducted
@@ -654,3 +655,36 @@ scored in W²): variant A scores p10 5,233.5 k, p20 5,258.8 k, p50 5,296.3 k, p9
 best* at p12 (5,241.4 k). Variant B scores 46.2 k at p10, 46.3 k at p20, 49.4 k
 at p50 and 56.3 k at p95 over 469 slots; *wider gap* ends at p15, *two best* at
 p25.
+
+## Amendment 2026-12-20 (decision 6, the cost of the search, the unit of the levels)
+
+**Reason:** a code review of TASK-0063 found two things. The walk-forward score
+fitted every scored day from scratch on every earlier slot, so the cost of a
+candidate grew with the square of the days (on a site of 288 slots a day with
+four strings: 0.16 s at 28 days, 2.5 s at 120, 25 s at 365; a search scores 9 to
+15 candidates), and the search ran while the recalculation lock was held, once a
+day, at every start and at every change of an option. And the slot reader took a
+kW sensor to W before the levels were learned, but the live path learns the
+levels in the unit of the sensor (1-unit bins) and deducts in it, so the score
+of a kW sensor did not describe the levels the setting produces.
+
+**Decision:** *(review, 2026-12-20; the semantics of the noise levels, the
+deduction and the score of decision 6 and its Amendments are unchanged)*
+
+- **The search runs outside the lock.** The slots are read with the
+  recalculation lock held; the search runs after it was released, in an
+  executor. A result that a later search (another option) overtook is dropped.
+- **At most the 60 most recent days are scored.** The levels and the fit of a
+  scored day still come from every day before it; only the days that are scored
+  are limited. The fit cannot be accumulated across days instead: the levels
+  change from day to day, and with them the deducted reading, the active mask of
+  the training slots and so the design of every earlier slot. A window of up to
+  67 days (seven before the first scored day, 60 scored; the curated fixture has
+  28\) is scored as before, with the same figures as the earlier implementation
+  to the last digit; a longer window scores its last 60 days, and `days` on the
+  sensor says how many. The cost of a candidate is linear in the history: at 365
+  days 1.3 s instead of 25 s.
+- **The levels are learned and deducted in the unit of the sensor**, as
+  `async_learn_noise_levels` and `async_read_loss_pv` do, and the deducted
+  reading is taken to W (a kW sensor: 1000) only for the fit. The candidate in
+  use is scored with exactly the levels the setting produces.
