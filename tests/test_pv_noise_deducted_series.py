@@ -328,6 +328,15 @@ class TestThePastSeries:
         [(_n, _e, read_start, _end)] = [c for c in storage.calls if c[0] == "raw_states"]
         assert read_start == datetime(2026, 12, 6, 13, 0, tzinfo=UTC)
 
+    async def test_a_window_without_a_whole_hour_reads_and_writes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage, past = _rig_past(monkeypatch)
+        storage.add_state(PV_A, NOW - timedelta(days=1), "30")
+        assert await _push(storage, {PV_A: LEVELS}, pv=(PV_A,), max_history_days=0) == 0
+        assert past.writes == []
+        assert not [c for c in storage.calls if c[0] in ("raw_states", "statistics")]
+
     async def test_a_series_that_already_covers_the_window_is_used_and_nothing_more_is_read(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

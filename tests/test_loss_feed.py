@@ -197,6 +197,45 @@ class TestFeed:
             STANDBY_ID,
         }
 
+    async def test_an_interval_that_is_unconfirmed_since_before_the_first_slot_waits_for_all(
+        self,
+    ) -> None:
+        """Nothing is fed while the first slot to take is itself under an unconfirmed
+        interval: the state is returned as it was, and nothing is read."""
+        armed = _calc.DrainArmed(GRID, NOW - timedelta(days=4), 10.0, True)  # before the window
+        storage = _storage()
+        state = _calc.LossState()
+        held = await _update(storage, state, standby=_calc.DrainState(armed=armed))
+        assert held is state
+        assert not [c for c in storage.calls if c[0] == "statistics"]
+
+    async def test_a_kilowatt_pv_input_gives_the_same_series_in_watts(self) -> None:
+        watts = await _history.async_read_loss_pv(object(), OPTIONS, FIRST, NOW, LEVELS, _storage())
+        kilowatt_world = _storage()
+        for start, (row, visible) in list(kilowatt_world.rows[PV].items()):
+            kilowatt_world.rows[PV][start] = (
+                {**row, "mean": row["mean"] / 1000.0},
+                visible,
+            )
+        kilowatt_world.units[PV] = "kW"
+        in_kw = {PV: _calc.NoiseLevels(gate=17.0 / 1000.0, offset=12.0 / 1000.0)}
+        converted = await _history.async_read_loss_pv(
+            object(), OPTIONS, FIRST, NOW, in_kw, kilowatt_world
+        )
+        assert converted.keys() == watts.keys() and watts
+        for slot, values in watts.items():
+            assert converted[slot][PV] == pytest.approx(values[PV], abs=1e-9)
+
+    async def test_a_row_without_a_mean_is_no_power_for_that_input(self) -> None:
+        storage = _storage()
+        start = FIRST + 4 * SLOT
+        row, visible = storage.rows[PV][start]
+        storage.rows[PV][start] = ({**row, "mean": None}, visible)
+        series = await _history.async_read_loss_pv(object(), OPTIONS, FIRST, NOW, LEVELS, storage)
+        assert PV not in series.get(start, {})
+        other = start + SLOT
+        assert series[other][PV] == pytest.approx(_values(other)["pv"])
+
     async def test_a_pv_input_without_a_statistic_has_no_power_in_the_slot(self) -> None:
         storage = _storage()
         gone = FIRST + 7 * SLOT

@@ -143,26 +143,58 @@ authoritative.
 
 ## Recent ADRs
 
-- **ADR-030 (Accepted, 2026-12-14; amended 2026-12-18 and 2026-12-19), PV noise,
-  decision 6 only (the other decisions are in the ADR and the tasks that cite
-  them):** the offset percentile `d` (default 20, option) is a site parameter
-  that Effy *reports* on, never applies. Each day it scores candidates
-  walk-forward: the score is the sum of squares (W²) of the residual of the
-  **bounded** loss fit (decision 5) on the day, in the slots with a PV reading
-  and no BMS input flow (grid import and discharge 0 W), levels and fit from the
-  days before (first scored day has 7 days before it; no fade); the
-  unconstrained fit is no part of the score. The slots are an option
-  `noise_offset_score` (Amendment 2026-12-19): `pv_slots` (default, as just
-  said) or `all_slots` (the grid import and the discharge are fit inputs too,
-  every slot with a PV reading or a BMS input is fitted and scored); the
-  attribute names it as `score_slots`. Candidates are **searched**, not gridded:
-  `d` = 0, 50, 100, then whole percentiles by the algorithm of a config-flow
-  option, *wider gap* (default: halve the wider gap beside the best candidate,
-  stop when both gaps are 1 wide) or *two best* (halve between the two best,
-  stop when the middle is scored). The `d` in use is scored too. Every scored
-  candidate is published on `sensor.effy_loss_fit` as (percentile, score) pairs
-  for an x/y diagram, with the best and the `d` in use. Pure scoring and search
-  live in `calculation.py`.
+- **ADR-030 (Accepted 2026-12-14; amended 2026-12-17, 2026-12-18 and 2026-12-19;
+  CAP-16, TASK-0052 to TASK-0064), PV noise:**
+
+  - *Noise levels* (PV inputs only): per input, learned over the history days
+    from the silent slots in which the string is awake (heating bursts
+    excluded), from the recorder's `max` and `mean`: the **noise level gate** is
+    the modal 1 W bin of the per-slot maxima, the **noise level offset** the
+    `d`-th percentile of the per-slot means (`d` an option, default 20). No
+    minimum number of readings. Stored per config entry. Refitted daily while
+    the switch is off and the window is not full, frozen once the switch is on,
+    relearned by Re-calculate History.
+  - *Rule:* a reading at or below the gate is 0, above it `reading − offset`,
+    never below 0: the **noise-deducted value**. An input without levels has its
+    **source reading** as noise-deducted value.
+  - *Noise-deducted series:* `sensor.effy_<name>_noise_deducted`, live, whatever
+    the switch says; it serves a surplus calculation and changes nothing else.
+  - *Switch* "Deduct the PV noise", **off by default**: off, every existing
+    value is as before CAP-16; on, the waterfall, the Loss, the PV share, the
+    effective PV series and sum, the PV delta integrals, the pure-slot test
+    (ADR-023 decision 4) and the standby activity test (ADR-018) apply the rule
+    internally. Saving it starts no recalculation; stored slots follow only when
+    Re-calculate History is pressed, which books one negative step in the PV
+    delta integrals. ADR-018 decision 7, ADR-019 decision 2 and ADR-023 decision
+    12 hold "with the switch off".
+  - *Loss fit* (decision 5, diagnostic only, never applied): per input (every PV
+    string, grid import, discharge) a loss factor `a ≤ 1` and a constant loss
+    `c ≥ 0`, per output (charge, export) `a` and `c`, the standby as a virtual
+    output: `Σ(aᵢxᵢ − cᵢ) = Σ(y_o/a_o + c_o) + standby`, a bounded least squares
+    on accumulated normal equations (numpy), intervals from a bootstrap over
+    days seeded from the date. Published on `sensor.effy_loss_fit` (state: the
+    number of elements with a fit).
+  - *Offset percentile scoring* (decision 6): the offset percentile `d` is a
+    site parameter that Effy **reports** on, never applies. Each day it scores
+    candidates walk-forward: the score is the sum of squares (W²) of the
+    residual of the **bounded** loss fit on the day, levels and fit from the
+    days before (first scored day has 7 days before it; no fade); the
+    unconstrained fit is no part of the score. The slots are an option
+    `noise_offset_score` (Amendment 2026-12-19): `pv_slots` (default: slots with
+    a PV reading and no grid import or discharge) or `all_slots` (grid import
+    and discharge are fit inputs too, every slot with a PV reading or a BMS
+    input is fitted and scored); the attribute names it `score_slots`.
+    Candidates are **searched**: `d` = 0, 50, 100, then whole percentiles by the
+    option `noise_offset_search`, *wider gap* (default: halve the wider gap
+    beside the best candidate, stop when both gaps are 1 wide) or *two best*
+    (halve between the two best, stop when the middle is scored). The `d` in use
+    is scored too. Every scored candidate is the attribute `noise_offset_search`
+    of `sensor.effy_loss_fit` as (percentile, score) pairs for an x/y diagram,
+    with the best and the `d` in use. Pure scoring and search live in
+    `calculation.py`.
+  - *Terms* (glossary): noise level gate, noise level offset, silent slot, loss
+    factor, constant loss, virtual output, noise-deducted series, noise-deducted
+    value, source reading.
 
 - **ADR-029 (Accepted 2026-11-13, CAP-15, TASK-0048 to TASK-0050, TASK-0045f;
   the household meter inputs are delivered with TASK-0048, the consumption power

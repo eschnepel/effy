@@ -107,6 +107,43 @@ class TestSearchCommon:
             assert result.best is not None
 
 
+class TestTheSearchAlwaysEnds:
+    @pytest.mark.parametrize("algorithm", [WIDER, TWO_BEST])
+    def test_for_arbitrary_scores_in_a_few_dozen_candidates(self, algorithm: str) -> None:
+        rng = random.Random(11)
+        for _ in range(300):
+            values = {d: rng.random() for d in range(101)}
+            score = _curve(values)
+            result = offset_search(score, algorithm)
+            assert len(score.asked) == len(set(score.asked)) <= 25
+            lowest = min(result.candidates, key=lambda c: (c.score, c.d))
+            assert result.best == lowest.d
+
+    @pytest.mark.parametrize("algorithm", [WIDER, TWO_BEST])
+    def test_even_for_scores_that_are_not_numbers(self, algorithm: str) -> None:
+        score = _curve({}, default=float("nan"))
+        result = offset_search(score, algorithm)
+        assert len(score.asked) == len(set(score.asked)) <= 101
+        assert result.best is not None
+
+
+class TestACandidateThatCannotBeScored:
+    @pytest.mark.parametrize("algorithm", [WIDER, TWO_BEST])
+    def test_it_ends_the_search_with_what_was_scored(self, algorithm: str) -> None:
+        asked: list[int] = []
+
+        def score(d: int) -> Any:
+            asked.append(d)
+            if d == 25:
+                return None
+            return OffsetScore(d, {0: 1.0, 50: 5.0, 100: 9.0}.get(d, 1000.0), 10, 5)
+
+        result = offset_search(score, algorithm)
+        assert asked == [0, 50, 100, 25]  # 25 is the first candidate after the seeds
+        assert [c.d for c in result.candidates] == [0, 50, 100]
+        assert result.best == 0
+
+
 class TestWiderGap:
     @pytest.mark.parametrize("low", [0, 1, 7, 15, 23, 50, 77, 99, 100])
     def test_it_finds_the_minimum_of_a_valley(self, low: int) -> None:
@@ -261,6 +298,46 @@ class TestScorer:
         result = offset_search(offset_scorer(_days(14)), WIDER, also=[20])
         assert result.best is not None
         assert {0, 20, 50, 100} <= {c.d for c in result.candidates}
+
+
+class TestTheBranchesOfTheScorer:
+    def test_an_input_with_no_silent_awake_slot_keeps_its_reading_whatever_d_is(self) -> None:
+        """No silent slot before a day means no levels: the reading is the value, so the
+        percentile has nothing to act on."""
+        never_silent = [
+            OffsetScoreSlot(
+                s.start, False, s.bms_inputs, s.pv_means, s.pv_maxima, s.outputs, s.standby
+            )
+            for s in _days(12)
+        ]
+        scorer = offset_scorer(never_silent)
+        low, high = scorer(0), scorer(100)
+        assert low is not None and high is not None
+        assert low.score == high.score
+        # with silent slots the percentile does act: the two scores differ
+        learned = offset_scorer(_days(12))
+        assert learned(0) != learned(100)
+
+    def test_without_an_active_slot_in_the_days_before_the_fit_stays_at_its_defaults(self) -> None:
+        """Every reading is at or below the gate, nothing is active, nothing is fitted: the
+        parameters are the defaults (no loss, no constant) and the residual is the standby."""
+        quiet = [
+            OffsetScoreSlot(
+                T0 + timedelta(days=day) + k * SLOT,
+                True,
+                {},
+                {"pv": 8.0},
+                {"pv": 17.0},
+                {},
+                2.0,
+            )
+            for day in range(10)
+            for k in range(20)
+        ]
+        scored = offset_scorer(quiet)(20)
+        assert scored is not None
+        assert scored.days == 3 and scored.slots == 3 * 20
+        assert scored.score == pytest.approx(4.0 * scored.slots)  # standby 2 W, nothing explains it
 
 
 class TestVariants:

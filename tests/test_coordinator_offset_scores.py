@@ -9,6 +9,7 @@ attribute of the published loss fit, and that a failure never fails a job."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -258,6 +259,18 @@ class TestNothingIsApplied:
         assert dict(coord.noise_levels) == levels
         assert coord._entry.options["noise_offset_percentile"] == 20
         assert coord._entry.data == {}
+
+
+class TestCancellation:
+    async def test_a_cancelled_scoring_is_not_swallowed(self, monkeypatch: Any) -> None:
+        def cancelled(*_args: Any) -> Any:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(_coord_mod, "noise_offset_published", cancelled)
+        coord = _coordinator()
+        with pytest.raises(asyncio.CancelledError):
+            await _score(coord)
+        assert coord._offset_search is None
 
 
 class TestFailures:

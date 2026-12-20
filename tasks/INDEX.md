@@ -78,7 +78,7 @@
 | TASK-0061-loss-fit-feed-restore-and-rebuild | The loss fit fed from the recorder after the standby, restored, rebuilt by Re-calculate History; heating bursts excluded, standby as virtual output (CAP-16, ADR-030 decisions 3, 5) | done (2026-12-16) | TASK-0060-loss-fit-pure-solver, TASK-0054-learn-and-keep-noise-levels | — |
 | TASK-0062-loss-fit-diagnostic-sensor | `sensor.effy_loss_fit`: fit, intervals, noise levels and histogram per PV string, published (CAP-16, ADR-030 decisions 3, 5) | done (2026-12-16) | TASK-0061-loss-fit-feed-restore-and-rebuild | — |
 | TASK-0063-walk-forward-offset-scoring | Daily walk-forward scoring of offset percentile candidates found by a search (two algorithms behind an option), every candidate reported on the diagnostic sensor, never applied (CAP-16, ADR-030 decision 6 and Amendment 2026-12-18) | done | TASK-0062-loss-fit-diagnostic-sensor | — |
-| TASK-0064-pv-noise-acceptance-and-docs | CAP-16 acceptance test; README, ADR-018/019/023 "with the switch off" amendments, ADR index (CAP-16) | todo — Gate 2 approved | TASK-0056-past-noise-deducted-series, TASK-0058-switch-on-purity-and-standby-activity, TASK-0059-recalculate-history-with-switch-on, TASK-0063-walk-forward-offset-scoring | — |
+| TASK-0064-pv-noise-acceptance-and-docs | CAP-16 acceptance test; README, ADR-018/019/023 "with the switch off" amendments, ADR index (CAP-16) | done (2026-12-19) | TASK-0056-past-noise-deducted-series, TASK-0058-switch-on-purity-and-standby-activity, TASK-0059-recalculate-history-with-switch-on, TASK-0063-walk-forward-offset-scoring | — |
 
 CAP-16 tasks (TASK-0052 to TASK-0064, proposed 2026-12-14 from the accepted
 ADR-030; Gate 1 and Gate 2 approved by the human on 2026-12-15, not started):

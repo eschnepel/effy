@@ -998,6 +998,13 @@ class TestLossFitSensor:
         assert entity.available is False and entity.native_value is None
         assert entity.extra_state_attributes is None
 
+    def test_its_entity_id_is_fixed_and_it_belongs_to_the_effy_device(self) -> None:
+        entry = _Entry()
+        entity = _sensor.EffyLossFitSensor(object(), entry, _FakeCoordinator())
+        entity.entity_id = "sensor.something_else"  # a rename by the registry changes nothing
+        assert entity.entity_id == "sensor.effy_loss_fit"
+        assert entity.device_info == _sensor._device_info(entry)
+
     @pytest.mark.asyncio
     async def test_its_state_is_the_number_of_elements_and_its_attributes_are_the_fit(self) -> None:
         coordinator = _FakeCoordinator()

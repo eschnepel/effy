@@ -126,6 +126,39 @@ class TestSlots:
         )
 
 
+class TestAnEmptyReading:
+    async def test_a_row_with_no_mean_is_no_reading(self) -> None:
+        storage = _with_maxima(_storage())
+        start = FIRST + 3 * SLOT
+        row, visible = storage.rows[PV][start]
+        storage.rows[PV][start] = ({**row, "mean": None}, visible)
+        slot = {s.start: s for s in await _read(storage)}[start]
+        assert slot.pv_means == {} and slot.pv_maxima == {}
+        neighbour = {s.start: s for s in await _read(storage)}[start + SLOT]
+        assert neighbour.pv_means[PV] == pytest.approx(_values(start + SLOT)["raw"])
+
+
+class TestTheSilentSlotsAreThoseOfTheLearning:
+    async def test_the_scoring_and_the_learning_find_the_same_silent_slots(self) -> None:
+        storage = _with_maxima(_storage())
+        _start, _end, silent, bursts = await _history._read_noise_silent_slots(
+            object(), OPTIONS, NOW, None, storage
+        )
+        slots = await _read(storage)
+        in_window = {slot.start for slot in slots}
+        assert {slot.start for slot in slots if slot.silent} == set(silent) & in_window
+        assert not (bursts & in_window)
+
+    async def test_learning_without_a_pv_input_reads_nothing_and_learns_nothing(self) -> None:
+        options = role_options([], [GRID, DISCHARGE], [CHARGE, EXPORT], max_history_days=2)
+        storage = _storage()
+        assert await _history.async_learn_noise_levels(object(), options, NOW, storage=storage) == (
+            {},
+            False,
+        )
+        assert not [c for c in storage.calls if c[0] == "statistics"]
+
+
 class TestWhatIsNotScored:
     async def test_no_pv_input_no_slots(self) -> None:
         options = role_options([], [GRID, DISCHARGE], [CHARGE, EXPORT], max_history_days=2)

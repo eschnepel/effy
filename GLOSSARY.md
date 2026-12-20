@@ -103,6 +103,18 @@ _Avoid_: Net, corrected value
 every mode and even when the battery is at its lowest allowed charge. Part of
 the loss. _Avoid_: Standby drain, idle (for the battery system)
 
+**Loss factor**: In the loss fit, the share `a` of an input's or output's energy
+that passes its stage (`aᵢ ≤ 1` for an input, `a_o ≤ 1` for an output); `1 − a`
+is the proportional loss of that stage. A diagnostic, never applied to a value.
+
+**Constant loss**: In the loss fit, the power `cᵢ ≥ 0` (or `c_o ≥ 0`) an input
+or output loses in every slot in which it is active, whatever it carries. A
+diagnostic, never applied to a value.
+
+**Virtual output**: The standby power of a slot, taken as an output of the loss
+fit's balance without a factor, so that the constant losses measure only what
+the standby does not explain.
+
 ### Battery system counters
 
 **Charge counter**: The BMS output that counts energy going into the battery,
@@ -208,6 +220,15 @@ gate. It is deducted from a reading above the noise level gate.
 **Noise-deducted series**: A PV input's raw readings with the noise level gate
 applied first and the noise level offset deducted after
 (`effy_*_noise_deducted`), aggregated per slot. _Avoid_: Noise-reduced series
+
+**Noise-deducted value**: What one reading of a PV input counts as once its
+noise levels are applied: 0 at or below the noise level gate, otherwise the
+reading minus the noise level offset, never below 0. An input without noise
+levels yet has its source reading as noise-deducted value.
+
+**Source reading**: What the user's sensor reports, before any noise level is
+applied. _Avoid_: Raw value (for this, in a sentence about the noise-deducted
+value)
 
 **Redistribution**: Spreading one jump's energy over the time it took to
 accumulate, so a low-resolution counter yields a smooth power instead of spikes.

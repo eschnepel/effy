@@ -2765,8 +2765,6 @@ OFFSET_SEARCH_WIDER_GAP = "wider_gap"
 OFFSET_SEARCH_TWO_BEST = "two_best"
 OFFSET_SEARCH_ALGORITHMS = (OFFSET_SEARCH_WIDER_GAP, OFFSET_SEARCH_TWO_BEST)
 OFFSET_SEARCH_DEFAULT = OFFSET_SEARCH_WIDER_GAP
-# A search ends after a few dozen candidates at most (two gaps of at most 100 percentiles).
-_OFFSET_SEARCH_LIMIT = 40
 # Which slots the score fits and measures on (ADR-030 decision 6, Amendment 2026-12-19):
 # "pv_slots" (variant B, default): slots with a PV reading and no BMS input flow, where only PV
 # feeds the outputs; "all_slots" (variant A): every slot with a PV reading or a BMS input.
@@ -2993,10 +2991,10 @@ def offset_search(
     if not all(add(d) for d in OFFSET_SEARCH_SEEDS):
         return OffsetSearch(algorithm, (), None)
     pick = _two_best_next if algorithm == OFFSET_SEARCH_TWO_BEST else _wider_gap_next
-    for _ in range(_OFFSET_SEARCH_LIMIT):
-        following = pick(seen)
-        if following is None or not add(following):
-            break
+    # Ends by itself: each step scores a whole number that lies strictly between two scored
+    # ones (or ends the search), so there are at most 101 steps whatever the scores are.
+    while (following := pick(seen)) is not None and add(following):
+        pass
     for d in also:
         add(min(max(int(d), 0), 100))
     return OffsetSearch(algorithm, tuple(seen[d] for d in sorted(seen)), _offset_best(seen))

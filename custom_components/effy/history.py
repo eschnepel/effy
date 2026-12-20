@@ -3618,7 +3618,7 @@ async def async_read_offset_scoring_slots(
         scale = 1000.0 if eid in kilowatts else 1.0
         for row in pv_rows:
             mean, peak = row.get("mean"), row.get("max")
-            if mean is None or not start <= row["start"] < end:
+            if mean is None:
                 continue
             readings.setdefault(row["start"], {})[eid] = (
                 float(mean) * scale,

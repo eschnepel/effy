@@ -104,6 +104,55 @@ class TestBoundedSolve:
         assert x.sum() == pytest.approx(2.0)
 
 
+class TestTheSolverAtItsEdges:
+    INF = float("inf")
+
+    def test_a_singular_problem_leaves_the_variable_where_it_is(self) -> None:
+        """A variable whose slope is positive but that no step can move (a zero column) is
+        left at its bound, and the other one is not disturbed."""
+        x = loss_bounded_solve(
+            np.zeros((2, 2)),
+            np.array([1.0, 0.0]),
+            np.array([0.0, 0.0]),
+            np.array([self.INF, self.INF]),
+        )
+        assert list(x) == [0.0, 0.0]
+
+    def test_a_solver_that_never_settles_stops_after_its_cap(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[int] = []
+
+        def never_settled(
+            gram: Any, moment: Any, lower: Any, upper: Any, x: Any, free: Any, at_upper: Any
+        ) -> Any:
+            calls.append(1)
+            free[:] = False  # the variable leaves again and the slope stays positive
+            return x + 1.0
+
+        monkeypatch.setattr(_calculation, "_loss_free_steps", never_settled)
+        x = loss_bounded_solve(
+            np.array([[1.0]]), np.array([1e6]), np.array([0.0]), np.array([self.INF])
+        )
+        assert len(calls) == 50 * 1 + 50
+        assert np.isfinite(x).all()
+
+    def test_the_free_steps_stop_at_their_cap_when_no_bound_can_be_fixed(self) -> None:
+        """A start value that is below its bound and a solution that does not move it: the
+        crossing has no finite fraction, nothing is fixed, and the loop must still end."""
+        with np.errstate(divide="ignore"):  # the crossing's fraction is infinite, on purpose
+            x = _calculation._loss_free_steps(
+                np.array([[1.0]]),
+                np.array([-1.0]),
+                np.array([0.0]),
+                np.array([self.INF]),
+                np.array([-1.0]),
+                np.array([True]),
+                np.array([False]),
+            )
+        assert list(x) == [-1.0]
+
+
 class TestFit:
     def test_it_recovers_the_factors_of_a_noise_free_balance(self) -> None:
         fit = _fit(_slots())
@@ -186,6 +235,56 @@ class TestState:
     @pytest.mark.parametrize("data", [{}, {"gram": 3}, {"days": "x"}, {"version": 99}])
     def test_malformed_data_restores_nothing(self, data: dict[str, Any]) -> None:
         assert loss_state_from_restore(data) is None
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda d: d.update(gram="x"),
+            lambda d: d.update(moment=[1]),
+            lambda d: d["gram"].__setitem__(0, "not an entry"),
+            lambda d: d["gram"].__setitem__(0, d["gram"][0][:2]),
+            lambda d: d["gram"].__setitem__(0, [5, d["gram"][0][1], d["gram"][0][2]]),
+            lambda d: d["gram"].__setitem__(0, [d["gram"][0][0], None, d["gram"][0][2]]),
+            lambda d: d["gram"].__setitem__(0, [*d["gram"][0][:2], float("inf")]),
+            lambda d: d["gram"].__setitem__(0, [*d["gram"][0][:2], True]),
+            lambda d: d["gram"].__setitem__(0, [*d["gram"][0][:2], "1.0"]),
+            lambda d: d["moment"].__setitem__(1, 1.0),
+            lambda d: d["moment"].__setitem__("a:pv", float("nan")),
+            lambda d: d.update(zz=None),
+            lambda d: d.update(zz="1"),
+            lambda d: d.update(gross=float("inf")),
+            lambda d: d.update(decay=0.0),
+            lambda d: d.update(decay=1.5),
+            lambda d: d.update(decay=None),
+            lambda d: d.update(counts=[1]),
+            lambda d: d["counts"].__setitem__("pv", True),
+            lambda d: d["counts"].__setitem__("pv", 1.5),
+            lambda d: d["counts"].__setitem__(7, 3),
+            lambda d: d.update(days={}),
+            lambda d: d["days"].__setitem__(0, 5),
+            lambda d: d["days"][0].pop("end_gross"),
+            lambda d: d["days"][0].update(end_gross="x"),
+            lambda d: d["days"][0].update(date=20261216),
+            lambda d: d["days"][0].update(slots=True),
+            lambda d: d["days"][0].update(slots=1.5),
+            lambda d: d["days"][0].update(gram="x"),
+        ],
+    )
+    def test_every_malformed_part_of_the_saved_state_restores_nothing(self, mutate: Any) -> None:
+        """The state is a cache of what a feed can rebuild: anything that is not exactly what
+        ``loss_restore_data`` writes is dropped whole, never half restored."""
+        data = json.loads(json.dumps(loss_restore_data(loss_feed(LossState(), _slots(c_grid=3.0)))))
+        assert loss_state_from_restore(json.loads(json.dumps(data))) is not None
+        mutate(data)
+        assert loss_state_from_restore(data) is None
+
+    def test_a_missing_or_unreadable_last_slot_is_no_reason_to_drop_the_state(self) -> None:
+        state = loss_feed(LossState(), _slots(c_grid=3.0))
+        data = json.loads(json.dumps(loss_restore_data(state)))
+        data["last_slot"] = "yesterday-ish"
+        restored = loss_state_from_restore(data)
+        assert restored is not None and restored.last_slot is None
+        assert restored.gram == state.gram
 
     def test_older_slots_fade_at_five_percent_per_kwh_of_gross_input(self) -> None:
         old = LossSlot(T0, {"pv": 600.0}, {"charge": 590.0}, STANDBY)  # 0.05 kWh

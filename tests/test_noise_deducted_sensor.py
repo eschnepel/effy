@@ -195,6 +195,56 @@ class TestLiveStateAndRestore:
         assert entity._attr_native_value is None
 
 
+class TestWritesOnlyWhatChanged:
+    """The live value is written to the state machine only when it differs from the last one;
+    what the entity does when it never was added or the last state has no unit."""
+
+    def _counted(self, monkeypatch: pytest.MonkeyPatch, reading: str, levels: Any = None) -> Any:
+        entity, states, tracked = TestLiveStateAndRestore()._live(monkeypatch, reading, levels)
+        writes: list[Any] = []
+        entity.async_write_ha_state = lambda: writes.append(entity._attr_native_value)
+        return entity, states, tracked, writes
+
+    async def test_an_unchanged_source_reading_writes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        levels = SimpleNamespace(gate=15.0, offset=10.0)
+        entity, states, tracked, writes = self._counted(monkeypatch, "100", levels)
+        await entity.async_added_to_hass()
+        tracked[0][1](None)  # the same reading again
+        assert writes == []
+        states[PV] = SimpleNamespace(state="200", attributes=POWER)
+        tracked[0][1](None)
+        assert writes == [190.0]
+        tracked[0][1](None)
+        assert writes == [190.0]
+
+    async def test_a_slot_push_that_leaves_the_value_as_it_is_writes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        levels = SimpleNamespace(gate=15.0, offset=10.0)
+        entity, _states, _tracked, writes = self._counted(monkeypatch, "100", levels)
+        await entity.async_added_to_hass()
+        entity._coordinator.updates[ID](0.0, "W")
+        assert writes == []
+        entity._coordinator.noise_levels = {PV: SimpleNamespace(gate=15.0, offset=20.0)}
+        entity._coordinator.updates[ID](0.0, "W")  # new levels: a new value
+        assert writes == [80.0]
+
+    async def test_a_last_state_without_a_unit_restores_the_value_only(self) -> None:
+        entity = _entity()
+        unit_before = entity._attr_native_unit_of_measurement
+        entity.last_state = _last("12.5", {})
+        await entity.async_added_to_hass()
+        assert entity._attr_native_value == 12.5
+        assert entity._attr_native_unit_of_measurement == unit_before
+
+    async def test_an_entity_that_never_was_added_is_removed_without_a_fuss(self) -> None:
+        entity = _entity()
+        await entity.async_will_remove_from_hass()
+        await entity.async_will_remove_from_hass()  # and twice
+
+
 class TestExistence:
     def _created(
         self, coordinator: _Coordinator, states: dict[str, Any] | None = None

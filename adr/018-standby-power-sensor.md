@@ -212,9 +212,12 @@ block Home Assistant startup (the concern behind ADR-014's staged lookback).
 ### 7. The loss model is not changed
 
 Standby power stays inside the loss; ADR-001/005 and every existing `effy_*`
-series are unchanged (human: yes). The waterfall treats PV and BMS inputs as one
-mixed pool exactly as before the split of the input list (ADR-019). A regression
-test asserts the existing series are identical with and without the new sensor.
+series are unchanged (human: yes), **with the PV noise switch of ADR-030 off
+(the default)**. The waterfall treats PV and BMS inputs as one mixed pool
+exactly as before the split of the input list (ADR-019). A regression test
+asserts the existing series are identical with and without the new sensor. With
+the switch on, ADR-030 decision 8 applies: the waterfall and the activity test
+of the standby machine read each PV input's noise-deducted value.
 
 ### 8. Consequence for consumers
 
@@ -357,3 +360,14 @@ reference), one that fails is discarded. The reference is not saved or restored
 and is cleared from the rebuilt state. A replay that counts nothing keeps the
 held estimate as before (Amendment 2026-11-29). The rebuild is still a fresh
 start in every other respect.
+
+## Amendment — 2026-12-19 (ADR-030, the PV noise switch)
+
+**Reason:** ADR-030 adds one switch, off by default, that decides whether Effy
+works with the raw PV readings or with their noise-deducted values (decision 8).
+
+**Decision:** Decision 7 holds "with the switch off". With the switch on, the
+standby machine's activity test counts a PV input as active only when its
+noise-deducted value is above 0 W (ADR-030 decision 8; TASK-0058), so a toggling
+string no longer breaks a drain interval. The regression test of decision 7
+still asserts the default. **Decided by:** human (ADR-030, accepted 2026-12-14)

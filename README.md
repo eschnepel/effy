@@ -1394,3 +1394,4 @@ test suite runs against.
 | [027](adr/027-effective-pv-sum-sensors.md) | The Effective PV Sum and the PV delta integrals |
 | [028](adr/028-additional-sensors.md) | Additional sensors with derived power and smoothed series |
 | [029](adr/029-household-consumption-and-contract-types.md) | Household consumption and the typed published contract |
+| [030](adr/030-pv-noise-gate-and-learned-deduction.md) | PV noise: a noise level per string and a noise-deducted series |
