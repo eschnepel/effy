@@ -1,20 +1,23 @@
 # ADR Summary — Effy (architectural ground truth for sub-agents)
 
-Last updated: 2026-12-20 (ADR-030 decision 6 amended: the search runs outside
-the recalculation lock, at most 60 days are scored, the levels are learned in
-the unit of the sensor, TASK-0063 review); 2026-12-19 (ADR-030 decision 6
-amended again: the scoring slots of the offset percentile are an option,
-TASK-0063); 2026-12-18 (ADR-030 decision 6 amended: scoring and search of the
-offset percentile, TASK-0063); 2026-12-06 (ADR-023 summary corrected to the band
-machine; Draft decision 15, the calculated battery capacity, TASK-0051);
-2026-11-14 (TASK-0050, the household consumption energy sensors, TASK-0049, the
-household consumption power sensor, and TASK-0048, the household meter inputs,
-delivered; TASK-0046, the PV share, delivered; CAP-14 delivered: the additional
-sensors, ADR-028; CAP-12 delivered: the EPS/UPS port, ADR-026; TASK-0025: the
-battery feed; TASK-0024: the valley and span machine; TASK-0023: SoC, capacity
-and hysteresis options; ADR-023 accepted 2026-10-27; the ADR-019 amendment is in
-force: four counter pickers, no update listener; `effy_exports.py` added). Keep
-this concise; ADRs in `adr/` are authoritative.
+Last updated: 2026-12-21 (ADR-030 Amendment 2026-12-21: the two-stage loss fit,
+no constant loss for a PV port, its noise offset optimised and published as a
+recommendation, charge and discharge efficiency from the pinned loss factors
+with the switch on, TASK-0065); 2026-12-20 (ADR-030 decision 6 amended: the
+search runs outside the recalculation lock, at most 60 days are scored, the
+levels are learned in the unit of the sensor, TASK-0063 review); 2026-12-19
+(ADR-030 decision 6 amended again: the scoring slots of the offset percentile
+are an option, TASK-0063); 2026-12-18 (ADR-030 decision 6 amended: scoring and
+search of the offset percentile, TASK-0063); 2026-12-06 (ADR-023 summary
+corrected to the band machine; Draft decision 15, the calculated battery
+capacity, TASK-0051); 2026-11-14 (TASK-0050, the household consumption energy
+sensors, TASK-0049, the household consumption power sensor, and TASK-0048, the
+household meter inputs, delivered; TASK-0046, the PV share, delivered; CAP-14
+delivered: the additional sensors, ADR-028; CAP-12 delivered: the EPS/UPS port,
+ADR-026; TASK-0025: the battery feed; TASK-0024: the valley and span machine;
+TASK-0023: SoC, capacity and hysteresis options; ADR-023 accepted 2026-10-27;
+the ADR-019 amendment is in force: four counter pickers, no update listener;
+`effy_exports.py` added). Keep this concise; ADRs in `adr/` are authoritative.
 
 ## Tech stack
 
@@ -145,8 +148,8 @@ this concise; ADRs in `adr/` are authoritative.
 
 ## Recent ADRs
 
-- **ADR-030 (Accepted 2026-12-14; amended 2026-12-17, 2026-12-18, 2026-12-19 and
-  2026-12-20; CAP-16, TASK-0052 to TASK-0064), PV noise:**
+- **ADR-030 (Accepted 2026-12-14; amended 2026-12-17, 2026-12-18, 2026-12-19,
+  2026-12-20 and 2026-12-21; CAP-16, TASK-0052 to TASK-0065), PV noise:**
 
   - *Noise levels* (PV inputs only): per input, learned over the history days
     from the silent slots in which the string is awake (heating bursts
@@ -175,7 +178,22 @@ this concise; ADRs in `adr/` are authoritative.
     output: `Σ(aᵢxᵢ − cᵢ) = Σ(y_o/a_o + c_o) + standby`, a bounded least squares
     on accumulated normal equations (numpy), intervals from a bootstrap over
     days seeded from the date. Published on `sensor.effy_loss_fit` (state: the
-    number of elements with a fit).
+    number of elements with a fit). **Amendment 2026-12-21 (TASK-0065):** two
+    stages. Stage 1 fits the non-PV ports (grid import, discharge, charge,
+    export) on the slots in which no PV input is above 0 W after the noise
+    cut-off (same rule with the switch off) and pins them; stage 2 fits the PV
+    ports on the slots with a PV contribution with the pins as known constants.
+    A PV port has `a` and **no `c`**; its noise offset is optimised in stage 2
+    (between 0 and its gate, on the accumulated sums) and published as
+    `noise_offset_fitted`, a recommendation next to the learned offset, never
+    applied (the levels stay frozen with the switch on). An element without a
+    stage 1 fit is fitted in stage 2; no stage 1 slot gives the joint fit.
+    Intervals per stage (stage 2 conditional on the pins), every element has a
+    `stage`; the stored state is version 2 and the joint state is replayed. With
+    the **switch on** the charge efficiency is `a(grid import) × a(charge)` and
+    the discharge efficiency `a(discharge) × a(grid export)` of stage 1 (no `c`,
+    no standby; measured value where stage 1 lacks a factor), roundtrip follows,
+    battery efficiency stays measured; the sensors say their `basis`.
   - *Offset percentile scoring* (decision 6): the offset percentile `d` is a
     site parameter that Effy **reports** on, never applies. Each day it scores
     candidates walk-forward: the score is the sum of squares (W²) of the

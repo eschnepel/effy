@@ -401,46 +401,61 @@ def _fixture_slots() -> list[Any]:
                 {**pv, "grid": watts["grid"], "discharge": watts["discharge"]},
                 {"charge": watts["charge"], "export": watts["export"]},
                 standby,
+                frozenset(_CEILINGS),
             )
         )
     return slots
 
 
 class TestCuratedFixture:
-    """ADR-030 decision 5: 28 days of the real system. The ADR's figures come from the
-    accumulated slots without a fade, so the state here has ``decay=1``."""
+    """ADR-030 decision 5 and Amendment 2026-12-21: 28 days of the real system. The ADR's joint
+    figures come from the accumulated slots without a fade, so the state here has ``decay=1``."""
 
     @pytest.fixture
     def slots(self) -> list[Any]:
         return _fixture_slots()
 
-    def test_the_factors_and_their_intervals(self, slots: list[Any]) -> None:
+    def test_the_two_stages_split_the_slots_by_their_pv_contribution(
+        self, slots: list[Any]
+    ) -> None:
         state = loss_feed(LossState(decay=1.0), slots)
-        assert 6000 < sum(day.slots for day in state.days) < 6400  # ADR: 6,340
+        first, second = sum(d.slots for d in state.days), sum(d.slots for d in state.pv_days)
+        assert 6000 < first + second < 6400  # ADR: 6,340
+        assert second == sum(1 for s in slots if s.pv_contribution and _active(s))
+        assert state.pv_inputs == ("pv1", "pv2", "pv3", "pv4")
+
+    def test_the_non_pv_factors_come_from_the_slots_without_pv_and_their_intervals(
+        self, slots: list[Any]
+    ) -> None:
+        state = loss_feed(LossState(decay=1.0), slots)
         fit = loss_fit(state)
         intervals = loss_intervals(state, "2026-12-16")
-        for name in ("a:pv1", "a:pv2", "a:charge", "a:export"):
-            assert fit.parameters[name] == 1.0
-            assert name in fit.at_bound
+        for name in ("a:charge", "a:export"):
+            assert fit.parameters[name] == 1.0 and name in fit.at_bound
             assert intervals[name].bound_share == 1.0
         for name in ("a:grid", "a:discharge"):
             assert name not in fit.at_bound
             assert intervals[name].bound_share == 0.0
-        assert fit.parameters["a:grid"] == pytest.approx(0.932, abs=0.003)
+            assert fit.stages[name.removeprefix("a:")] == 1
+        assert fit.parameters["a:grid"] == pytest.approx(0.923, abs=0.003)  # joint fit: 0.932
         assert (intervals["a:grid"].low, intervals["a:grid"].high) == pytest.approx(
-            (0.925, 0.939), abs=0.004
+            (0.918, 0.927), abs=0.004
         )
-        assert fit.parameters["a:discharge"] == pytest.approx(0.976, abs=0.003)
-        assert (intervals["a:discharge"].low, intervals["a:discharge"].high) == pytest.approx(
-            (0.964, 0.985), abs=0.004
-        )
-        for name in ("c:pv1", "c:pv2", "c:grid", "c:discharge", "c:charge", "c:export"):
+        assert fit.parameters["a:discharge"] == pytest.approx(0.974, abs=0.003)  # joint: 0.976
+        for name in ("c:grid", "c:discharge", "c:charge", "c:export"):
             assert fit.parameters[name] == 0.0
             assert intervals[name].bound_share == 1.0
 
+    def test_the_pv_strings_have_a_factor_and_no_constant_loss(self, slots: list[Any]) -> None:
+        fit = loss_fit(loss_feed(LossState(decay=1.0), slots))
+        assert not [name for name in fit.parameters if name.startswith("c:pv")]
+        assert fit.stages["pv1"] == fit.stages["pv2"] == 2
+        assert fit.parameters["a:pv1"] == pytest.approx(1.0, abs=0.01)
+        assert fit.parameters["a:pv2"] == pytest.approx(1.0, abs=0.01)
+
     def test_the_fade_keeps_which_factors_sit_at_their_bound(self, slots: list[Any]) -> None:
         fit = loss_fit(loss_feed(LossState(), slots))
-        assert {"a:pv1", "a:pv2", "a:charge", "a:export"} <= fit.at_bound
+        assert {"a:charge", "a:export"} <= fit.at_bound
         assert not {"a:grid", "a:discharge"} & fit.at_bound
         assert fit.parameters["a:grid"] < 1.0 and fit.parameters["a:discharge"] < 1.0
 
@@ -448,6 +463,9 @@ class TestCuratedFixture:
         state = loss_feed(LossState(decay=1.0), slots)
         bounded, free = loss_fit(state), loss_fit(state, bounded=False)
         assert free.residual < bounded.residual
-        assert 0.0 < 1.0 - free.residual / bounded.residual < 0.1  # ADR: 5.0 % less
         assert min(value for name, value in free.parameters.items() if name.startswith("c:")) < 0.0
         assert free.at_bound == frozenset()
+
+
+def _active(slot: Any) -> bool:
+    return any(power > 0.0 for power in slot.inputs.values())

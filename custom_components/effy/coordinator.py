@@ -136,7 +136,9 @@ from homeassistant.helpers.storage import Store
 
 from .calculation import (
     DrainState,
+    EfficiencyReading,
     LossDistribution,
+    LossFit,
     LossState,
     LossPublished,
     RunState,
@@ -145,8 +147,11 @@ from .calculation import (
     drain_keep_estimate,
     drain_seed_estimate,
     drain_state_from_restore,
+    efficiency_reading,
     loss_keep_state,
+    loss_pinned_fit,
     loss_published,
+    loss_state_is_joint,
     noise_offset_published,
     loss_restore_data,
     loss_state_from_restore,
@@ -213,6 +218,7 @@ from .history import (
     async_read_delta_bases,
     async_read_last_recorded_means,
     async_read_offset_scoring_slots,
+    async_read_pv_scales,
     async_recalculate_history,
     async_recalculate_recent,
     async_rebuild_battery,
@@ -445,6 +451,15 @@ class EffyCoordinator:
         # data, so they have a store of their own. Loaded at the first job (under the lock),
         # saved after every change; ``None`` until then.
         self._loss_state: LossState | None = None
+        # The stage 1 fit of the loss fit (the pinned loss factors), kept with the state: the
+        # charge and discharge efficiency read it with the switch on (ADR-030 Amendment
+        # 2026-12-21). A restored state of the joint fit before the two stages cannot be split:
+        # the first job replays the history window instead (``_loss_replay_due``).
+        self._loss_pinned: LossFit | None = None
+        self._loss_replay_due = False
+        # The W per unit of each PV input (1000 for a kW sensor), read once for the loss fit
+        # sensor's noise offsets.
+        self._pv_scales: dict[str, float] | None = None
         # What the loss fit diagnostic sensor shows (TASK-0062): computed at the first job after
         # a start and then only as ADR-030 decision 3 schedules the levels (a refit of the noise
         # levels, a history recalculation); ``_loss_publish_due`` is set by a refit.
@@ -1485,16 +1500,46 @@ class EffyCoordinator:
             try:
                 data = await self._loss_store.async_load()
                 restored = loss_state_from_restore(data) if isinstance(data, dict) else None
+                self._loss_replay_due = isinstance(data, dict) and loss_state_is_joint(data)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 _LOGGER.exception("Effy: restoring the loss fit failed")
             self._loss_state = restored if restored is not None else LossState()
+            self._loss_pinned = loss_pinned_fit(self._loss_state)
         return self._loss_state
 
     def _keep_loss_state(self, state: LossState) -> None:
         self._loss_state = state
+        pinned, before = loss_pinned_fit(state), self._loss_pinned
+        self._loss_pinned = pinned
         self._loss_store.async_delay_save(lambda: loss_restore_data(state), _LOSS_SAVE_DELAY)
+        # the charge and discharge efficiency read the pinned factors, with the switch on only
+        if (
+            pinned != before
+            and pv_noise_deduction_on(self._entry.options)
+            and self._efficiency_state is not None
+        ):
+            for cb in list(self._efficiency_subscribers):
+                cb(self._efficiency_state)
+
+    def efficiency_reading(self, kind: str, run: RunState | None = None) -> EfficiencyReading:
+        """The charge (``charging``) or discharge (``discharging``) efficiency of ``run`` (the
+        efficiency machine; the coordinator's own when ``None``) as the sensors show it: the
+        pure-run measurement with the PV noise switch off, the product of the pinned stage 1 loss
+        factors of the path with it on (the measurement where stage 1 has no fit for the path),
+        ADR-030 Amendment 2026-12-21."""
+        machine = run if run is not None else self._efficiency_state
+        charging = kind == "charging"
+        estimate = None if machine is None else machine.charge if charging else machine.discharge
+        path = (
+            (self._grid_import_id, self._charge_id)
+            if charging
+            else (self._discharge_id, self._grid_export_id)
+        )
+        return efficiency_reading(
+            estimate, self._loss_pinned, path, pv_noise_deduction_on(self._entry.options)
+        )
 
     async def _async_update_loss(self, now: datetime) -> None:
         """Feed the loss fit the slots it has not seen (ADR-030 decision 5).
@@ -1510,15 +1555,26 @@ class EffyCoordinator:
             return
         try:
             state = await self._async_loaded_loss_state()
-            new_state = await async_update_loss(
-                self._hass,
-                self._entry.options,
-                state,
-                now,
-                standby,
-                self._noise.levels,
-                storage=self._storage,
-            )
+            if self._loss_replay_due:
+                new_state = await async_rebuild_loss(
+                    self._hass,
+                    self._entry.options,
+                    now,
+                    standby,
+                    self._noise.levels,
+                    storage=self._storage,
+                )
+                self._loss_replay_due = False
+            else:
+                new_state = await async_update_loss(
+                    self._hass,
+                    self._entry.options,
+                    state,
+                    now,
+                    standby,
+                    self._noise.levels,
+                    storage=self._storage,
+                )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1556,8 +1612,19 @@ class EffyCoordinator:
         today = now.astimezone(_local_tz(self._hass)).date().isoformat()
         outputs = [eid for eid in (self._charge_id, self._grid_export_id) if eid]
         try:
+            if self._pv_scales is None:
+                self._pv_scales = await async_read_pv_scales(
+                    self._hass, self._entry.options, storage=self._storage
+                )
             published = await self._hass.async_add_executor_job(
-                loss_published, state, self._noise.levels, outputs, today
+                partial(
+                    loss_published,
+                    state,
+                    self._noise.levels,
+                    outputs,
+                    today,
+                    scales=self._pv_scales,
+                )
             )
         except asyncio.CancelledError:
             raise
@@ -1679,6 +1746,7 @@ class EffyCoordinator:
             _LOGGER.exception("Effy: rebuilding the loss fit failed")
             return
         self._keep_loss_state(loss_keep_state(rebuilt, previous))
+        self._loss_replay_due = False
         await self._async_publish_loss(self._now())
 
     @property

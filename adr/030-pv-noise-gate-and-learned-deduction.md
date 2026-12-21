@@ -248,7 +248,12 @@ Agent's)*:
    solves the small bounded problem on them. An input that was never active has
    no fit. The fits are **not applied** to any value. The standby is the only
    term with a fixed coefficient, so it sets the scale: without it only the
-   products of an input's and an output's factor would be measured.
+   products of an input's and an output's factor would be measured. *Amended
+   2026-12-21 (see the end): the fit is made in two stages (the non-PV ports on
+   the slots without a PV contribution, pinned, then the PV ports on the
+   others), a PV port has no constant loss and its noise offset is optimised and
+   published as a recommendation; the figures and the text of this decision
+   describe the joint fit that this replaces.*
 
    **Intervals.** The interval of each parameter is a bootstrap over whole days
    with a random seed. The seed is derived from a hash of the date string of the
@@ -688,3 +693,225 @@ deduction and the score of decision 6 and its Amendments are unchanged)*
   `async_learn_noise_levels` and `async_read_loss_pv` do, and the deducted
   reading is taken to W (a kW sensor: 1000) only for the fit. The candidate in
   use is scored with exactly the levels the setting produces.
+
+## Amendment 2026-12-21 (decision 5, a two-stage loss fit with no constant loss for PV; the charge and discharge efficiency with the switch on)
+
+**Reason** *(human, the maintainer, 2026-12-21)*: the joint fit of decision 5
+fits all ports on all slots at once. The non-PV ports (grid import, discharge,
+charge, export) are then estimated on slots in which the PV noise also plays,
+and for a PV port the constant loss `c` and the noise offset describe nearly the
+same thing, so `c` hides what the offset gets wrong. The maintainer asks for (A)
+a fit in two stages, the non-PV ports first on the slots without PV, then the PV
+ports with those values pinned, and in the PV stage no `c` but an optimised
+noise offset; and (B) charge and discharge efficiency that, with the PV noise
+switch on, are the efficiency of the energy path *without PV*, taken from the
+pinned non-PV loss factors.
+
+**Decision** *(maintainer, 2026-12-21; the noise semantics of decisions 2 to 4
+(output 0 at or below the gate, `max(0, reading − offset)` above, learning from
+the raw readings, the switch not touching the learning), the formula signature
+of ADR-027, the balance of decision 5 and the rule that a loss fit is never
+applied are unchanged. Where the text below says "chosen", the maintainer left
+the reading open and the Lead Agent chose it; each such point is listed at the
+end)*:
+
+**A. The two stages.**
+
+- **Which slot goes to which stage.** A slot has a **PV contribution** when at
+  least one PV input of the fit is above 0 W in it, **on the values the fit
+  uses**: the noise-deducted value of decision 4 (0 at or below the gate,
+  `reading − offset` above; an input without levels, or an energy-family PV
+  input, keeps its derived reading, so any reading above 0 counts). Such a slot
+  is a **stage 2 slot**; every other slot with a BMS input active is a **stage 1
+  slot**; a slot with no input active is in neither (it never was in the
+  balance). *Chosen: the rule does not look at the switch.* The loss fit reads
+  the noise-deducted series whatever the switch says (decision 5, TASK-0061), so
+  with the switch off the rule is the same rule on the same values, and the fit
+  and its stages are identical whatever the switch says; only the efficiencies
+  (B) look at the switch. A reading cut off to 0 puts the slot in stage 1.
+- **Stage 1** fits `a` and `c` of the **non-PV ports** (grid import, discharge,
+  charge, export; the standby stays the virtual output without a factor) on the
+  stage 1 slots only, exactly as decision 5 fits them: bounds `aᵢ ≤ 1`,
+  `a_o ≤ 1` (`b_o ≥ 1`), `a > 0` through `a ≥ 0`, `c ≥ 0`, the same bounded
+  least squares on decayed normal equations. PV slots do not enter it: its
+  result does not depend on them. Its values are **pinned**.
+- **Stage 2** fits the **PV ports** on the stage 2 slots with the pinned columns
+  substituted as known constants in the balance. The stage keeps the normal
+  equations of all columns of its slots (`G`, `m`); for the pinned columns `P`
+  and the fitted ones `F` it solves `G_FF x_F = m_F − G_FP x_P` under the bounds
+  of the free columns (`aᵢ ≤ 1`, `a ≥ 0`). The bounds of the pinned values are
+  those of stage 1. A PV port has **a loss factor and no constant loss**
+  (below).
+- **Streaming.** Both stages accumulate per slot with the decay of ADR-023
+  decision 7 and per day, each slot going to one stage by its PV activity; the
+  fade of a stage runs on the gross input of the slots of that stage (chosen),
+  so stage 1 does not fade while only PV slots arrive. `loss_feed` in chunks, a
+  restart and a rebuild give the same state.
+- **Identification (what the pins can and cannot be).** In stage 1 only the
+  *products* on a path are identified, not their split: a pure charge slot gives
+  `aᵢ·a_o` of grid import and charge, a pure discharge slot the product of
+  discharge and export. The bounded solver puts such a product on the input
+  first (the output factor leaves its bound `b = 1` only when the input factor
+  would pass 1), as the joint fit did through the PV pairs. The pins of stage 2
+  are therefore *a* split with the right product. The efficiencies of B use the
+  products, which is why they are well defined. Live: grid import 0.952 and
+  charge 1.000 (product 0.952).
+- **The waterfall and the equal loss share** are not touched: the loss fit is a
+  diagnostic and is never applied to a value (decision 5), so neither the
+  waterfall distribution nor the equal share of ADR-019 reads the stages.
+- **No stage 1 fit, or part of it.** An element that stage 1 has no fit for (no
+  stage 1 slot in which it is active) is **not pinned** and is fitted in stage 2
+  together with the PV ports (its `c` stays a parameter there). So a state
+  without any stage 1 slot gives, in stage 2, the joint fit of all its slots
+  (with the PV constants removed), and the published sensor says
+  `stage_1_slots: 0` and an empty `stage_2_pinned`: *chosen: this is the
+  fallback, nothing is left unpublished*. There is still **no minimum number of
+  slots** (decision 5); an element resting on one stage 1 slot is pinned from it
+  and its `slots` shows that. If a stage has nothing, nothing is fitted in it.
+- **Intervals.** Each stage is bootstrapped over its own days, with the seed
+  from the date (stage 2 with `date/pv`). The stage 2 intervals are
+  **conditional on the pinned stage 1 values**: the pinned columns stay at the
+  point estimate of the whole data in every resample, so they say what the PV
+  slots leave open, not the uncertainty of stage 1 carried over (that is in the
+  stage 1 intervals). The interval of an offset is searched again in each
+  resample, in a window around its estimate.
+- **Published** (`sensor.effy_loss_fit`): every input and output gets `stage`
+  (1: fitted on the slots without PV and pinned; 2: a PV port, or an element
+  stage 1 has no fit for); `slots` is the number of slots of *its* stage; the
+  sensor gets `stage_1_slots`, `stage_2_slots` and `stage_2_pinned` (the
+  elements stage 2 held at their stage 1 values). A PV string has no `c`,
+  `c_interval` or `c_at_bound`; it has `noise_offset_fitted`,
+  `noise_offset_fitted_interval` and `noise_offset_fitted_at_bound` next to its
+  learned `noise_level_offset` (below). The state of the sensor is still the
+  number of elements with a fit.
+- **Restore and rebuild.** The stored state is version 2: the stage 1 sums at
+  the places the joint fit stored them, the stage 2 sums under `pv`, and the
+  names of the PV inputs. A stored state of the joint fit (version 1) mixes the
+  slots of both stages and cannot be split, so it is **not restored**; the first
+  slot job after the update replays the history window as a rebuild does (the
+  window of `async_rebuild_loss`, not the 3 days of a catch-up), once, and a
+  failed replay is tried again at the next job. Malformed data restores nothing,
+  as before. `loss_keep_state` keeps the old state only when a replay took no
+  slot in either stage. Re-calculate History rebuilds both stages.
+
+**The PV constant loss is not fitted; the noise offset is.** *(maintainer,
+2026-12-21)* For a PV port the offset and `c` move the same thing: with
+`x(o) = reading − o` above the gate, `a·x(o) − c = a·reading − (a·o + c)`, so
+only `a·o + c` is identified. In stage 2 the `c` of a PV port is **discarded**
+(not fitted, not published, treated as 0) and the **noise offset** of each PV
+port is optimised instead, together with its `a`:
+
+- **What is optimised.** Per PV port with levels, the offset `o` of the
+  noise-deducted value `max(0, reading − o)` above the gate (the gate stays as
+  learned), and `a`, to minimise the residual of the stage 2 balance with the
+  stage 1 values pinned and no `c` for PV. The slots are the **stage 2 slots**
+  (those with a PV contribution), all of them, with the decay of the stage.
+- **How.** The stage 2 sums are taken at the offset the slots were deducted
+  with, `o₀`. For `o ≤ gate` the value is linear in the offset:
+  `x(o) = x(o₀) + (o − o₀)·(−active)`, and `−active` is exactly the `c` column
+  the stage already accumulates. So every candidate offset is a *linear
+  transformation of the accumulated normal equations*: no slot is re-read, the
+  optimisation is as streaming as the fit. For given offsets the problem is the
+  bounded linear least squares above; the offsets are found by a one-dimensional
+  search per PV port (a grid of 17 points over the range, then a golden-section
+  search between the neighbours of the best, up to 3 coordinate sweeps over the
+  strings because strings that are active together share the balance). The
+  learned offset is the start and **stays** unless a shift lowers the residual
+  by at least 0.1 % of the residual at the learned offset
+  (`LOSS_OFFSET_MIN_GAIN`): strings that are active together are only weakly
+  told apart, and without the threshold the search wanders along that ridge. (An
+  exact joint solution does not exist: the product `a·o` is bilinear, and the
+  constraint `0 ≤ o ≤ gate` couples it to `a`.)
+- **Bounds.** `0 ≤ o ≤ gate` of the string: an offset below 0 would add power
+  where the reading is, an offset above the gate would clip readings just above
+  it to 0 and the value would no longer be linear in `o`. A learned offset above
+  the gate (a high `d`) can only be searched downwards. `a ≤ 1`, `a ≥ 0` as
+  before. A PV input without levels (an energy-family input, or one that has not
+  learned any) is fitted with `a` only and a fixed value: no offset is searched
+  for it.
+- **Which slots are stage 2 does not follow the offset.** The assignment uses
+  the value deducted with the learned offset; the search changes the values in
+  the stage 2 slots, not which slots are stage 2. A reading between the gate and
+  a learned offset above it (value 0) is a stage 1 slot and its PV is not
+  counted: the one case in which a lower offset would have made a slot stage 2.
+- **The mixture of offsets.** The sums were accumulated with the levels in use
+  when each slot was read. The levels are frozen with the switch on and change
+  with a refit with the switch off; the published fitted offset is the learned
+  offset *now* plus the shift the data want, exact when the levels did not
+  change since the sums were taken, which a rebuild (Re-calculate History) makes
+  so.
+- **Applied or recommended?** *Chosen, the least invasive reading:* the fitted
+  offset is **published as a recommendation** next to the learned one
+  (`noise_offset_fitted`, with its interval, bound flag and in the unit of the
+  sensor) and **never replaces** the learned offset in the noise-deducted
+  values, the series, the sensors or the loss fit's input. The rule of decision
+  3 (the levels are frozen while the switch is on and change only on the button)
+  is therefore untouched. The human may use it as advice, as the offset
+  percentile scoring (decision 6) is advice; applying it would have to go
+  through the button and the relearn path of TASK-0059, and is not part of this
+  amendment. Nothing in the percentile scoring (`offset_scorer`, TASK-0063) was
+  changed: its own fit still carries a `c` for a PV string, because it ranks
+  percentiles out of sample and the ranking of that code is not what was asked
+  to change; whether it should drop `c` as well is an open point.
+- **A remark on the sign.** The maintainer's reasoning is that a too low offset
+  leaves PV too high and `c ≥ 0` "cannot compensate". In the balance a constant
+  loss *subtracts* from the supply, so `c ≥ 0` **can** stand in for a too low
+  offset (`c = a·Δ`, Δ the missing offset), and it **cannot** for a too high one
+  (it would have to be negative). The new fit handles both directions and the
+  tests pin both; the requirement itself, no `c` for PV, is implemented as
+  asked.
+
+**B. Charge and discharge efficiency with the switch on.**
+
+- **Switch off:** exactly as before (ADR-023 decision 2, pure runs). Nothing
+  changes.
+- **Switch on:** the **charge efficiency** is the product of the pinned stage 1
+  loss factors on the charging path,
+  `a(grid import counter) × a(charge counter)`; the **discharge efficiency** is
+  `a(discharge counter) × a(grid export counter)`. These are the ports on the
+  path of each pure slot of ADR-023 decision 4 (grid import and charge,
+  discharge and grid export), and the energy path without PV. *Chosen: the
+  constant losses `c` and the standby are not part of it.* The measured
+  definition nets the standby energy and has the constant losses inside the
+  ratio; the loss fit separates them as constant terms, and an efficiency is the
+  proportional part of the path. They stay on the loss fit sensor (`c`, the
+  virtual output).
+- **Battery efficiency** (counter ratio by band) keeps its definition and stays
+  measured; **roundtrip** is still the product of charge, battery and discharge,
+  and with the switch on takes the new charge and discharge values.
+- **No usable stage 1 fit** (no stage 1 slot of one of the two ports of the
+  path, the roles unset, or no loss state yet): the sensor shows the **measured
+  pure-run value** (*chosen*; the pure runs are slots without PV, the same basis
+  in principle) and says so.
+- **Which basis is in use.** The charge and discharge efficiency sensors have
+  the attribute `basis` (`measured` or `loss_fit`); with `loss_fit` also
+  `measured_value` (the pure-run estimate, for comparison), `loss_factors` (the
+  two factors by entity ID) and `loss_fit_slots` (the fewest stage 1 slots one
+  of them rests on). The roundtrip sensor has `charge_basis` and
+  `discharge_basis`. A sensor is available as soon as either basis has a value
+  and the standby has an estimate. The sensors are written again when the pinned
+  fit changes with the switch on.
+
+**Evidence** (replay of the live export `effy-export-20261218T085551Z`, 28 days,
+the real reader with the levels learned from it and a fade of 0.95 per kWh, no
+burst replay): 4,748 stage 1 and 650 stage 2 slots. Stage 1: grid import 0.952,
+discharge, charge and export 1.000 (at their bound), every `c` 0. Charge
+efficiency 95.2 % and discharge efficiency 100.0 % (measured in the pure runs of
+the same replay: 97.0 % and 102.2 %; the human's objection to values above 100 %
+is met: the loss fit is bounded). Stage 2 offsets (learned → fitted, W): string
+1 12.50 → 17.0 (at the gate), string 2 12.15 → 0.0 (at 0), string 3 7.89 → 7.89,
+string 4 7.71 → 7.71 (one slot, not identified). The strings 1 and 2 move in
+opposite directions because they are active together and the data tell mostly
+their sum, so the intervals are wide ([8.5, 17.0] and [0.0, 7.1]) and the
+recommendation is weak. On the curated fixture (levels at the ceilings, as the
+tests do) 5,394 stage 1 and 888 stage 2 slots: grid import 0.923, discharge
+0.947 with the fade.
+
+**Assumptions and choices the maintainer left open:** the rule is the same with
+the switch off; the stages fade on their own gross input; no minimum of stage 1
+slots, and the fallback is the stage 2 joint fit of whatever lacks a stage 1 fit
+(published with `stage_1_slots` 0); the version 1 state is replayed, not
+migrated; the fitted offset is a recommendation and replaces nothing; the offset
+range is 0 to the gate; the efficiency excludes `c` and the standby; the
+measurement is the fallback of the switch-on efficiency; the scorer of decision
+6 keeps its `c`.
