@@ -33,7 +33,49 @@ no fixture is zero cases, not a failure.
    regenerated fixture (see below): check the new numbers are the right ones and
    copy it over.
 
-## What a replay checks
+## The curated fixtures
+
+| File | Source | Holds |
+| -- | -- | -- |
+| `charge_smear_tick.json.gz` | an earlier export | the case of a charge counter that smears a tick over slots (see the git history of the file) |
+| `history_20261204.json.gz` | export of 2026-12-04, shifted to 2026-03-15 | 28 days, four PV strings with the 5-minute `mean` only (no `max`, no `pv_noise_deduction` option), the four BMS counters and the SoC as raw states (the SoC read only up to the last slot) |
+| `history_20261221.json.gz` | export of 2026-12-21 08:49 UTC, Effy 1.0.0 on HA 2026.12.3, shifted by -281 days to 2026-03-15 | 28 days (2026-02-15 06:40 to 03-15 08:40, 8,089 slots), nothing omitted for size (cache 30.0 MB of 52.4 MB), the switch **on**, `noise_offset_score: pv_slots`, `noise_offset_search: wider_gap`, `noise_offset_percentile: 20`; four PV strings with 5-minute `mean` **and** `max` (8,026 rows each); the four BMS counters and the SoC as raw states; the derived power series, the standby statistic and its `written` rows. 3.5 MB gzipped, nothing dropped |
+
+`history_20261221` was exported before `inputs` recorded the noise levels and
+the standby estimate the rebuilds took; `tests/replay.py::replay_rebuild_inputs`
+learns the levels again from the cache (the button's learning reads are in it)
+and takes the last value of the standby statistic as the estimate. Both
+reproduce the recorded rebuilds exactly, which `test_export_20261221_fixture.py`
+shows. A new export records them (`inputs.noise_levels`,
+`inputs.standby_reference`).
+
+## What the anonymization keeps and what it loses
+
+Kept, because the replay reads it: all numbers, the structure, the numbers and
+flags of the configuration and the offered choices of `noise_offset_search`
+(`wider_gap`, `two_best`) and `noise_offset_score` (`pv_slots`, `all_slots`);
+the fixed IDs of Effy's own statistics (`sensor.effy_effective_pv_sum_now`,
+`sensor.effy_standby_power`, ...), so the `written` rows keep their names. Any
+other text in the configuration is replaced by `anonymized` and named in the
+report (`redacted_config_keys`); any other value of those two keys too.
+
+What a replay of an anonymized fixture cannot do:
+
+- **Compare which rows the run wrote.** `observed.unchanged_rows` is keyed by a
+  hash of the statistic ID and the absolute times and values of the rows, which
+  no rename or shift survives, so it is dropped; the replay then writes every
+  row (a failed read writes everything, ADR-024). What it can still check is
+  that every row of `written` is reproduced to the value
+  (`test_export_20261221_fixture`); that no other row would have been written is
+  not checked. Rebuilding the keys would need the replay of the original export
+  to capture each call's rows, which the importer (stdlib only) cannot do; the
+  recommendation is to keep it that way.
+- **Replay in the installation's time zone.** The zone becomes `UTC`: the local
+  midnight of a daily figure moves by an hour (the slots, the hours and the
+  day-long learning window do not).
+- **Compare the dates.** Times move by a whole number of days, so the day of the
+  week and the season are not those of the export (the anchor 2026-03-15 is
+  shared by all fixtures).
 
 The standby, efficiency and battery rebuilds are run again from the fixture's
 cache alone (a read the file does not hold raises) and compared field by field

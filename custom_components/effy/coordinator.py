@@ -1979,6 +1979,12 @@ class EffyCoordinator:
             **export_kwargs,
         )
         self._book_deltas(deltas)
+        if self._pending_export is not None:
+            # before the rebuilds move the standby estimate: the export's replay takes these
+            self._pending_export.noise_levels = noise_learned_to_data(self._noise)
+            self._pending_export.standby_reference = (
+                None if self._standby_state is None else self._standby_state.estimate
+            )
         if touched:
             self.notify_updated(touched, last_values)
         # The standby, efficiency and battery machines are rebuilt over the rewritten

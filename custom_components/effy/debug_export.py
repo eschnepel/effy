@@ -13,8 +13,10 @@ reads both layouts. Sections:
 - ``meta``: versions, the time zone, when it was written, which sections were left out
   for size (``omitted``) and how large each one is (``section_bytes``);
 - ``config``: the entry's options;
-- ``inputs``: ``ran_at`` (the instant the recalculation took for "now"), ``window_start``
-  and the volatile last-valid-reading cache (ADR-015) as it was before the run;
+- ``inputs``: ``ran_at`` (the instant the recalculation took for "now"), ``window_start``,
+  the volatile last-valid-reading cache (ADR-015) as it was before the run, the noise levels
+  held and the standby estimate held (``noise_levels``, ``standby_reference``: what the rebuilds
+  after the run take besides the cache);
 - ``result``: what the run returned (rows written, ``recalculated_from``);
 - ``cache``: the snapshot, everything the run read, plus the stored rows and the units
   it observed;
@@ -70,6 +72,13 @@ class ExportRecord:
     ran_at: datetime | None = None
     window_start: datetime | None = None
     energy_reading_cache: dict[str, list[str]] = field(default_factory=dict)
+    # What the rebuilds after the run take besides the cache (ADR-030 decisions 3 and 10): the
+    # noise levels held (``noise_learned_to_data``; the button relearns them first) and the
+    # standby estimate held before the standby rebuild, which that rebuild and the learning of
+    # the levels judge the heating bursts against. Neither is in the cache; ``None`` when the
+    # caller did not note them (an export of before they were recorded has neither).
+    noise_levels: dict[str, Any] | None = None
+    standby_reference: float | None = None
     written: list[dict[str, Any]] = field(default_factory=list)
     result: dict[str, Any] = field(default_factory=dict)
 
@@ -133,6 +142,8 @@ def encode(
         "ran_at": _iso(record.ran_at),
         "window_start": _iso(record.window_start),
         "energy_reading_cache": record.energy_reading_cache,
+        "noise_levels": record.noise_levels,
+        "standby_reference": record.standby_reference,
     }
     small = {
         "config": _dumps(dict(config)),
