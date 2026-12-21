@@ -451,6 +451,26 @@ class TestEfficiencyEnergy:
             STANDBY,
         }
 
+    async def test_a_standby_outside_the_plausible_band_of_the_estimate_is_unknown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # the statistic is in W; the estimate 20 W allows 10 to 30 W (ADR-018 Amendment 2026-12-21)
+        _install(monkeypatch, _counters_world(**{GI: "W", DIS: "W", CH: "W", GE: "W"}))
+        slots = [T0 + n * SLOT for n in range(6)]
+        means = [20.0, 30.0, 10.0, 30.5, 9.5, 233.0]
+        _serve(
+            monkeypatch,
+            {STANDBY: [{"start": s, "mean": m} for s, m in zip(slots, means, strict=True)]},
+        )
+        _energy, kept = await _history.async_read_efficiency_energy(
+            object(), _counter_options(), self.START, self.END, standby_estimate=20.0
+        )
+        assert set(kept) == set(slots[:3])  # the band's edges are in
+        _energy, everything = await _history.async_read_efficiency_energy(
+            object(), _counter_options(), self.START, self.END
+        )
+        assert set(everything) == set(slots)  # no estimate: nothing judges them
+
     async def test_a_statistic_that_was_not_asked_for_is_ignored(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

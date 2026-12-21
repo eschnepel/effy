@@ -1073,6 +1073,18 @@ def drain_burst_slots(state: DrainState) -> frozenset[datetime]:
     return frozenset(slots)
 
 
+def standby_plausible(power_w: float, estimate: float | None) -> bool:
+    """Whether a recorded standby power (W) is one the standby machine holds: within
+    ``DRAIN_PLAUSIBLE_BAND`` of its ``estimate``, the band ADR-018 judges an interval by and so
+    the widest the estimate can have moved from. Without an estimate, or one of 0 W or less,
+    nothing judges it. The recorder keeps what an earlier Effy wrote: a statistic far outside
+    the band is a leftover of a burst that was counted (2026-12-06, 1.8 W to 233 W), not a
+    measurement of the slot."""
+    if estimate is None or estimate <= 0.0:
+        return True
+    return abs(power_w - estimate) <= DRAIN_PLAUSIBLE_BAND * estimate
+
+
 def energy_drain_events(
     source: str,
     raw_states: list[tuple[datetime, str]],

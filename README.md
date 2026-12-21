@@ -473,9 +473,13 @@ standby estimate and replays it over the whole history window (the shorter of
 so after a press `first_processed_slot` is the start of that window. A rebuild
 replaces an estimate learned earlier by the one the window gives; if no interval
 counts in the window the sensor is unavailable until one does. It does not
-rewrite the sensor's past: that is the recorder's record of its live state. If
-your BMS reports in a unit that jumps rarely (hours between jumps), the estimate
-is slow to appear.
+rewrite the sensor's past: that is the recorder's record of its live state, and
+an earlier Effy may have recorded a burst as the standby (233 W where 1.8 W was
+held, for 2.4 days). The charge and discharge efficiency and the loss fit
+therefore take no recorded standby that lies more than 50 % from the estimate
+Effy holds: such a slot counts nothing in them, as a slot without a standby
+value (ADR-018 Amendment 2026-12-21). If your BMS reports in a unit that jumps
+rarely (hours between jumps), the estimate is slow to appear.
 
 ---
 

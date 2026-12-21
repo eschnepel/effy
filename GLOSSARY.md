@@ -148,7 +148,10 @@ gives to the grid. _Avoid_: Grid out, to grid
 
 ### Efficiency
 
-**Standby energy**: Standby power over a span of time.
+**Standby energy**: Standby power over a span of time. A recorded standby power
+more than 50 % away from the estimate Effy holds is not the standby of its slot:
+the slot has no standby energy for the efficiencies and the loss fit (ADR-018
+Amendment 2026-12-21).
 
 **Pure charge slot**: A slot in which the grid import counter and the charge
 counter are active and no other sensor is, PV inputs included.

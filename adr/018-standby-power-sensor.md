@@ -371,3 +371,70 @@ standby machine's activity test counts a PV input as active only when its
 noise-deducted value is above 0 W (ADR-030 decision 8; TASK-0058), so a toggling
 string no longer breaks a drain interval. The regression test of decision 7
 still asserts the default. **Decided by:** human (ADR-030, accepted 2026-12-14)
+
+## Amendment — 2026-12-21 (a recorded standby that the machine could not hold)
+
+**Reason:** the discharge efficiency stood at 100.7 % with the PV noise switch
+on (101.8 % off) on the export of 2026-12-21, and three of the four stage 1 loss
+factors of ADR-030 sat at their bound 1.0, so the loss-fit basis of the
+discharge was a flat 100.0 %. An analysis of that export and of a second one
+with 60 days (TASK-0066) found one cause, not the slot selection, the decay
+weighting, the lag between the counters or PV in the export: the standby
+*statistic* in the recorder holds 233 W for 679 slots (and values between 25 and
+184 W for 36 slots around them), from 2026-12-06 19:25 to 2026-12-09 06:55 UTC,
+where the machine holds 1.8 W. It is the burst of Amendment 2026-12-08 (18
+intervals of 200 to 600 W, the discharge counter ticking while nothing else
+flows), which the Effy of those days counted and published; Effy has discarded
+it since 2026-12-09, and a replay of today's machine over the same window holds
+1.8 W. The recorder keeps what was published, and the history recalculation does
+not rewrite it (README, standby power). The efficiency machine nets the standby
+energy of a slot off its input (ADR-023 decision 5) and the loss fit takes it as
+its virtual output (ADR-030 decision 5): 233 W is 19.4 Wh a slot, nearly the
+whole discharge of a low-power slot and more than the loss of nearly any slot,
+so the pure-run ratio of such slots (export divided by a small remainder)
+exceeded 1 and the fit could only answer with every factor at its bound.
+Everything else was ruled out by the numbers (TASK-0066, Evidence): the plain
+ratio of export to discharge over the pure discharge slots is 96.9 to 97.7 %,
+and a run's first and last slots, a lag of one slot between the counters and PV
+in the export move it by 0.1 to 0.3 points; the decay weighting by about one
+point, in the direction of the recent days.
+
+**Decision (Lead Agent, for the maintainer's review; it changes no rule of
+ADR-023 decision 7, which stays as decided: an estimate above 100 % is published
+as it is, never capped and never discarded):** a recorded standby power that
+lies more than `DRAIN_PLAUSIBLE_BAND` (50 %) away from the estimate the standby
+machine holds, above or below, is **not a standby statistic of its slot**: the
+slot is unknown for the standby, which is what a slot without the statistic
+already is. The efficiency machine does not count such a slot (ADR-023 decision
+5: no standby value, no measurement) and the loss fit leaves it out (ADR-030
+decision 5: a slot that lacks the standby statistic is unknown). It is the band
+the machine judges an interval by, so a recorded value outside it is one the
+machine could not have held: it moves by at most 5 % of an interval's
+difference, and an interval more than 50 % away is discarded. The rule does not
+look at the counters of the slot, so it selects no slot by its ratio. Without an
+estimate (before the first interval counts), or with one of 0 W, nothing judges
+the statistic. `standby_plausible` (`calculation.py`) is the rule;
+`async_read_efficiency_energy` takes the estimate as `standby_estimate`, and the
+coordinator hands the efficiency update, the efficiency rebuild (the estimate
+the standby rebuild keeps) and, through the standby state, the loss fit the
+estimate it holds. The scoring of the offset percentile (ADR-030 decision 6)
+reads its own standby with its own reference and is not changed.
+
+**Consequences:**
+
+- Slots of the 2.4 days drop out of the efficiency estimates and the loss fit:
+  on the export of 2026-12-21 (28 days) the measured discharge efficiency with
+  the switch on goes from 100.74 % to 95.85 % (41 to 35 counted runs), the
+  loss-fit discharge from 100.0 % (at the bound) to 95.65 %, the charge from
+  96.51 % to 92.96 % measured and from 94.93 % to 92.09 % by the loss fit. The
+  charge was as wrong as the discharge; it had not been above 100 %.
+- A standby that really moves by more than 50 % (a stack added, a firmware
+  change) is not learned by the machine either (Amendment 2026-12-08, first
+  consequence); until the estimate is reset the slots recorded at the old level
+  do not count in the efficiency and the loss fit. After a reset the statistic
+  follows the new estimate.
+- The past of the standby statistic is still not repaired. Rewriting it from the
+  replayed machine would need a per-slot series of the estimate the machine does
+  not keep; it is an open question of TASK-0066.
+
+**Decided by:** Lead Agent, pending the maintainer (TASK-0066, Gate 2)

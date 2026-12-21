@@ -240,6 +240,7 @@ from .calculation import (
     run_feed,
     run_learn_resolution,
     split_eps_readings,
+    standby_plausible,
     trapezoidal_jump_windows,
     trapezoidal_slot_contributions,
     battery_feed,
@@ -3305,6 +3306,7 @@ async def async_read_efficiency_energy(
     *,
     only: Collection[str] | None = None,
     with_standby: bool = True,
+    standby_estimate: float | None = None,
     storage: Storage | None = None,
 ) -> tuple[dict[datetime, dict[str, float]], dict[datetime, float]]:
     """The energy of each configured counter and the standby energy per slot of
@@ -3317,7 +3319,10 @@ async def async_read_efficiency_energy(
     (W) times 5 min. A statistic that does not exist for a slot is absent from the
     result: unknown is never zero. One read for all of them. ``only`` limits the counters
     (the battery machine takes charge and discharge), ``with_standby=False`` leaves the
-    standby statistic unread and the second result empty.
+    standby statistic unread and the second result empty. ``standby_estimate`` is the standby
+    power (W) the standby machine holds: a recorded standby outside its plausible band
+    (``standby_plausible``) is not a standby the machine could have held, so that slot's
+    standby is unknown too (ADR-018 Amendment 2026-12-21).
     """
     roles = efficiency_roles(entry_options)
     counters = [
@@ -3356,7 +3361,9 @@ async def async_read_efficiency_energy(
             if value is None or not start <= slot < end:
                 continue
             if statistic_id == EFFY_STANDBY_POWER_ENTITY_ID:
-                standby[slot] = _slot_kwh(value, standby_unit)
+                watts = value * 1000.0 if standby_unit == "kW" else value
+                if standby_plausible(watts, standby_estimate):
+                    standby[slot] = _slot_kwh(value, standby_unit)
             elif statistic_id in source_of:
                 energy.setdefault(slot, {})[source_of[statistic_id]] = _slot_kwh(
                     value, unit_of[statistic_id]
@@ -3408,6 +3415,7 @@ async def async_update_efficiency(
     window: timedelta = EFFICIENCY_CATCHUP_MAX,
     storage: Storage | None = None,
     noise: Mapping[str, NoiseLevels] | None = None,
+    standby_estimate: float | None = None,
 ) -> RunState:
     """Feed the efficiency machine the slots it has not seen (ADR-023 decisions 3, 9).
 
@@ -3419,7 +3427,9 @@ async def async_update_efficiency(
     without new slots. A slot that lacks a statistic of its activity or of a configured
     counter reaches the machine as a missing slot, never as zero; one that lacks the
     standby statistic reaches it
-    without standby energy and does not count.
+    without standby energy and does not count. A recorded standby outside the plausible band of
+    ``standby_estimate`` (the standby power in W the standby machine holds) is no standby
+    statistic of the slot: the slot does not count (``async_read_efficiency_energy``).
 
     ``noise`` (ADR-030 decision 10, amending ADR-023 decision 4) is the noise levels per PV
     input: with the noise switch on, a PV input is active in the pure-slot test only when its
@@ -3437,7 +3447,7 @@ async def async_update_efficiency(
         hass, entry_options, first, end, storage=storage, noise=noise
     )
     energy, standby = await async_read_efficiency_energy(
-        hass, entry_options, first, end, storage=storage
+        hass, entry_options, first, end, standby_estimate=standby_estimate, storage=storage
     )
     roles = efficiency_roles(entry_options)
     configured = [
@@ -3796,6 +3806,7 @@ async def async_rebuild_efficiency(
     now: datetime,
     storage: Storage | None = None,
     noise: Mapping[str, NoiseLevels] | None = None,
+    standby_estimate: float | None = None,
 ) -> RunState:
     """Replay the efficiency machine from empty over the history window (ADR-023 decision 9).
 
@@ -3803,13 +3814,21 @@ async def async_rebuild_efficiency(
     statistics it rewrote are what the machine reads: a reconfigured system gets values
     at once instead of after weeks. The result is exactly what a first start with this
     window would catch up; the slot job then continues from its ``last_slot``. Slots
-    without a standby statistic do not count and are no failure. ``noise`` is what
-    ``async_update_efficiency`` takes: the rebuild applies the rule of the live feed.
+    without a standby statistic do not count and are no failure. ``noise`` and
+    ``standby_estimate`` are what ``async_update_efficiency`` takes: the rebuild applies the
+    rule of the live feed.
     """
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     return await async_update_efficiency(
-        hass, entry_options, RunState(), now, window=window, storage=storage, noise=noise
+        hass,
+        entry_options,
+        RunState(),
+        now,
+        window=window,
+        storage=storage,
+        noise=noise,
+        standby_estimate=standby_estimate,
     )
 
 
@@ -3902,7 +3921,9 @@ async def async_update_loss(
     below the counter resolution counts too. A slot that ``standby`` discarded as a burst
     (``drain_burst_slots``) does not. A slot that lacks the statistic of a configured counter
     or the standby statistic is unknown and is left out; a PV input without a statistic has no
-    power. The EPS input and the
+    power. A recorded standby outside the plausible band of the standby estimate ``standby``
+    holds (``standby_plausible``) is no standby statistic: the slot is left out too. The EPS
+    input and the
     additional sensors are not read. Nothing is read without a BMS input or without new slots.
     """
     if not loss_enabled(entry_options):
@@ -3919,7 +3940,7 @@ async def async_update_loss(
         return state
     end = last + slot_width
     energy, standby_kwh = await async_read_efficiency_energy(
-        hass, entry_options, first, end, storage=storage
+        hass, entry_options, first, end, standby_estimate=standby.estimate, storage=storage
     )
     pv = await async_read_loss_pv(hass, entry_options, first, end, levels, storage)
     roles = efficiency_roles(entry_options)

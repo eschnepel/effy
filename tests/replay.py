@@ -314,17 +314,21 @@ async def replay_rebuilds(
     config = document["config"]
     summary = _history.run_feed.__globals__["rebuild_summary"]  # in the machines' own module
     noise, reference = await replay_rebuild_inputs(document, cache, ran_at)
+    # what the coordinator hands the efficiency rebuild: the estimate the standby rebuild keeps,
+    # its own or, when its replay counted nothing, the one held before
+    standby_estimate = reference
     rebuilt: dict[str, dict[str, Any]] = {}
     if _history.bms_input_ids(config):
-        rebuilt["standby"] = summary(
-            await _history.async_rebuild_standby(
-                object(), config, ran_at, storage=cache, reference=reference, noise=noise
-            )
+        standby = await _history.async_rebuild_standby(
+            object(), config, ran_at, storage=cache, reference=reference, noise=noise
         )
+        rebuilt["standby"] = summary(standby)
+        if standby.estimate is not None:
+            standby_estimate = standby.estimate
     resolution: dict[str, float] = {}
     if _history.efficiency_enabled(config):
         efficiency = await _history.async_rebuild_efficiency(
-            object(), config, ran_at, storage=cache, noise=noise
+            object(), config, ran_at, storage=cache, noise=noise, standby_estimate=standby_estimate
         )
         rebuilt["efficiency"] = summary(efficiency)
         resolution = dict(efficiency.resolution)  # what the coordinator hands the battery rebuild
