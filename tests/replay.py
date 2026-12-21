@@ -29,11 +29,12 @@ from typing import Any
 import pytest
 
 from tests.support import RaisingStorage
-from tests.test_history_recent_equivalence import _FrozenDatetime, _history
+from tests.test_history_recent_equivalence import _MODULES, _FrozenDatetime, _history
 from tests.test_history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _SLOT = timedelta(minutes=5)
+STANDBY_STATISTIC_ID = "sensor.effy_standby_power"
 
 
 def estimate_soc_states(
@@ -261,6 +262,34 @@ def rebuild_time(document: dict[str, Any]) -> datetime:
     return datetime.fromisoformat(written_at or document["inputs"]["ran_at"])
 
 
+async def replay_rebuild_inputs(
+    document: dict[str, Any], cache: Any, now: datetime
+) -> tuple[dict[str, Any] | None, float | None]:
+    """The noise levels and the standby estimate the rebuilds were given, ``(noise, reference)``.
+
+    An export records them in ``inputs`` (``noise_levels``, ``standby_reference``). One from
+    before that holds neither, and with the switch on its rebuilds depend on both: the levels
+    are then learned again from the cache, as the button did before its run (the learning's
+    reads are in the cache), and the estimate is taken to be the last value of Effy's own
+    standby statistic, the one it held. With the switch off such an export is replayed as it
+    always was: no levels, no estimate."""
+    inputs = document["inputs"]
+    recorded, reference = inputs.get("noise_levels"), inputs.get("standby_reference")
+    if recorded is not None:
+        learned = _MODULES["calculation"].noise_learned_from_data(recorded)
+        return dict(learned.levels), reference
+    config = document["config"]
+    if not _history.pv_noise_deduction_on(config):
+        return None, reference
+    if reference is None:
+        rows = document["cache"]["stats"].get(STANDBY_STATISTIC_ID, {}).get("rows", [])
+        reference = rows[-1]["mean"] if rows else None
+    learned_levels, _complete = await _history.async_learn_noise_levels(
+        object(), config, now, storage=cache, reference=reference
+    )
+    return {k: v for k, v in learned_levels.items() if v is not None}, reference
+
+
 async def replay_rebuilds(
     document: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> dict[str, dict[str, Any]]:
@@ -284,15 +313,18 @@ async def replay_rebuilds(
     )
     config = document["config"]
     summary = _history.run_feed.__globals__["rebuild_summary"]  # in the machines' own module
+    noise, reference = await replay_rebuild_inputs(document, cache, ran_at)
     rebuilt: dict[str, dict[str, Any]] = {}
     if _history.bms_input_ids(config):
         rebuilt["standby"] = summary(
-            await _history.async_rebuild_standby(object(), config, ran_at, storage=cache)
+            await _history.async_rebuild_standby(
+                object(), config, ran_at, storage=cache, reference=reference, noise=noise
+            )
         )
     resolution: dict[str, float] = {}
     if _history.efficiency_enabled(config):
         efficiency = await _history.async_rebuild_efficiency(
-            object(), config, ran_at, storage=cache
+            object(), config, ran_at, storage=cache, noise=noise
         )
         rebuilt["efficiency"] = summary(efficiency)
         resolution = dict(efficiency.resolution)  # what the coordinator hands the battery rebuild

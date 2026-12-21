@@ -3315,6 +3315,27 @@ class TestTheDebugExportOfTheButton(_BatteryBase):
         }
 
     @pytest.mark.asyncio
+    async def test_the_file_records_the_levels_and_the_standby_estimate_the_rebuilds_took(
+        self, tmp_path: Any
+    ) -> None:
+        import effy.debug_export as debug_export
+
+        coord = self._battery_coordinator()
+        coord._entry.options["debug_export"] = True
+        coord._hass.config.directory = str(tmp_path)
+        # the button relearns the levels before the run: what the file holds is what it learned
+        _noise_return[0] = ({"sensor.pv": _calc_mod.NoiseLevels(gate=5.0, offset=2.0)}, True)
+        assert coord._standby_state is not None
+        coord._standby_state = replace(coord._standby_state, estimate=3.5)
+        await coord.async_recalculate_history_and_report()
+        [path] = (tmp_path / "effy_debug").glob("effy-export-*.json")
+        inputs = debug_export.loads(path.read_bytes())["inputs"]
+        # the held estimate, not the 7.0 the rebuild then left
+        assert inputs["standby_reference"] == 3.5 == _rebuild_standby_references[-1]
+        assert inputs["noise_levels"] == _calc_mod.noise_learned_to_data(coord._noise)
+        assert inputs["noise_levels"]["levels"]["sensor.pv"]["gate"] == 5.0
+
+    @pytest.mark.asyncio
     async def test_the_cache_is_cleared_before_and_dumped_with_the_lock_held(
         self, tmp_path: Any
     ) -> None:

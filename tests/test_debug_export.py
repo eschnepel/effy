@@ -125,6 +125,22 @@ class TestTheFile:
             "sensor.pv": ["2026-11-01T12:00:07.123456+00:00", "100.5"]
         }
 
+    def test_the_levels_and_the_standby_estimate_the_rebuilds_took_are_recorded(self) -> None:
+        record = _record()
+        record.noise_levels = {"discovered": "2026-11-03", "complete": True, "levels": {}}
+        record.standby_reference = 1.8
+        inputs = debug_export.loads(_encode(record=record)[0])["inputs"]
+        assert inputs["noise_levels"] == {
+            "discovered": "2026-11-03",
+            "complete": True,
+            "levels": {},
+        }
+        assert inputs["standby_reference"] == 1.8
+
+    def test_a_record_that_noted_neither_writes_them_as_null(self) -> None:
+        inputs = debug_export.loads(_encode()[0])["inputs"]
+        assert inputs["noise_levels"] is None and inputs["standby_reference"] is None
+
     def test_datetimes_are_utc_with_their_offset_and_keep_their_microseconds(self) -> None:
         paris = timezone(timedelta(hours=2))
         record = _record(ran_at=datetime(2026, 11, 3, 14, 0, 7, 123456, tzinfo=paris))

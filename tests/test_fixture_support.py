@@ -5,6 +5,7 @@ fixture that disagrees with the replay is caught, and one marked ``FAIL`` is req
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from tests.fixture_support import (
     fixture_files,
     with_rebuilds,
 )
-from tests.replay import debug_export
+from tests.replay import debug_export, replay_rebuild_inputs
 from tests.test_debug_export_fixtures import check_fixture
 
 CURATED = Path(__file__).resolve().parent / "fixtures" / "debug_export" / "curated"
@@ -166,3 +167,30 @@ class TestTheRunner:
 
         with pytest.raises(AssertionError, match="marked FAIL"):
             await check_fixture(self._copy(tmp_path, mark), monkeypatch, tmp_path / "gen")
+
+
+class TestTheRebuildInputs:
+    """What the rebuilds of a replay are given besides the cache (``replay_rebuild_inputs``)."""
+
+    @staticmethod
+    def _document(**inputs: Any) -> dict[str, Any]:
+        return {"config": {"pv_noise_deduction": True}, "inputs": inputs, "cache": {"stats": {}}}
+
+    @pytest.mark.asyncio
+    async def test_the_levels_and_the_estimate_the_export_recorded_are_used_as_they_are(
+        self,
+    ) -> None:
+        recorded = {"levels": {"sensor.pv": {"gate": 17.0, "offset": 12.5}}}
+        document = self._document(noise_levels=recorded, standby_reference=1.8)
+        noise, reference = await replay_rebuild_inputs(document, object(), datetime.now())
+        assert reference == 1.8
+        assert noise is not None and (noise["sensor.pv"].gate, noise["sensor.pv"].offset) == (
+            17.0,
+            12.5,
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_old_export_with_the_switch_off_is_replayed_without_either(self) -> None:
+        document = self._document()
+        document["config"] = {}
+        assert await replay_rebuild_inputs(document, object(), datetime.now()) == (None, None)
