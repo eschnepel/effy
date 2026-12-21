@@ -1425,6 +1425,13 @@ class EffyCoordinator:
         for cb in list(self._standby_subscribers):
             cb(new_state)
 
+    def _standby_estimate(self) -> float | None:
+        """The standby power (W) the standby machine holds, ``None`` before it has one: the
+        efficiency machine and the loss fit take no recorded standby outside its plausible band
+        (``standby_plausible``)."""
+        state = self._standby_state
+        return state.estimate if state is not None else None
+
     async def _async_update_efficiency(self, now: datetime) -> None:
         """Feed the efficiency machine and tell its sensors (ADR-023).
 
@@ -1445,6 +1452,7 @@ class EffyCoordinator:
                 now,
                 storage=self._storage,
                 noise=self._noise.levels,
+                standby_estimate=self._standby_estimate(),
             )
         except asyncio.CancelledError:
             raise
@@ -2135,6 +2143,7 @@ class EffyCoordinator:
                 self._now(),
                 storage=self._storage,
                 noise=self._noise.levels,
+                standby_estimate=self._standby_estimate(),
             )
         except asyncio.CancelledError:
             raise

@@ -898,8 +898,16 @@ burst replay): 4,748 stage 1 and 650 stage 2 slots. Stage 1: grid import 0.952,
 discharge, charge and export 1.000 (at their bound), every `c` 0. Charge
 efficiency 95.2 % and discharge efficiency 100.0 % (measured in the pure runs of
 the same replay: 97.0 % and 102.2 %; the human's objection to values above 100 %
-is met: the loss fit is bounded). Stage 2 offsets (learned → fitted, W): string
-1 12.50 → 17.0 (at the gate), string 2 12.15 → 0.0 (at 0), string 3 7.89 → 7.89,
+is met: the loss fit is bounded). *Corrected 2026-12-21 (TASK-0066, ADR-018
+Amendment 2026-12-21): the discharge factor sat at its bound because the standby
+statistic of those exports holds a burst (233 W, 2026-12-06 to 2026-12-09) the
+standby machine would not hold; the figures above are those of the statistic
+believed. With a recorded standby outside the 50 % band of the held estimate
+left out (the fixture of the 28 days: 3,833 stage 1 and 591 stage 2 slots) the
+discharge factor is 0.9565 (interval 0.946 to 0.970), grid import 0.9209, charge
+and export 1.000, charge efficiency 92.1 % and discharge efficiency 95.65 %,
+measured 92.96 % and 95.85 %.* Stage 2 offsets (learned → fitted, W): string 1
+12.50 → 17.0 (at the gate), string 2 12.15 → 0.0 (at 0), string 3 7.89 → 7.89,
 string 4 7.71 → 7.71 (one slot, not identified). The strings 1 and 2 move in
 opposite directions because they are active together and the data tell mostly
 their sum, so the intervals are wide ([8.5, 17.0] and [0.0, 7.1]) and the

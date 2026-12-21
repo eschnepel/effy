@@ -190,6 +190,22 @@ class TestFeed:
         del storage.rows[STANDBY_ID][gone[1]]
         _same(await _update(storage), _oracle(FIRST, SETTLED, frozenset(gone)))
 
+    async def test_a_slot_with_a_standby_far_from_the_estimate_is_unknown_not_a_standby(
+        self,
+    ) -> None:
+        # a statistic an earlier Effy left (a counted burst: 233 W where 2 W is held) is no
+        # measurement of the slot; without an estimate nothing judges it (ADR-018 Amendment
+        # 2026-12-21)
+        storage = _storage()
+        stale = [FIRST + n * SLOT for n in (3, 4, 5, 20)]
+        for slot in stale:
+            storage.add_row(STANDBY_ID, slot, 233.0)
+        judged = await _update(storage, standby=_calc.DrainState(estimate=STANDBY_W))
+        _same(judged, _oracle(FIRST, SETTLED, frozenset(stale)))
+        believed = await _update(storage)
+        assert believed.gross == pytest.approx(_oracle(FIRST, SETTLED).gross, rel=1e-9)
+        assert believed.moment != judged.moment
+
     async def test_the_eps_input_and_the_additional_sensors_are_not_read(self) -> None:
         options = {**OPTIONS, "eps_sensor": "sensor.eps", "additional_sensors": ["sensor.extra"]}
         storage = _storage()

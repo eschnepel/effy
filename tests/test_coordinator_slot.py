@@ -197,6 +197,9 @@ _deltas_return: list[_Delta | None] = [{}]
 _delta_skip_seen: list[tuple[str, frozenset[str]]] = []
 # The noise levels (ADR-030 decision 8) each recalculation of the coordinator was given.
 _noise_seen: list[tuple[str, Any]] = []
+# The standby estimate (W) the efficiency update and rebuild were given (ADR-018 Amendment
+# 2026-12-21).
+_standby_estimates_seen: list[tuple[str, Any]] = []
 
 
 async def _fake_async_recalculate_recent(
@@ -355,10 +358,12 @@ async def _fake_async_update_efficiency(
     now: datetime,
     storage: Any = None,
     noise: Any = None,
+    standby_estimate: Any = None,
 ) -> Any:
     """Records the call and whether the lock was held; returns a state that moved on."""
     _storage_seen.append(("update_efficiency", storage))
     _noise_seen.append(("update_efficiency", noise))
+    _standby_estimates_seen.append(("update_efficiency", standby_estimate))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _efficiency_calls.append((entry_options, state, now, lock_held))
     if _job_hook[0] is not None:
@@ -377,10 +382,16 @@ _rebuild_raise_next: list[bool] = [False]
 
 
 async def _fake_async_rebuild_efficiency(
-    hass: Any, entry_options: Any, now: datetime, storage: Any = None, noise: Any = None
+    hass: Any,
+    entry_options: Any,
+    now: datetime,
+    storage: Any = None,
+    noise: Any = None,
+    standby_estimate: Any = None,
 ) -> Any:
     _storage_seen.append(("rebuild_efficiency", storage))
     _noise_seen.append(("rebuild_efficiency", noise))
+    _standby_estimates_seen.append(("rebuild_efficiency", standby_estimate))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _rebuild_calls.append((entry_options, now, lock_held))
     if _job_hook[0] is not None:
@@ -1326,6 +1337,7 @@ def _reset_slot_job_fakes() -> None:
     _history_full_calls.clear()
     _delta_skip_seen.clear()
     _noise_seen.clear()
+    _standby_estimates_seen.clear()
     _deltas_return[0] = {}
     _delta_flow.clear()
     _delta_lock.clear()
@@ -2082,6 +2094,12 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
         assert state.last_slot is None
         assert coord.efficiency_state is not None
         assert coord.efficiency_state.last_slot == _ts(12, 0, 10)
+
+    @pytest.mark.asyncio
+    async def test_the_efficiency_update_is_given_the_standby_estimate_just_updated(self) -> None:
+        coord = self._eff_coordinator()
+        await self._job(coord, _ts(12, 0, 10))
+        assert _standby_estimates_seen == [("update_efficiency", 12.0)]
 
     @pytest.mark.asyncio
     async def test_the_next_job_continues_from_the_state_of_the_last(self) -> None:
@@ -3578,6 +3596,17 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         self._full_result()
         await coord.async_recalculate_history_and_report()
         assert _rebuild_standby_references == [1.8]
+
+    @pytest.mark.asyncio
+    async def test_the_efficiency_rebuild_is_given_the_estimate_the_standby_rebuild_keeps(
+        self,
+    ) -> None:
+        coord = self._battery_coordinator()
+        coord._standby_state = _calc_mod.DrainState(estimate=1.8, count=3)
+        _rebuild_standby_empty_next[0] = True  # the replay counts nothing: the held estimate stays
+        self._full_result()
+        await coord.async_recalculate_history_and_report()
+        assert ("rebuild_efficiency", 1.8) in _standby_estimates_seen
 
     @pytest.mark.asyncio
     async def test_a_replay_that_counts_nothing_leaves_no_estimate_without_an_earlier_one(

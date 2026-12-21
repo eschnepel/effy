@@ -1,4 +1,4 @@
-"""The export of 2026-12-21 replayed through the real code (ADR-030, TASK-0053 to TASK-0065).
+"""The export of 2026-12-21 replayed through the real code (ADR-030, TASK-0053 to TASK-0066).
 
 28 days of the real system (four PV strings, a BMS with grid import, charge, discharge and grid
 export counters, December, the switch on). Everything is computed once per module from the
@@ -7,6 +7,8 @@ and each test pins one figure of it. The fixture records the levels and the stan
 rebuilds took in ``inputs``; this one, exported before they were recorded, has neither, so the
 levels are learned again from the cache and the estimate is that of Effy's own standby statistic
 (``tests/replay.py::replay_rebuild_inputs``). The first tests show both reproduce the export.
+Its standby statistic holds a burst (``TestTheStandbyStatisticOfABurst``): the figures are those
+with it judged against the held estimate; the ones the export recorded are pinned next to them.
 """
 
 from __future__ import annotations
@@ -69,6 +71,10 @@ class Computed:
     levels: dict[str, Any] = field(default_factory=dict)
     reference: float | None = None
     standby: dict[bool, Any] = field(default_factory=dict)  # by the switch
+    kept: dict[bool, Any] = field(default_factory=dict)  # the same with the held estimate kept
+    believed: dict[bool, Any] = field(default_factory=dict)  # efficiency, every standby believed
+    believed_loss: Any = None
+    believed_pinned: Any = None
     efficiency: dict[bool, Any] = field(default_factory=dict)
     pure: dict[bool, dict[str, tuple[int, int]]] = field(default_factory=dict)
     loss: Any = None
@@ -85,7 +91,11 @@ def _config(switch: bool) -> dict[str, Any]:
 
 
 async def _pure_slots(
-    cache: Any, config: dict[str, Any], levels: dict[str, Any], switch: bool
+    cache: Any,
+    config: dict[str, Any],
+    levels: dict[str, Any],
+    switch: bool,
+    standby_estimate: float | None = None,
 ) -> dict[str, tuple[int, int]]:
     """``{kind: (pure slots, pure slots that count)}`` over every slot of the window, through
     the activity reader and the efficiency machine's own rule: a slot counts when it has a
@@ -97,7 +107,7 @@ async def _pure_slots(
         object(), config, start, end, storage=cache, noise=levels if switch else None
     )
     energy, standby = await _history.async_read_efficiency_energy(
-        object(), config, start, end, storage=cache
+        object(), config, start, end, standby_estimate=standby_estimate, storage=cache
     )
     roles = _history.efficiency_roles(config)
     configured = [roles.grid_import, roles.discharge, roles.charge, roles.grid_export]
@@ -152,27 +162,53 @@ async def _compute(mp: pytest.MonkeyPatch) -> Computed:
     out.levels = levels
     for switch in (False, True):
         config = _config(switch)
-        out.standby[switch] = await timed(
+        replayed = await timed(
             f"standby_{switch}",
             _history.async_rebuild_standby(
                 object(), config, ran_at, storage=cache, reference=out.reference, noise=levels
             ),
         )
+        out.standby[switch] = replayed
+        # the coordinator keeps the held estimate when the replay counted nothing, and hands that
+        # one on (ADR-018 Amendment 2026-12-21)
+        kept = _calc.drain_keep_estimate(replayed, _history.DrainState(estimate=out.reference))
+        out.kept[switch] = kept
         out.efficiency[switch] = await timed(
             f"efficiency_{switch}",
+            _history.async_rebuild_efficiency(
+                object(),
+                config,
+                ran_at,
+                storage=cache,
+                noise=levels,
+                standby_estimate=kept.estimate,
+            ),
+        )
+        # the same believing every recorded standby, which is what the export's run did
+        out.believed[switch] = await timed(
+            f"believed_{switch}",
             _history.async_rebuild_efficiency(
                 object(), config, ran_at, storage=cache, noise=levels
             ),
         )
-        out.pure[switch] = await timed(f"pure_{switch}", _pure_slots(cache, config, levels, switch))
+        out.pure[switch] = await timed(
+            f"pure_{switch}", _pure_slots(cache, config, levels, switch, kept.estimate)
+        )
     config = _config(True)
     out.loss = await timed(
         "loss",
+        _history.async_rebuild_loss(
+            object(), config, ran_at, out.kept[True], levels, storage=cache
+        ),
+    )
+    out.believed_loss = await timed(
+        "believed_loss",
         _history.async_rebuild_loss(
             object(), config, ran_at, out.standby[True], levels, storage=cache
         ),
     )
     out.pinned = _calc.loss_pinned_fit(out.loss)
+    out.believed_pinned = _calc.loss_pinned_fit(out.believed_loss)
     scales = await _history.async_read_pv_scales(object(), config, storage=cache)
     out.published = await timed(
         "loss_published",
@@ -246,6 +282,9 @@ class TestTheExportAsWritten:
         summary = _history.run_feed.__globals__["rebuild_summary"]
         stored = _document()["result"]["rebuilds"]
         assert compare_values(stored["standby"], summary(computed.standby[True])) == []
+        # the stored efficiency was regenerated with the standby judged (ADR-018 Amendment
+        # 2026-12-21); what the export first recorded is pinned in
+        # ``TestTheStandbyStatisticOfABurst``
         assert compare_values(stored["efficiency"], summary(computed.efficiency[True])) == []
 
     def test_the_history_recalculation_reproduces_every_row_it_wrote(self) -> None:
@@ -298,10 +337,10 @@ class TestThePureSlots:
     great deal."""
 
     def test_with_the_switch_off(self) -> None:
-        assert _computed().pure[False] == {"charging": (1044, 957), "discharging": (995, 876)}
+        assert _computed().pure[False] == {"charging": (1044, 897), "discharging": (995, 842)}
 
     def test_with_the_switch_on_discharging_has_more_than_twice_as_many(self) -> None:
-        assert _computed().pure[True] == {"charging": (1111, 1024), "discharging": (2424, 2153)}
+        assert _computed().pure[True] == {"charging": (1111, 964), "discharging": (2424, 2099)}
 
     def test_the_standby_machine_counts_no_interval_against_the_held_estimate(self) -> None:
         for switch in (False, True):
@@ -319,19 +358,23 @@ class TestTheLossFit:
 
     def test_stage_1_has_seven_times_the_slots_of_stage_2_in_december(self) -> None:
         attributes = _computed().published.attributes
-        assert (attributes["stage_1_slots"], attributes["stage_2_slots"]) == (4362, 598)
+        assert (attributes["stage_1_slots"], attributes["stage_2_slots"]) == (3833, 591)
         assert attributes["stage_2_pinned"] == sorted([GRID_IMPORT, DISCHARGE, CHARGE, GRID_EXPORT])
         assert _computed().loss.pv_inputs == tuple(PV)
 
     def test_stage_1_factors_of_the_four_counters(self) -> None:
         inputs, outputs = self._inputs(), _computed().published.attributes["outputs"]
-        assert inputs[GRID_IMPORT]["a"] == pytest.approx(0.9493, abs=1e-3)
-        assert inputs[GRID_IMPORT]["a_interval"] == pytest.approx([0.9213, 0.9846], abs=0.01)
-        assert inputs[GRID_IMPORT]["slots"] == 1788
-        assert inputs[DISCHARGE]["a"] == 1.0 and inputs[DISCHARGE]["a_at_bound"]
-        assert inputs[DISCHARGE]["slots"] == 3674
-        assert outputs[CHARGE]["a"] == 1.0 and outputs[CHARGE]["slots"] == 1889
-        assert outputs[GRID_EXPORT]["a"] == 1.0 and outputs[GRID_EXPORT]["slots"] == 2593
+        assert inputs[GRID_IMPORT]["a"] == pytest.approx(0.9209, abs=1e-3)
+        assert inputs[GRID_IMPORT]["a_interval"] == pytest.approx([0.914, 0.9246], abs=0.01)
+        assert inputs[GRID_IMPORT]["slots"] == 1602
+        assert inputs[DISCHARGE]["a"] == pytest.approx(0.9565, abs=1e-3)
+        assert not inputs[DISCHARGE]["a_at_bound"]
+        assert inputs[DISCHARGE]["a_interval"] == pytest.approx([0.946, 0.9702], abs=0.01)
+        assert inputs[DISCHARGE]["slots"] == 3242
+        # only the product of an input's and an output's factor is identified: the solver puts
+        # it on the input, so the outputs sit at their bound (Amendment 2026-12-21)
+        assert outputs[CHARGE]["a"] == 1.0 and outputs[CHARGE]["slots"] == 1681
+        assert outputs[GRID_EXPORT]["a"] == 1.0 and outputs[GRID_EXPORT]["slots"] == 2243
         for element in (GRID_IMPORT, DISCHARGE):
             assert inputs[element]["c"] == 0.0 and inputs[element]["c_at_bound"]
             assert inputs[element]["stage"] == 1
@@ -339,12 +382,12 @@ class TestTheLossFit:
     def test_stage_2_factors_per_pv_string_and_how_few_slots_the_last_two_rest_on(self) -> None:
         inputs = self._inputs()
         assert [(inputs[pv]["stage"], inputs[pv]["slots"]) for pv in PV] == [
-            (2, 509),
-            (2, 592),
+            (2, 506),
+            (2, 585),
             (2, 83),
             (2, 1),
         ]
-        assert [inputs[pv]["a"] for pv in PV] == pytest.approx([0.6879, 1.0, 0.8126, 0.0], abs=1e-3)
+        assert [inputs[pv]["a"] for pv in PV] == pytest.approx([0.8118, 1.0, 0.9362, 0.0], abs=1e-3)
         assert [inputs[pv]["a_at_bound"] for pv in PV] == [False, True, False, True]
         assert inputs[PV[2]]["a_interval"] == [0.0, 1.0]  # nothing is known of string 3's factor
         assert all("c" not in inputs[pv] for pv in PV)
@@ -352,15 +395,10 @@ class TestTheLossFit:
     def test_the_fitted_offsets_next_to_the_learned_ones(self) -> None:
         inputs = self._inputs()
         fitted = [inputs[pv]["noise_offset_fitted"] for pv in PV]
-        assert fitted == pytest.approx([15.9694, 0.0, 3.8676, 7.4734], abs=1e-3)
+        assert fitted == pytest.approx([14.3685, 4.7493, 5.5815, 7.4734], abs=1e-3)
         learned = [inputs[pv]["noise_level_offset"] for pv in PV]
         assert learned == pytest.approx([12.5513, 12.1554, 7.7618, 7.4734], abs=1e-3)
-        assert [inputs[pv]["noise_offset_fitted_at_bound"] for pv in PV] == [
-            False,
-            True,
-            False,
-            False,
-        ]
+        assert [inputs[pv]["noise_offset_fitted_at_bound"] for pv in PV] == [False] * 4
         # string 4's single slot gives no information: its fitted offset is its learned one
         assert inputs[PV[3]]["noise_offset_fitted_interval"] == [fitted[3], fitted[3]]
 
@@ -386,33 +424,86 @@ class TestTheEfficiencies:
     def test_the_measured_efficiencies_with_the_switch_off_and_on(self) -> None:
         summary = _history.run_feed.__globals__["rebuild_summary"]
         off, on = summary(_computed().efficiency[False]), summary(_computed().efficiency[True])
-        assert (off["charging_percent"], off["charging_counted_runs"]) == (96.625464, 63)
-        assert (off["discharging_percent"], off["discharging_counted_runs"]) == (101.791945, 24)
-        assert (on["charging_percent"], on["charging_counted_runs"]) == (96.507769, 64)
-        assert (on["discharging_percent"], on["discharging_counted_runs"]) == (100.741105, 41)
-        assert on["discharging_counted_kwh"] == pytest.approx(23.9185, abs=1e-3)
+        assert (off["charging_percent"], off["charging_counted_runs"]) == (93.021173, 58)
+        assert (off["discharging_percent"], off["discharging_counted_runs"]) == (96.992863, 20)
+        assert (on["charging_percent"], on["charging_counted_runs"]) == (92.961393, 59)
+        assert (on["discharging_percent"], on["discharging_counted_runs"]) == (95.849768, 35)
+        assert on["discharging_counted_kwh"] == pytest.approx(22.0480, abs=1e-3)
 
     def test_with_the_switch_on_the_charge_is_the_product_of_the_stage_1_factors(self) -> None:
         reading = self._reading("charging", switch=True)
         assert reading.basis == "loss_fit"
-        assert reading.factors == pytest.approx({GRID_IMPORT: 0.94927, CHARGE: 1.0}, abs=1e-4)
-        assert reading.value == pytest.approx(0.94927, abs=1e-4)
-        assert reading.measured == pytest.approx(0.965078, abs=1e-5)
-        assert reading.slots == 1788
+        assert reading.factors == pytest.approx({GRID_IMPORT: 0.92089, CHARGE: 1.0}, abs=1e-4)
+        assert reading.value == pytest.approx(0.92089, abs=1e-4)
+        assert reading.measured == pytest.approx(0.929614, abs=1e-5)
+        assert reading.slots == 1602
 
-    def test_the_discharge_by_the_loss_fit_is_exactly_100_percent_at_the_bound(self) -> None:
-        # both factors sit at their upper bound 1.0 and the measurement says more than 100 %:
-        # the fit cannot show a gain, the measurement cannot be right (see the findings)
+    def test_the_discharge_by_the_loss_fit_is_below_100_percent_and_off_the_bound(self) -> None:
         reading = self._reading("discharging", switch=True)
-        assert (reading.basis, reading.value) == ("loss_fit", 1.0)
-        assert reading.measured == pytest.approx(1.00741, abs=1e-4)
-        assert reading.slots == 2593
+        assert reading.basis == "loss_fit"
+        assert reading.factors == pytest.approx({DISCHARGE: 0.95648, GRID_EXPORT: 1.0}, abs=1e-4)
+        assert reading.value == pytest.approx(0.956476, abs=1e-5)
+        assert reading.measured == pytest.approx(0.958498, abs=1e-5)
+        assert reading.slots == 2243
 
     def test_with_the_switch_off_the_measurement_stays(self) -> None:
-        for kind, measured in (("charging", 0.966255), ("discharging", 1.017919)):
+        for kind, measured in (("charging", 0.930212), ("discharging", 0.969929)):
             reading = self._reading(kind, switch=False)
             assert reading.basis == "measured"
             assert reading.value == pytest.approx(measured, abs=1e-5)
+
+
+class TestTheStandbyStatisticOfABurst:
+    """Why the discharge efficiency was above 100 % (ADR-018 Amendment 2026-12-21): from the
+    export's 2.4 days after a heating burst the recorded standby is 233 W where the machine
+    holds 1.8 W (the Effy of that day counted the burst: ADR-018 Amendment 2026-12-08). Believed,
+    it nets most of a low-power slot's discharge away; judged against the held estimate, the
+    slots are left out."""
+
+    def test_the_recorded_standby_sits_at_233_w_for_715_slots_against_a_held_1_8_w(self) -> None:
+        rows = _document()["cache"]["stats"][STANDBY]["rows"]
+        burst = [row for row in rows if row["mean"] > 5.0]
+        assert len(burst) == 715
+        assert (burst[0]["start"], burst[-1]["start"]) == (
+            "2026-02-28T19:25:00+00:00",
+            "2026-03-03T06:55:00+00:00",
+        )
+        assert sum(row["mean"] == 233.0 for row in burst) == 679
+        assert _computed().kept[True].estimate == 1.8
+
+    def test_believing_it_gives_what_the_export_first_recorded_and_more_than_100_percent(
+        self,
+    ) -> None:
+        # the fixture's stored rebuilds were regenerated with the standby judged; the figures
+        # the live run of 2026-12-21 recorded were 100.741105 % (41 runs, 23.9185 kWh)
+        summary = _history.run_feed.__globals__["rebuild_summary"]
+        believed = summary(_computed().believed[True])
+        assert (believed["discharging_percent"], believed["discharging_counted_runs"]) == (
+            100.741105,
+            41,
+        )
+        assert believed["discharging_counted_kwh"] == pytest.approx(23.9185, abs=1e-3)
+        off = summary(_computed().believed[False])
+        assert (off["charging_percent"], off["discharging_percent"]) == (96.625464, 101.791945)
+
+    def test_believing_it_pins_the_loss_fit_of_the_discharge_at_its_bound(self) -> None:
+        run = _computed().believed[True]
+        reading = _calc.efficiency_reading(
+            run.discharge, _computed().believed_pinned, (DISCHARGE, GRID_EXPORT), True
+        )
+        assert (reading.basis, reading.value) == ("loss_fit", 1.0)
+        assert reading.measured == pytest.approx(1.00741, abs=1e-4)
+        assert reading.factors == {DISCHARGE: 1.0, GRID_EXPORT: 1.0}
+        charge = _calc.efficiency_reading(
+            run.charge, _computed().believed_pinned, (GRID_IMPORT, CHARGE), True
+        )
+        assert charge.value == pytest.approx(0.94927, abs=1e-4)
+
+    def test_judged_the_slots_of_the_burst_are_left_out_and_nothing_else(self) -> None:
+        judged, believed = _computed().efficiency[True], _computed().believed[True]
+        assert judged.discharge.counted_kwh < believed.discharge.counted_kwh
+        assert judged.charge.counted_kwh < believed.charge.counted_kwh
+        assert judged.first_slot == believed.first_slot
 
 
 class TestTheOffsetScoring:
