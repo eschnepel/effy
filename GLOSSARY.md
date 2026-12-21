@@ -107,9 +107,26 @@ the loss. _Avoid_: Standby drain, idle (for the battery system)
 that passes its stage (`aᵢ ≤ 1` for an input, `a_o ≤ 1` for an output); `1 − a`
 is the proportional loss of that stage. A diagnostic, never applied to a value.
 
-**Constant loss**: In the loss fit, the power `cᵢ ≥ 0` (or `c_o ≥ 0`) an input
-or output loses in every slot in which it is active, whatever it carries. A
-diagnostic, never applied to a value.
+**Constant loss**: In the loss fit, the power `cᵢ ≥ 0` (or `c_o ≥ 0`) a
+**non-PV** input or output (grid import, discharge, charge, export) loses in
+every slot in which it is active, whatever it carries. A PV input has none: its
+noise offset takes its place (ADR-030 Amendment 2026-12-21). A diagnostic, never
+applied to a value.
+
+**PV contribution**: A slot has a PV contribution when at least one PV input is
+above 0 W in it after the noise cut-off, that is, its noise-deducted value is
+above 0 (an input without noise levels: its reading). The same rule with the
+switch off.
+
+**Stage 1 / stage 2** (of the loss fit): Stage 1 fits the loss factors and
+constant losses of the non-PV ports on the slots without a PV contribution;
+stage 2 fits the PV inputs on the slots with one, with the stage 1 values
+**pinned** (held fixed as known constants). A port that stage 1 has no fit for
+is not pinned and is fitted in stage 2.
+
+**Fitted noise offset**: The noise offset of a PV input that stage 2 of the loss
+fit finds fits its slots best, between 0 and the input's noise level gate. A
+recommendation published next to the learned noise level offset, never applied.
 
 **Virtual output**: The standby power of a slot, taken as an output of the loss
 fit's balance without a factor, so that the constant losses measure only what
@@ -145,7 +162,11 @@ slots of a pure run are counted.
 
 **Charge efficiency**: The charge counter's energy divided by the grid import
 counter's energy less standby energy, measured in pure runs of charge slots.
-_Avoid_: Grid-to-battery efficiency
+With the PV noise switch on it is instead the grid import counter's loss factor
+times the charge counter's loss factor from stage 1 of the loss fit (the energy
+path without PV; constant losses and standby not part of it), and the pure-run
+value only where stage 1 has no fit for them. _Avoid_: Grid-to-battery
+efficiency
 
 **State of charge**: The battery's charge level in percent, as the BMS reports
 it. _Avoid_: SoC level
@@ -193,10 +214,14 @@ of charge. Standby power plays no part in it.
 
 **Discharge efficiency**: The grid export counter's energy divided by the
 discharge counter's energy less standby energy, measured in pure runs of
-discharge slots. _Avoid_: Battery-to-grid efficiency
+discharge slots. With the PV noise switch on it is instead the discharge
+counter's loss factor times the grid export counter's loss factor from stage 1
+of the loss fit, as for the charge efficiency. _Avoid_: Battery-to-grid
+efficiency
 
 **Roundtrip efficiency**: The product of charge, battery and discharge
-efficiency. _Avoid_: BMS efficiency
+efficiency (with the switch on, the charge and discharge values of the loss
+fit). _Avoid_: BMS efficiency
 
 ### Series Effy writes
 

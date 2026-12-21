@@ -248,7 +248,7 @@ class TestTheDocuments:
         entry = summary[summary.index("- **ADR-030 (Accepted") :]
         entry = " ".join(entry[: entry.index("\n- **ADR-029")].split())
         for needle in (
-            "amended 2026-12-17, 2026-12-18, 2026-12-19 and 2026-12-20",
+            "amended 2026-12-17, 2026-12-18, 2026-12-19, 2026-12-20 and 2026-12-21",
             "noise level gate",
             "off by default",
             "`noise_offset_score`",

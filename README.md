@@ -691,12 +691,26 @@ estimate fades: every kWh of gross input multiplies what was counted before by
 as it is, and usually means the standby is over- or underestimated.
 
 Both sensors are **unavailable** (not unknown) until their first measurement and
-until the standby power sensor has its first value. Their attributes are
-`last_counted_value` (the last counted slot on its own, in %),
-`last_counted_end`, `counted_kwh` (gross input counted since the estimate
+until the standby power sensor has its first value. Their attributes are `basis`
+(`measured`, see below), `last_counted_value` (the last counted slot on its own,
+in %), `last_counted_end`, `counted_kwh` (gross input counted since the estimate
 began), `counted_runs` (pure runs that counted at least one slot),
 `first_processed_slot` (the first slot the estimate was evaluated from since it
 began, kept across restarts) and `last_processed_slot`.
+
+**With the switch "Deduct the PV noise" on** (ADR-030 Amendment 2026-12-21) the
+two sensors show the efficiency of the energy path *without PV* as the loss fit
+measures it, not the pure-run ratio: the charge efficiency is the loss factor of
+the grid import times that of the charge counter, the discharge efficiency that
+of the discharge counter times that of the grid export, both from stage 1 of the
+loss fit (the slots without PV; see "Loss fit"). The constant losses and the
+standby are not part of it: they are shown on the loss fit sensor. The loss fit
+is bounded, so these values never exceed 100 %. The attribute `basis` says which
+one you see: `loss_fit`, with `measured_value` (the pure-run estimate, for
+comparison), `loss_factors` (the two factors by entity ID) and `loss_fit_slots`
+(the fewest slots one of them rests on), or `measured` while stage 1 has no fit
+for a counter of the path (the pure-run value stays then). The sensor is
+available as soon as either has a value. With the switch off nothing changes.
 
 Because a counter that does not tick is redistributed backwards over up to two
 hours when it next ticks, the idle counters of a short charge or discharge show
@@ -740,8 +754,11 @@ went down or has no data) or that a gap or a missing SoC interrupts is not
 counted. A state of the SoC sensor or of a counter that is not a number and
 lasts at most 5 minutes is ignored: the value before it holds. When charge,
 battery and discharge efficiencies all exist, Effy also creates
-`sensor.effy_roundtrip_efficiency`, the product of those three published values;
-it is unavailable whenever any component is unavailable, and its
+`sensor.effy_roundtrip_efficiency`, the product of those three published values
+(with the switch on, the charge and discharge values of the loss fit, as above;
+the attributes `charge_basis` and `discharge_basis` say which basis each has,
+`measured` or `loss_fit`; the battery efficiency is always measured); it is
+unavailable whenever any component is unavailable, and its
 `first_processed_slot` is the later of the first slots of the run and battery
 estimates, from where all three factors are covered. Both sensors are percent
 measurements recorded by Home Assistant with `mean`, `min` and `max`, and both
@@ -829,27 +846,57 @@ with.
 With a BMS input configured, Effy creates the diagnostic sensor
 `sensor.effy_loss_fit` ("Loss fit"), so that the numbers of ADR-030 can be
 judged on the live system. Effy measures a loss factor `a` (at most 1) and a
-constant loss `c` (at least 0) for every PV string, the grid import and the
-discharge, and a loss factor `a` for the charge and the export, from the balance
-of every slot with the standby power as the system's own consumption. The fit is
-only measured: it is applied to no value. It is bounded to what is physically
-possible; the unconstrained fit is never shown.
+constant loss `c` (at least 0) for the grid import and the discharge, and a loss
+factor `a` for the charge and the export, from the balance of every slot with
+the standby power as the system's own consumption, and a loss factor `a` and a
+noise offset for every PV string. The fit is only measured: it is applied to no
+value. It is bounded to what is physically possible; the unconstrained fit is
+never shown.
+
+*Two stages* (ADR-030 Amendment 2026-12-21). A slot in which every PV string is
+0 after the noise cut-off (the noise-deducted value, with the switch on or off)
+is a **stage 1** slot; a slot in which at least one is above 0 is a **stage 2**
+slot. **Stage 1** fits the grid import, discharge, charge and export on the
+stage 1 slots alone, and those values are **pinned**. **Stage 2** fits the PV
+strings on the stage 2 slots with the pinned values taken as known. A PV string
+has **no constant loss**: its noise offset is optimised instead (see below).
+Without PV only the product of the two factors of a path (grid import and
+charge, discharge and export) is told, not their split; the charge and discharge
+efficiency use that product. A counter that was never active in a stage 1 slot
+has nothing to pin and is fitted in stage 2 with the strings; with no stage 1
+slot at all stage 2 is the joint fit of everything. After the update that
+introduced the stages Effy replays the history window once (the stored joint fit
+cannot be split by stage).
 
 The state is the number of elements (inputs and outputs) with a fit; the sensor
 is unavailable until the first fit. The attributes are `fitted_on` (the date the
-intervals were drawn for), `inputs` and `outputs`, each keyed by the entity ID
-of the source sensor:
+intervals were drawn for), `stage_1_slots` and `stage_2_slots` (the slots of
+each stage), `stage_2_pinned` (the counters stage 2 held at their stage 1
+values), `inputs` and `outputs`, each keyed by the entity ID of the source
+sensor:
 
-- per input: `a`, `c`, `slots` (the slots it rests on), `a_interval` and
-  `c_interval` (a 95 % interval, a bootstrap over whole days; its random seed is
+- per input: `a`, `c` (not for a PV string), `slots` (the slots of its stage it
+  rests on), `stage` (1: fitted without PV and pinned; 2: a PV string, or a
+  counter stage 1 had nothing for), `a_interval` and `c_interval` (a 95 %
+  interval, a bootstrap over whole days of the input's stage; the intervals of
+  stage 2 are **conditional on the pinned stage 1 values**; the random seed is
   derived from `fitted_on`, so the same date gives the same intervals) and
   `a_at_bound` and `c_at_bound` (whether the value sits at its bound);
-- per output: `a`, `slots`, `a_interval` and `a_at_bound`;
+- per output: `a`, `slots`, `stage`, `a_interval` and `a_at_bound`;
 - per PV string also `noise_level_gate`, `noise_level_offset` and
   `noise_histogram`: the histogram of the per-slot maxima of its awake silent
   slots, in 1 W bins from 0 to 60 W (index 0 is 0 W, index `k` is the bin up to
   `k` W) and one last bin for everything above, from which the gate is taken. A
-  string with noise levels but no fit has only these three.
+  string with noise levels but no fit has only these three;
+- per PV string with noise levels, as soon as stage 2 has a fit,
+  `noise_offset_fitted`, `noise_offset_fitted_interval` and
+  `noise_offset_fitted_at_bound` (at 0 or at its gate): the offset that fits the
+  stage 2 slots best, searched between 0 and the gate with the loss factor, in
+  the unit of the sensor. **It is a recommendation next to the learned
+  `noise_level_offset`: Effy never applies it.** The levels stay frozen while
+  the switch is on and change only on Re-calculate History. Strings that are
+  active together are told apart only weakly, so their fitted offsets can pull
+  against each other and have wide intervals: read them together.
 
 The attributes also hold `noise_offset_search`, the daily scoring of the offset
 percentile described in the next section (reported only, never applied).

@@ -59,6 +59,7 @@ def _slot(start: datetime) -> Any:
         {PV: v["pv"], GRID: v["grid"], DISCHARGE: v["discharge"]},
         {CHARGE: v["charge"], EXPORT: 0.0},
         STANDBY_W,
+        frozenset({PV}),
     )
 
 
@@ -90,13 +91,19 @@ def _oracle(first: datetime, last: datetime, skip: frozenset[datetime] = frozens
 def _same(a: Any, b: Any) -> None:
     assert a.last_slot == b.last_slot
     assert dict(a.counts) == dict(b.counts)
+    assert dict(a.pv_counts) == dict(b.pv_counts)
+    assert a.pv_inputs == b.pv_inputs
     assert [(d.date, d.slots) for d in a.days] == [(d.date, d.slots) for d in b.days]
+    assert [(d.date, d.slots) for d in a.pv_days] == [(d.date, d.slots) for d in b.pv_days]
     assert a.gross == pytest.approx(b.gross, rel=1e-9)
-    assert set(a.gram) == set(b.gram)
-    for pair, value in b.gram.items():
-        assert a.gram[pair] == pytest.approx(value, rel=1e-9)
-    for name, value in b.moment.items():
-        assert a.moment[name] == pytest.approx(value, rel=1e-9)
+    assert a.pv_gross == pytest.approx(b.pv_gross, rel=1e-9)
+    for gram_a, gram_b in ((a.gram, b.gram), (a.pv_gram, b.pv_gram)):
+        assert set(gram_a) == set(gram_b)
+        for pair, value in gram_b.items():
+            assert gram_a[pair] == pytest.approx(value, rel=1e-9)
+    for moment_a, moment_b in ((a.moment, b.moment), (a.pv_moment, b.pv_moment)):
+        for name, value in moment_b.items():
+            assert moment_a[name] == pytest.approx(value, rel=1e-9)
 
 
 async def _update(
@@ -135,8 +142,8 @@ class TestFeed:
         _same(await _update(_storage(), options=options), _oracle(FIRST, SETTLED))
         raw = await _update(_storage(), levels={})  # no levels yet: the source reading
         assert (
-            raw.gram[("a:sensor.pv", "a:sensor.pv")]
-            > _oracle(FIRST, SETTLED).gram[("a:sensor.pv", "a:sensor.pv")]
+            raw.pv_gram[("a:sensor.pv", "a:sensor.pv")]
+            > _oracle(FIRST, SETTLED).pv_gram[("a:sensor.pv", "a:sensor.pv")]
         )
 
     async def test_a_silent_slot_and_a_slot_at_the_counter_resolution_count(self) -> None:
@@ -241,8 +248,34 @@ class TestFeed:
         gone = FIRST + 7 * SLOT
         del storage.rows[PV][gone]
         slots = [_slot(start) for start in _span(FIRST, SETTLED)]
-        slots[7] = _calc.LossSlot(gone, {**slots[7].inputs, PV: 0.0}, slots[7].outputs, STANDBY_W)
+        slots[7] = _calc.LossSlot(
+            gone, {**slots[7].inputs, PV: 0.0}, slots[7].outputs, STANDBY_W, frozenset({PV})
+        )
         _same(await _update(storage), _calc.loss_feed(_calc.LossState(), slots))
+
+    async def test_the_slots_name_the_pv_inputs_and_a_slot_with_pv_goes_to_stage_two(self) -> None:
+        state = await _update(_storage())
+        assert state.pv_inputs == (PV,)
+        assert state.pv_counts[PV] > 0 and state.counts.get(PV, 0) == 0
+        assert state.pv_counts[CHARGE] + state.counts[CHARGE] == sum(
+            1 for start in _span(FIRST, SETTLED) if _values(start)["charge"] > 0.0
+        )
+
+    async def test_the_pv_scale_is_a_thousand_for_a_kilowatt_input_and_one_for_watts(self) -> None:
+        storage = _storage()
+        assert await _history.async_read_pv_scales(object(), OPTIONS, storage) == {PV: 1.0}
+        storage.units[PV] = "kW"
+        assert await _history.async_read_pv_scales(object(), OPTIONS, storage) == {PV: 1000.0}
+
+    async def test_an_energy_family_pv_input_has_no_scale_because_it_has_no_levels(self) -> None:
+        storage = _storage()
+        storage.state_classes[PV] = "total_increasing"
+        storage.units[PV] = "kWh"
+        assert await _history.async_read_pv_scales(object(), OPTIONS, storage) == {}
+
+    async def test_without_a_pv_input_there_are_no_scales(self) -> None:
+        options = role_options([], [GRID, DISCHARGE], [CHARGE, EXPORT])
+        assert await _history.async_read_pv_scales(object(), options, _storage()) == {}
 
     async def test_without_a_bms_input_nothing_is_read(self) -> None:
         storage = _storage()
@@ -384,6 +417,8 @@ class TestCuratedFixture:
             return f"{kind}:{names[element]}" if element else names[kind]
 
         assert dict(state.counts) == {renamed(k): v for k, v in expected.counts.items()}
+        assert dict(state.pv_counts) == {renamed(k): v for k, v in expected.pv_counts.items()}
+        assert state.pv_inputs == tuple(sorted(renamed(pv) for pv in expected.pv_inputs))
         fit, wanted = _calc.loss_fit(state), pure._calculation.loss_fit(expected)
         assert fit.parameters == pytest.approx(
             {renamed(k): v for k, v in wanted.parameters.items()}, rel=1e-6, abs=1e-6

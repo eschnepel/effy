@@ -42,6 +42,7 @@ def _slots(days: int = 6) -> list[Any]:
                     {"pv": pv, "grid": grid},
                     {"charge": charge},
                     standby,
+                    frozenset({"pv"}),
                 )
             )
     return slots
@@ -57,9 +58,9 @@ def _histogram(**bins: int) -> tuple[int, ...]:
 LEVELS = {"pv": _calc.NoiseLevels(17.0, 12.5, _histogram(b16=3, b17=9, b61=1))}
 
 
-def _published(state: Any = None, levels: Any = LEVELS) -> Any:
+def _published(state: Any = None, levels: Any = LEVELS, scales: Any = None) -> Any:
     state = _calc.loss_feed(_calc.LossState(), _slots()) if state is None else state
-    return _calc.loss_published(state, levels, OUTPUTS, DATE, resamples=30)
+    return _calc.loss_published(state, levels, OUTPUTS, DATE, resamples=30, scales=scales)
 
 
 class TestTheState:
@@ -73,22 +74,43 @@ class TestTheState:
 
 
 class TestTheAttributes:
-    def test_an_input_holds_a_c_the_slots_the_intervals_and_the_bounds(self) -> None:
+    def test_an_input_holds_a_the_slots_the_intervals_and_the_bounds(self) -> None:
         pv = _published().attributes["inputs"]["pv"]
         assert pv["a"] == pytest.approx(1.0, abs=1e-3)
-        assert pv["c"] == pytest.approx(0.0, abs=1e-3)
         assert pv["slots"] == 6 * 16
         assert len(pv["a_interval"]) == 2 and pv["a_interval"][0] <= pv["a_interval"][1]
-        assert len(pv["c_interval"]) == 2
-        assert pv["a_at_bound"] is True and pv["c_at_bound"] is True
+        assert pv["a_at_bound"] is True
         grid = _published().attributes["inputs"]["grid"]
         assert grid["a"] == pytest.approx(0.9, abs=1e-3)
         assert grid["a_at_bound"] is False
-        assert grid["slots"] == 6 * 24
+        assert grid["slots"] == 6 * 8  # the slots without PV, the ones its stage 1 fit rests on
+        assert grid["c"] == pytest.approx(0.0, abs=1e-3) and len(grid["c_interval"]) == 2
+
+    def test_a_pv_string_has_no_constant_loss_but_a_fitted_noise_offset(self) -> None:
+        pv = _published().attributes["inputs"]["pv"]
+        assert not {key for key in pv if key.startswith("c")}
+        assert pv["noise_offset_fitted"] == pytest.approx(12.5, abs=1e-3)  # the data hold no shift
+        assert len(pv["noise_offset_fitted_interval"]) == 2
+        assert pv["noise_offset_fitted_at_bound"] is False
+        assert pv["noise_level_offset"] == 12.5  # the learned one stays beside it
+        assert "noise_offset_fitted" not in _published().attributes["inputs"]["grid"]
+
+    def test_the_fitted_offset_is_in_the_unit_of_the_sensor(self) -> None:
+        in_kilowatts = {"pv": _calc.NoiseLevels(0.017, 0.0125)}
+        pv = _published(levels=in_kilowatts, scales={"pv": 1000.0}).attributes["inputs"]["pv"]
+        assert pv["noise_offset_fitted"] == pytest.approx(0.0125, abs=1e-6)
+
+    def test_every_element_says_which_stage_it_comes_from(self) -> None:
+        attributes = _published().attributes
+        assert attributes["inputs"]["pv"]["stage"] == 2
+        assert attributes["inputs"]["grid"]["stage"] == 1
+        assert attributes["outputs"]["charge"]["stage"] == 1
+        assert (attributes["stage_1_slots"], attributes["stage_2_slots"]) == (6 * 8, 6 * 16)
+        assert attributes["stage_2_pinned"] == ["charge", "grid"]
 
     def test_an_output_holds_a_the_slots_the_interval_and_the_bound_but_no_constant(self) -> None:
         charge = _published().attributes["outputs"]["charge"]
-        assert set(charge) == {"a", "slots", "a_interval", "a_at_bound"}
+        assert set(charge) == {"a", "slots", "stage", "a_interval", "a_at_bound"}
         assert charge["a"] == pytest.approx(1.0, abs=1e-3)
         assert "charge" not in _published().attributes["inputs"]
 

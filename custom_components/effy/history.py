@@ -3938,8 +3938,28 @@ async def async_update_loss(
             (eid, _slot_watts(known[eid])) for eid in (roles.grid_import, roles.discharge) if eid
         )
         outputs = {eid: _slot_watts(known[eid]) for eid in (roles.charge, roles.grid_export) if eid}
-        slots.append(LossSlot(slot, inputs, outputs, _slot_watts(standby_kwh[slot])))
+        slots.append(
+            LossSlot(slot, inputs, outputs, _slot_watts(standby_kwh[slot]), frozenset(pv_ids))
+        )
     return loss_feed(state, slots)
+
+
+async def async_read_pv_scales(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    storage: Storage | None = None,
+) -> dict[str, float]:
+    """The W per unit of each power-family PV input (1000 for a kW sensor, 1 otherwise): the
+    noise levels are in the unit of the sensor, the loss fit in W (ADR-030 Amendment
+    2026-12-20 and 2026-12-21). An energy-family PV input has no levels and no entry."""
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    classes = await _classify_sensors(hass, get_recorder(hass), pv_ids, storage)
+    return {
+        eid: 1000.0 if classes[eid][0] == "kW" else 1.0 for eid in pv_ids if not classes[eid][1]
+    }
 
 
 async def async_rebuild_loss(

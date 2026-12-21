@@ -661,6 +661,14 @@ async def _fake_async_read_offset_scoring_slots(
     return list(_offset_slot_return[0])
 
 
+async def _fake_async_read_pv_scales(
+    hass: Any, entry_options: Any, storage: Any = None
+) -> dict[str, float]:
+    return dict(_pv_scales_return[0])
+
+
+_pv_scales_return: list[dict[str, float]] = [{}]
+_history_stub.async_read_pv_scales = _fake_async_read_pv_scales  # type: ignore[attr-defined]
 _history_stub.async_read_offset_scoring_slots = _fake_async_read_offset_scoring_slots  # type: ignore[attr-defined]
 _history_stub.async_update_loss = _fake_async_update_loss  # type: ignore[attr-defined]
 _history_stub.async_rebuild_loss = _fake_async_rebuild_loss  # type: ignore[attr-defined]

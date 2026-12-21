@@ -157,7 +157,7 @@ class TestPublication:
     def _spy(monkeypatch: Any) -> list[tuple[Any, ...]]:
         calls: list[tuple[Any, ...]] = []
 
-        def published(state: Any, levels: Any, outputs: Any, date: str) -> Any:
+        def published(state: Any, levels: Any, outputs: Any, date: str, scales: Any = None) -> Any:
             calls.append((state, dict(levels), list(outputs), date))
             return _calc_mod.LossPublished(len(calls), {"call": len(calls)})
 
@@ -217,7 +217,7 @@ class TestPublication:
     ) -> None:
         coord = _coordinator()
 
-        def boom(*_args: Any) -> Any:
+        def boom(*_args: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("bootstrap exploded")
 
         monkeypatch.setattr(_coord_mod, "loss_published", boom)
@@ -295,3 +295,126 @@ class TestRebuild:
         async with coord._recorder_job_lock():
             await coord._async_rebuild_loss()
         assert _loss_rebuild_calls == []
+
+
+class TestStoredStateOfTheJointFit:
+    """The state stored before the two stages mixes the slots of both and cannot be split: the
+    first job replays the history window instead of resuming (ADR-030 Amendment 2026-12-21)."""
+
+    @staticmethod
+    def _joint() -> dict[str, Any]:
+        data = _calc_mod.loss_restore_data(LossState(gross=3.0, last_slot=NOW))
+        data.pop("pv")
+        data.pop("pv_inputs")
+        return {**data, "version": 1}
+
+    async def test_the_first_job_replays_the_window_and_the_later_ones_feed_on(self) -> None:
+        _loss_store["data"] = self._joint()
+        coord = _coordinator()
+        await _job(coord)
+        assert len(_loss_rebuild_calls) == 1 and _loss_calls == []
+        assert coord.loss_state is not None and coord.loss_state.gross == 99.0
+        await _job(coord, NOW.replace(minute=5))
+        assert len(_loss_rebuild_calls) == 1 and len(_loss_calls) == 1
+        assert _calc_mod.loss_state_from_restore(_loss_store["saves"][0][0]) is not None
+
+    async def test_a_failed_replay_is_tried_again_at_the_next_job(self) -> None:
+        _loss_store["data"] = self._joint()
+        coord = _coordinator()
+        _loss_raise_next[0] = True
+        await _job(coord)
+        assert coord.loss_state == LossState() and _loss_calls == []
+        await _job(coord, NOW.replace(minute=5))
+        assert len(_loss_rebuild_calls) == 2
+        assert coord.loss_state is not None and coord.loss_state.gross == 99.0
+
+    async def test_a_state_of_the_two_stages_resumes_without_a_replay(self) -> None:
+        _loss_store["data"] = _calc_mod.loss_restore_data(LossState(gross=3.0, last_slot=NOW))
+        await _job(_coordinator())
+        assert _loss_rebuild_calls == [] and len(_loss_calls) == 1
+
+
+def _pinned_state() -> Any:
+    """Stage 1 slots of the grid import (the first BMS input) and the charge (the first output)
+    that close the balance with a factor of 0.9, and a PV slot."""
+    slots = [
+        _calc_mod.LossSlot(
+            datetime(2026, 12, 16, 0, 5 * i, tzinfo=UTC),
+            {PV: 0.0, "sensor.grid": 50.0 + 10.0 * i},
+            {"sensor.export": 0.9 * (50.0 + 10.0 * i) - 2.0},
+            2.0,
+            frozenset({PV}),
+        )
+        for i in range(8)
+    ]
+    return _calc_mod.loss_feed(LossState(), slots)
+
+
+class TestTheEfficiencyBasis:
+    @staticmethod
+    def _measured(coord: EffyCoordinator, value: float = 0.93) -> None:
+        estimate = _calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(num=value, den=1.0))
+        coord._efficiency_state = _calc_mod.RunState(charge=estimate)
+
+    async def test_with_the_switch_off_the_measurement_is_the_reading(self) -> None:
+        coord = _coordinator()
+        self._measured(coord)
+        coord._keep_loss_state(_pinned_state())
+        reading = coord.efficiency_reading("charging")
+        assert (reading.value, reading.basis) == (0.93, "measured")
+
+    async def test_with_the_switch_on_the_pinned_factors_are_the_reading(self) -> None:
+        coord = _coordinator()
+        coord._entry.options["pv_noise_deduction"] = True
+        self._measured(coord)
+        coord._keep_loss_state(_pinned_state())
+        reading = coord.efficiency_reading("charging")
+        assert reading.basis == "loss_fit" and reading.value == pytest.approx(0.9, abs=1e-6)
+        assert reading.measured == 0.93
+
+    async def test_with_the_switch_on_and_no_loss_state_yet_the_measurement_stays(self) -> None:
+        coord = _coordinator()
+        coord._entry.options["pv_noise_deduction"] = True
+        self._measured(coord)
+        reading = coord.efficiency_reading("charging")
+        assert (reading.value, reading.basis) == (0.93, "measured")
+
+    async def test_a_direction_without_both_counters_keeps_the_measurement(self) -> None:
+        coord = _coordinator()
+        coord._entry.options["pv_noise_deduction"] = True
+        coord._keep_loss_state(_pinned_state())
+        assert coord.efficiency_reading("discharging").basis == "measured"
+
+    async def test_a_changed_pin_tells_the_efficiency_sensors_only_with_the_switch_on(self) -> None:
+        coord = _coordinator()
+        self._measured(coord)
+        seen: list[Any] = []
+        coord.subscribe_efficiency(seen.append)
+        coord._keep_loss_state(_pinned_state())
+        assert seen == []
+        coord._entry.options["pv_noise_deduction"] = True
+        coord._keep_loss_state(LossState())
+        assert len(seen) == 1
+        coord._keep_loss_state(LossState())  # nothing pinned changed
+        assert len(seen) == 1
+
+    async def test_the_pv_scales_are_read_once_and_given_to_the_publication(
+        self, monkeypatch: Any
+    ) -> None:
+        from tests.test_coordinator_slot import _pv_scales_return
+
+        _pv_scales_return[0] = {PV: 1000.0}
+        seen: list[Any] = []
+
+        def published(state: Any, levels: Any, outputs: Any, date: str, scales: Any = None) -> Any:
+            seen.append(scales)
+            return _calc_mod.LossPublished(1, {})
+
+        monkeypatch.setattr(_coord_mod, "loss_published", published)
+        coord = _coordinator()
+        await _job(coord)
+        _pv_scales_return[0] = {PV: 1.0}
+        async with coord._recorder_job_lock():
+            await coord._async_publish_loss(NOW)
+        assert seen == [{PV: 1000.0}, {PV: 1000.0}]
+        _pv_scales_return[0] = {}

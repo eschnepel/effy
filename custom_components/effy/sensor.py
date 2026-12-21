@@ -61,6 +61,8 @@ from homeassistant.util import slugify
 from .calculation import (
     DrainState,
     EffEstimate,
+    EfficiencyReading,
+    EFF_BASIS_LOSS_FIT,
     LossDistribution,
     LossPublished,
     RunState,
@@ -2140,43 +2142,59 @@ class EffyEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
             return None
         return self._machine.charge if self._kind == "charging" else self._machine.discharge
 
+    def _reading(self) -> EfficiencyReading:
+        return self._coordinator.efficiency_reading(self._kind, self._machine)
+
     @property
     def available(self) -> bool:
-        estimate = self._estimate()
         standby = self._coordinator.standby_state
         return (
-            estimate is not None
-            and estimate.value is not None
+            self._reading().value is not None
             and standby is not None
             and standby.estimate is not None
         )
 
     @property
     def native_value(self) -> float | None:
-        estimate = self._estimate()
-        if estimate is None or estimate.value is None:
+        value = self._reading().value
+        if value is None:
             return None
-        return round(estimate.value * 100.0, 1)
+        return round(value * 100.0, 1)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        """Provenance of the estimate (ADR-023 §2); the values are on the state's scale."""
+        """Provenance of the estimate (ADR-023 §2); the values are on the state's scale. ``basis``
+        says where the state comes from: ``measured`` (the pure runs the other attributes
+        describe) or, with the PV noise switch on, ``loss_fit`` (the product of the pinned stage 1
+        loss factors ``loss_factors`` of the path, on ``loss_fit_slots`` slots; ADR-030 Amendment
+        2026-12-21), then ``measured_value`` is the pure-run estimate for comparison."""
+        reading = self._reading()
         estimate = self._estimate()
-        if estimate is None or estimate.value is None or self._machine is None:
+        if reading.value is None or self._machine is None:
             return None
         processed = self._machine.last_slot
-        return {
+        attributes: dict[str, Any] = {
+            "basis": reading.basis,
             "last_counted_value": round(estimate.last_value * 100.0, 1)
-            if estimate.last_value is not None
+            if estimate is not None and estimate.last_value is not None
             else None,
-            "last_counted_end": estimate.last_end.isoformat() if estimate.last_end else None,
-            "counted_kwh": round(estimate.counted_kwh, 3),
-            "counted_runs": estimate.counted_runs,
+            "last_counted_end": estimate.last_end.isoformat()
+            if estimate is not None and estimate.last_end
+            else None,
+            "counted_kwh": round(estimate.counted_kwh, 3) if estimate is not None else 0.0,
+            "counted_runs": estimate.counted_runs if estimate is not None else 0,
             "first_processed_slot": self._machine.first_slot.isoformat()
             if self._machine.first_slot
             else None,
             "last_processed_slot": processed.isoformat() if processed else None,
         }
+        if reading.basis == EFF_BASIS_LOSS_FIT:
+            attributes["measured_value"] = (
+                None if reading.measured is None else round(reading.measured * 100.0, 1)
+            )
+            attributes["loss_factors"] = {e: round(a, 4) for e, a in reading.factors.items()}
+            attributes["loss_fit_slots"] = reading.slots
+        return attributes
 
     @property
     def extra_restore_state_data(self) -> _EfficiencyExtraData | None:
@@ -2534,22 +2552,19 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         run = self._run_machine
         battery = self._battery_machine
         standby = self._standby
-        if (
-            run is None
-            or battery is None
-            or run.charge.value is None
-            or run.discharge.value is None
-            or standby is None
-            or standby.estimate is None
-        ):
+        if run is None or battery is None or standby is None or standby.estimate is None:
+            return None
+        charge = self._coordinator.efficiency_reading("charging", run).value
+        discharge = self._coordinator.efficiency_reading("discharging", run).value
+        if charge is None or discharge is None:
             return None
         battery_value = self._coordinator.battery_efficiency(battery)
         if battery_value is None:
             return None
         return (
-            round(run.charge.value * 100.0, 1),
+            round(charge * 100.0, 1),
             round(battery_value * 100.0, 1),
-            round(run.discharge.value * 100.0, 1),
+            round(discharge * 100.0, 1),
         )
 
     @property
@@ -2578,6 +2593,15 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         ]
         return {
             "last_counted_value": round(charge * battery_value * discharge / 10000.0, 1),
+            # where charge and discharge efficiency come from: ``measured`` (pure runs) or
+            # ``loss_fit`` (pinned stage 1 loss factors, PV noise switch on; ADR-030 Amendment
+            # 2026-12-21); the battery efficiency is always measured
+            "charge_basis": self._coordinator.efficiency_reading(
+                "charging", self._run_machine
+            ).basis,
+            "discharge_basis": self._coordinator.efficiency_reading(
+                "discharging", self._run_machine
+            ).basis,
             # the product is only complete from the later of the two machines' first slots
             "first_processed_slot": max(firsts).isoformat() if len(firsts) == 2 else None,
             "last_processed_slot": battery.last_slot.isoformat() if battery.last_slot else None,
