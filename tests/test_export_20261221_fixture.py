@@ -160,11 +160,11 @@ async def _compute(mp: pytest.MonkeyPatch) -> Computed:
         )
         out.efficiency[switch] = await timed(
             f"efficiency_{switch}",
-            _history.async_rebuild_efficiency(object(), config, ran_at, storage=cache, noise=levels),
+            _history.async_rebuild_efficiency(
+                object(), config, ran_at, storage=cache, noise=levels
+            ),
         )
-        out.pure[switch] = await timed(
-            f"pure_{switch}", _pure_slots(cache, config, levels, switch)
-        )
+        out.pure[switch] = await timed(f"pure_{switch}", _pure_slots(cache, config, levels, switch))
     config = _config(True)
     out.loss = await timed(
         "loss",
@@ -286,7 +286,9 @@ class TestTheLearnedNoiseLevels:
 
     def test_the_window_is_full(self) -> None:
         ran_at = rebuild_time(_document())
-        first = min(datetime.fromisoformat(r["start"]) for r in _document()["cache"]["stats"][PV[0]]["rows"])
+        first = min(
+            datetime.fromisoformat(r["start"]) for r in _document()["cache"]["stats"][PV[0]]["rows"]
+        )
         assert ran_at - first >= timedelta(days=28)
 
 
