@@ -1054,23 +1054,47 @@ class DrainState:
     # The estimate held before a history rebuild. Until the replay has an estimate of its own
     # it judges the intervals instead (ADR-018 Amendment 2026-12-09). Never saved or restored.
     reference: float | None = None
-    # The intervals ADR-018 discarded as a burst, in the order they were confirmed. A reader
-    # that must leave them out (the noise levels, ADR-030) takes them from the replayed
-    # state with ``drain_burst_slots``. Never saved or restored.
-    bursts: tuple[DrainInterval, ...] = ()
+    # The slots of the intervals ADR-018 discarded as a burst, as merged (first, last) slot
+    # ranges, saved and restored: the readers that leave them out (the loss fit, the noise
+    # levels, the offset scoring, ADR-030) take them from here with ``drain_burst_slots``.
+    bursts: tuple[tuple[datetime, datetime], ...] = ()
+    # The slot from which ``bursts`` is complete; ``None`` while it is not known to be.
+    bursts_since: datetime | None = None
+
+
+def drain_merge_bursts(
+    ranges: Iterable[tuple[datetime, datetime]],
+) -> tuple[tuple[datetime, datetime], ...]:
+    """The slot ranges in order, overlapping and adjacent ones as one."""
+    merged: list[tuple[datetime, datetime]] = []
+    for first, last in sorted(ranges):
+        if merged and first <= merged[-1][1] + _DRAIN_SLOT:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+        else:
+            merged.append((first, last))
+    return tuple(merged)
 
 
 def drain_burst_slots(state: DrainState) -> frozenset[datetime]:
     """The starts of the slots covered by an interval that was discarded as a burst: every
     slot from the one of its first peak to the one of its second peak."""
     slots: set[datetime] = set()
-    for interval in state.bursts:
-        current = _slot_aligned(interval.t1, _DRAIN_SLOT)
-        last = _slot_aligned(interval.t2, _DRAIN_SLOT)
+    for current, last in state.bursts:
         while current <= last:
             slots.add(current)
             current += _DRAIN_SLOT
     return frozenset(slots)
+
+
+def drain_prune_bursts(state: DrainState, horizon: datetime) -> DrainState:
+    """``state`` without the bursts that ended before ``horizon``; the list is then complete
+    from there at the earliest."""
+    since = state.bursts_since
+    return replace(
+        state,
+        bursts=tuple(span for span in state.bursts if span[1] >= horizon),
+        bursts_since=None if since is None else max(since, horizon),
+    )
 
 
 def standby_plausible(power_w: float, estimate: float | None) -> bool:
@@ -1253,7 +1277,8 @@ def _drain_confirm(state: DrainState, interval: DrainInterval, slot: datetime) -
     if basis is not None and abs(interval.power_w - basis) > DRAIN_PLAUSIBLE_BAND * basis:
         # also one the restored estimate has already seen: a replay after a restart must find
         # the bursts again, the loss fit leaves their slots out (ADR-030 decision 5)
-        return replace(state, bursts=(*state.bursts, interval))
+        span = (_slot_aligned(interval.t1, _DRAIN_SLOT), _slot_aligned(interval.t2, _DRAIN_SLOT))
+        return replace(state, bursts=drain_merge_bursts((*state.bursts, span)))
     if state.suppress_until is not None and slot <= state.suppress_until:
         return state
     estimate = (
@@ -1374,6 +1399,8 @@ def drain_restore_data(state: DrainState) -> dict[str, Any]:
         "last_slot": processed.isoformat() if processed is not None else None,
         "first_slot": state.first_slot.isoformat() if state.first_slot is not None else None,
         "resolution": dict(state.resolution),
+        "bursts": [[first.isoformat(), last.isoformat()] for first, last in state.bursts],
+        "bursts_since": state.bursts_since.isoformat() if state.bursts_since else None,
     }
 
 
@@ -1385,6 +1412,21 @@ def _restore_time(value: Any) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None else None
+
+
+def _restore_bursts(value: Any) -> tuple[tuple[datetime, datetime], ...] | None:
+    """The saved burst ranges, or ``None`` when ``value`` is not a whole list of them."""
+    if not isinstance(value, list):
+        return None
+    ranges: list[tuple[datetime, datetime]] = []
+    for item in value:
+        if not isinstance(item, list) or len(item) != 2:
+            return None
+        first, last = _restore_time(item[0]), _restore_time(item[1])
+        if first is None or last is None:
+            return None
+        ranges.append((first, last))
+    return drain_merge_bursts(ranges)
 
 
 def drain_state_from_restore(data: Mapping[str, Any]) -> DrainState | None:
@@ -1417,7 +1459,10 @@ def drain_state_from_restore(data: Mapping[str, Any]) -> DrainState | None:
             for k, v in raw_resolution.items()
             if isinstance(v, int | float) and not isinstance(v, bool)
         }
+    bursts = _restore_bursts(data.get("bursts"))
     return DrainState(
+        bursts=bursts or (),
+        bursts_since=None if bursts is None else _restore_time(data.get("bursts_since")),
         resolution=resolution,
         estimate=float(estimate),
         count=count,

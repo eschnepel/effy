@@ -80,11 +80,13 @@ class TestDailyRefit:
         [(options, now, reference, lock_held)] = _noise_calls
         assert (options, now, reference, lock_held) == (coord._entry.options, NOW, None, True)
 
-    async def test_the_standby_estimate_is_the_reference_of_the_burst_replay(self) -> None:
+    async def test_the_cached_burst_slots_of_the_standby_machine_are_handed_on(self) -> None:
         coord = _coordinator()
-        coord._standby_state = _calc_mod.DrainState(estimate=12.5)
+        coord._bms_input_ids = ["sensor.discharge"]
+        burst = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+        coord._standby_state = _calc_mod.DrainState(estimate=12.5, bursts=((burst, burst),))
         await _job(coord)
-        assert _noise_calls[0][2] == 12.5
+        assert _noise_calls[0][2] == frozenset({burst})
 
     async def test_once_a_day(self) -> None:
         coord = _coordinator()
@@ -328,11 +330,13 @@ class TestTheButtonRelearnsTheLevels:
         await _job(coord, NOW + timedelta(days=1))  # the daily refit is frozen by the switch
         assert _noise_calls == [] and coord.noise_levels == self.RELEARNED
 
-    async def test_the_standby_replay_of_the_learning_gets_the_standby_estimate(self) -> None:
+    async def test_the_button_learns_with_the_cached_burst_slots(self) -> None:
         coord = _coordinator({KEY: STORED})
-        coord._standby_state = _calc_mod.DrainState(estimate=12.5)
+        coord._bms_input_ids = ["sensor.discharge"]
+        burst = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+        coord._standby_state = _calc_mod.DrainState(estimate=12.5, bursts=((burst, burst),))
         await coord.async_recalculate_history_and_report()
-        assert _noise_calls[0][2] == 12.5
+        assert _noise_calls[0][2] == frozenset({burst})
 
     async def test_a_failing_learning_keeps_the_levels_and_the_run_goes_on(self) -> None:
         coord = _coordinator({KEY: STORED}, switch=True)

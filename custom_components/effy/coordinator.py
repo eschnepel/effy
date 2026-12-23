@@ -144,6 +144,7 @@ from .calculation import (
     RunState,
     BatteryState,
     band_efficiency,
+    drain_burst_slots,
     drain_keep_estimate,
     drain_seed_estimate,
     drain_state_from_restore,
@@ -219,6 +220,7 @@ from .history import (
     async_read_last_recorded_means,
     async_read_offset_scoring_slots,
     async_read_pv_scales,
+    async_fill_burst_cache,
     async_recalculate_history,
     async_recalculate_recent,
     async_rebuild_battery,
@@ -1416,6 +1418,14 @@ class EffyCoordinator:
                 storage=self._storage,
                 noise=self._noise.levels,
             )
+            new_state = await async_fill_burst_cache(
+                self._hass,
+                self._entry.options,
+                new_state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1424,6 +1434,22 @@ class EffyCoordinator:
         self._standby_state = new_state
         for cb in list(self._standby_subscribers):
             cb(new_state)
+
+    async def _async_burst_slots(self, now: datetime) -> frozenset[datetime] | None:
+        """The heating-burst slots the standby machine keeps, its list filled first where it does
+        not cover the history window (``async_fill_burst_cache``). ``None`` without a machine:
+        the reader replays it then."""
+        if self._standby_state is None or not self._bms_input_ids:
+            return None
+        self._standby_state = await async_fill_burst_cache(
+            self._hass,
+            self._entry.options,
+            self._standby_state,
+            now,
+            storage=self._storage,
+            noise=self._noise.levels,
+        )
+        return drain_burst_slots(self._standby_state)
 
     def _standby_estimate(self) -> float | None:
         """The standby power (W) the standby machine holds, ``None`` before it has one: the
@@ -1689,6 +1715,7 @@ class EffyCoordinator:
                 now,
                 storage=self._storage,
                 reference=None if standby is None else standby.estimate,
+                bursts=await self._async_burst_slots(now),
             )
         except asyncio.CancelledError:
             raise
@@ -1792,14 +1819,13 @@ class EffyCoordinator:
         """
         if today is None:
             today = now.astimezone(_local_tz(self._hass)).date()
-        standby = self._standby_state
         try:
             levels, complete = await async_learn_noise_levels(
                 self._hass,
                 self._entry.options,
                 now,
                 storage=self._storage,
-                reference=None if standby is None else standby.estimate,
+                bursts=await self._async_burst_slots(now),
             )
         except asyncio.CancelledError:
             raise

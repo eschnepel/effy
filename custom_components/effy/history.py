@@ -215,6 +215,8 @@ from .calculation import (
     drain_activity_start,
     drain_burst_slots,
     drain_feed,
+    drain_merge_bursts,
+    drain_prune_bursts,
     drain_unconfirmed_from,
     drop_open_slot,
     distribute_loss,
@@ -3226,6 +3228,11 @@ async def async_update_standby(
     first = max(first, last - (window if window is not None else STANDBY_REPLAY_MAX))
     if first > last:
         return state
+    if state.last_slot is None:
+        if window is not None:
+            state = replace(state, bursts_since=first)  # a rebuild: complete from here
+        elif state.suppress_until is not None and first > state.suppress_until + slot_width:
+            state = replace(state, bursts_since=None)  # the replay leaves a gap
     slots: list[datetime] = []
     cursor = first
     while cursor <= last:
@@ -3245,7 +3252,10 @@ async def async_update_standby(
     activity = await async_read_drain_activity(
         hass, entry_options, activity_start, end, storage=storage, noise=noise
     )
-    return drain_feed(state, events, slots, activity)
+    history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
+    return drain_prune_bursts(
+        drain_feed(state, events, slots, activity), last - timedelta(days=history_days)
+    )
 
 
 # How far back the efficiency feed catches up after a first start or a restart
@@ -3545,6 +3555,42 @@ async def async_rebuild_standby(
     return replace(rebuilt, reference=None)
 
 
+async def async_fill_burst_cache(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    state: DrainState,
+    now: datetime,
+    storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
+) -> DrainState:
+    """``state`` with a burst list that covers the history window: ``state`` itself when it
+    does, else with the bursts of one replay of the window added (a first start, the state of an
+    earlier Effy, a longer history setting). Nothing else of ``state`` changes. ``noise`` is what
+    ``async_update_standby`` takes."""
+    if not bms_input_ids(entry_options):
+        return state
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    slot_seconds = SLOT_MINUTES * 60
+    epoch = now.timestamp()
+    last = datetime.fromtimestamp(epoch - (epoch % slot_seconds) - slot_seconds, tz=timezone.utc)
+    start = last - efficiency_rebuild_window(entry_options, storage.retention_days())
+    if state.bursts_since is not None and state.bursts_since <= start:
+        return state
+    replayed = await async_rebuild_standby(
+        hass,
+        entry_options,
+        now,
+        storage=storage,
+        reference=state.estimate,
+        noise=noise,
+    )
+    return replace(
+        state,
+        bursts=drain_merge_bursts((*state.bursts, *replayed.bursts)),
+        bursts_since=replayed.bursts_since,
+    )
+
+
 def efficiency_rebuild_window(entry_options: dict[str, Any], keep_days: int) -> timedelta:
     """How far back a history rebuild replays: ``min(max_history_days, keep_days)`` days.
 
@@ -3562,29 +3608,33 @@ async def _read_noise_silent_slots(
     now: datetime,
     reference: float | None,
     storage: Storage,
+    bursts: Collection[datetime] | None = None,
 ) -> tuple[datetime, datetime, frozenset[datetime], frozenset[datetime]]:
     """The history window up to the last completed slot as of ``now`` and the slots in it that
     are silent for the noise logic, with the heating bursts that were left out (ADR-030
     decisions 2, 3). Shared by the learning of the levels and the scoring of the offset
-    percentile candidates, so that both find the same slots: raw activity and a raw standby
-    replay, whatever the switch says, because the silent slots are found on the readings the
-    levels are for and a level cannot depend on itself (decision 10 leaves the learning
-    alone)."""
+    percentile candidates, so that both find the same slots: raw activity, whatever the switch
+    says, because the silent slots are found on the readings the levels are for and a level
+    cannot depend on itself (decision 10 leaves the learning alone). ``bursts`` is the burst
+    list the standby machine keeps; only without one (``None``, no machine) is it replayed
+    here, judged against ``reference``."""
     slot_seconds = SLOT_MINUTES * 60
     epoch = now.timestamp()
     end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
     history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
     start = end - timedelta(days=history_days)
     activity = await async_read_drain_activity(hass, entry_options, start, end, storage=storage)
-    replayed = await async_update_standby(
-        hass,
-        entry_options,
-        DrainState(reference=reference),
-        now,
-        storage=storage,
-        window=efficiency_rebuild_window(entry_options, storage.retention_days()),
-    )
-    bursts = drain_burst_slots(replayed)
+    if bursts is None:
+        replayed = await async_update_standby(
+            hass,
+            entry_options,
+            DrainState(reference=reference),
+            now,
+            storage=storage,
+            window=efficiency_rebuild_window(entry_options, storage.retention_days()),
+        )
+        bursts = drain_burst_slots(replayed)
+    bursts = frozenset(bursts)
     silent = noise_silent_slots(
         activity,
         bms_input_ids(entry_options),
@@ -3601,13 +3651,14 @@ async def async_learn_noise_levels(
     now: datetime,
     storage: Storage | None = None,
     reference: float | None = None,
+    bursts: Collection[datetime] | None = None,
 ) -> tuple[dict[str, NoiseLevels | None], bool]:
     """The noise levels of every PV input, learned from the recorder (ADR-030 decisions 2, 3).
 
     Reads the recorder's ``max`` and ``mean`` of each PV sensor for the history days up to the
     last completed slot as of ``now``, takes the slots that are silent for the noise logic
-    (derived series Effy wrote; heating bursts left out, found by replaying the standby machine
-    over the days the recorder holds, judged against ``reference``, the standby estimate held)
+    (derived series Effy wrote; heating bursts left out, the ``bursts`` the standby machine
+    keeps, see ``_read_noise_silent_slots``)
     and gives ``noise_levels`` of them: ``None`` for an input with no awake silent slot. There
     is no minimum number of readings. Also says whether the recorder reaches back to the history
     days, the window being full. Reads only; the caller holds the recalculation lock.
@@ -3617,7 +3668,7 @@ async def async_learn_noise_levels(
     if not pv_ids:
         return {}, False
     start, end, silent, _bursts = await _read_noise_silent_slots(
-        hass, entry_options, now, reference, storage
+        hass, entry_options, now, reference, storage, bursts
     )
     rows = await storage.statistics(pv_ids, start, end)
     d = noise_offset_percentile(entry_options)
@@ -3634,6 +3685,7 @@ async def async_read_offset_scoring_slots(
     now: datetime,
     storage: Storage | None = None,
     reference: float | None = None,
+    bursts: Collection[datetime] | None = None,
 ) -> list[OffsetScoreSlot]:
     """The slots the walk-forward scoring of the offset percentile candidates works on
     (ADR-030 decision 6, Amendment 2026-12-18, TASK-0063).
@@ -3654,8 +3706,8 @@ async def async_read_offset_scoring_slots(
     if not pv_ids or not loss_enabled(entry_options):
         return []
     storage = _storage_or_default(hass, storage, _NO_TIMINGS, pv_ids)
-    start, end, silent, bursts = await _read_noise_silent_slots(
-        hass, entry_options, now, reference, storage
+    start, end, silent, burst_slots = await _read_noise_silent_slots(
+        hass, entry_options, now, reference, storage, bursts
     )
     classes = await _classify_sensors(hass, get_recorder(hass), pv_ids, storage)
     power_ids = [eid for eid in pv_ids if not classes[eid][1]]
@@ -3680,7 +3732,7 @@ async def async_read_offset_scoring_slots(
         entry_options,
         start,
         end,
-        bursts=bursts,
+        bursts=burst_slots,
         standby_estimate=reference,
         storage=storage,
     ):

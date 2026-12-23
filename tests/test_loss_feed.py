@@ -163,9 +163,7 @@ class TestFeed:
         assert state.last_slot == FIRST + 3 * SLOT
 
     async def test_a_slot_covered_by_a_discarded_burst_does_not_count(self) -> None:
-        burst = _calc.DrainInterval(
-            GRID, FIRST + timedelta(minutes=62), FIRST + timedelta(minutes=71), 300.0, 10, 10, True
-        )
+        burst = (FIRST + timedelta(minutes=60), FIRST + timedelta(minutes=70))
         standby = _calc.DrainState(estimate=2.0, bursts=(burst,))
         state = await _update(_storage(), standby=standby)
         covered = frozenset(FIRST + timedelta(minutes=m) for m in (60, 65, 70))

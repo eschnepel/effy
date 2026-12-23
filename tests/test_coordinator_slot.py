@@ -591,11 +591,11 @@ _noise_raise_next: list[bool] = [False]
 
 
 async def _fake_async_learn_noise_levels(
-    hass: Any, entry_options: Any, now: datetime, storage: Any = None, reference: Any = None
+    hass: Any, entry_options: Any, now: datetime, storage: Any = None, bursts: Any = None
 ) -> Any:
     _storage_seen.append(("learn_noise_levels", storage))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
-    _noise_calls.append((entry_options, now, reference, lock_held))
+    _noise_calls.append((entry_options, now, bursts, lock_held))
     if _noise_raise_next[0]:
         _noise_raise_next[0] = False
         raise RuntimeError("noise exploded")
@@ -662,6 +662,7 @@ async def _fake_async_read_offset_scoring_slots(
     now: datetime,
     storage: Any = None,
     reference: Any = None,
+    bursts: Any = None,
 ) -> list[Any]:
     _storage_seen.append(("read_offset_scoring_slots", storage))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
@@ -680,6 +681,15 @@ async def _fake_async_read_pv_scales(
 
 _pv_scales_return: list[dict[str, float]] = [{}]
 _history_stub.async_read_pv_scales = _fake_async_read_pv_scales  # type: ignore[attr-defined]
+
+
+async def _fake_async_fill_burst_cache(
+    hass: Any, entry_options: Any, state: Any, now: datetime, storage: Any = None, noise: Any = None
+) -> Any:
+    return state
+
+
+_history_stub.async_fill_burst_cache = _fake_async_fill_burst_cache  # type: ignore[attr-defined]
 _history_stub.async_read_offset_scoring_slots = _fake_async_read_offset_scoring_slots  # type: ignore[attr-defined]
 _history_stub.async_update_loss = _fake_async_update_loss  # type: ignore[attr-defined]
 _history_stub.async_rebuild_loss = _fake_async_rebuild_loss  # type: ignore[attr-defined]

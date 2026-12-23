@@ -138,6 +138,8 @@ The charge efficiency was inflated by the same burst by 3.5 points (96.5 to 93.0
   same estimate. On the 28-day fixture the 715 slots of the burst leave the
   scoring too: its residual falls from 1.4e6 to 7.3e4 and the best percentile
   moves from p9 to p32 (p20 in use, 0.26 % worse).
+- 2026-12-23: the list of burst slots is cached with the standby sensor's state
+  (ADR-018 Amendment 2026-12-23).
 
 ## Open questions
 

@@ -438,3 +438,26 @@ reads its slots through the same function as the loss fit (`_read_fit_slots`,
   the standby sensor is used, so the maintainer accepts its past as it is.
 
 **Decided by:** Lead Agent, approved by the maintainer (TASK-0066, Gate 2)
+
+## Amendment — 2026-12-23 (the burst slots are kept)
+
+The slots of the intervals discarded as a burst were held in memory only, so the
+loss fit lost the older ones at a restart, and the learning of the noise levels
+and the scoring of the offset percentile (ADR-030 decisions 3 and 6) replayed
+the machine to find them again.
+
+The machine keeps them as merged slot ranges (`DrainState.bursts`), saved and
+restored with the standby sensor's extra data, and pruned to `max_history_days`.
+`bursts_since` says from which slot the list is complete. Where it does not
+cover the history window (a first start, the state of an earlier Effy, a longer
+history setting, a replay after a restart that leaves a gap), one replay of the
+window fills it (`async_fill_burst_cache`, `history.py`). The loss fit, the
+noise levels and the scoring read this list; they replay only without a standby
+machine.
+
+The list is the live machine's, which reads activity on noise-deducted PV while
+the noise switch is on (Amendment 2026-12-19). The learning and the scoring
+therefore see those bursts with the switch on, where their own replay read the
+raw PV. With the switch off there is no difference.
+
+**Decided by:** the maintainer's request of 2026-12-23
