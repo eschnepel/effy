@@ -4,17 +4,45 @@ from __future__ import annotations
 
 import logging
 
-from homeassistant.components.recorder import get_instance as get_recorder
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.exceptions import ConfigEntryError
 
-from .const import DOMAIN, ISSUE_RECORDER_NOT_EXCLUDED, RECORDER_EXCLUSION_PROBE_ENTITY_ID
+from .const import CONF_FORMULA_SIGNATURE, DOMAIN
 from .coordinator import EffyCoordinator
+from .inputs import (
+    formula_signature,
+    legacy_inputs_were_moved,
+    migrate_legacy_input_options,
+    output_ids,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["sensor", "button"]
+
+
+def _async_migrate_input_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Silently move the old ``input_sensors`` list into ``pv_input_sensors`` (ADR-019 D4).
+
+    No ``VERSION`` bump and no ``async_migrate_entry``: the entry, its ID and
+    therefore every unique ID stay as they are. Called at the very start of
+    ``async_setup_entry``; Effy has no update listener, so the write cannot
+    trigger a reload. After the migration every former input is a PV input; the
+    four BMS counters are assigned in the options flow, and until then the entry
+    refuses to set up (ADR-023 decision 1).
+    """
+    migrated = migrate_legacy_input_options(entry.options)
+    if migrated is None:
+        return
+    moved = legacy_inputs_were_moved(entry.options)
+    hass.config_entries.async_update_entry(entry, options=migrated)
+    if moved:
+        _LOGGER.warning(
+            "Effy: the input sensors were moved to the PV input list (the inputs are now "
+            "configured by role). Open Effy's options and assign the BMS counters (grid "
+            "import, discharge, charge, grid export); until then Effy does not set up."
+        )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -23,77 +51,42 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     Creates one EffyCoordinator per entry and stores it in hass.data so the
     sensor platform can subscribe to it instead of each sensor managing its
     own listeners — see ADR-006 (Option C) for the rationale.
+
+    An entry without a charge or a grid export counter refuses to set up
+    (ADR-023 decision 1): with no output a recalculation would write the whole
+    input as loss. It creates nothing, schedules nothing and writes nothing; the
+    options flow stays reachable and reloads the entry when the human saves the
+    counters (``OptionsFlowWithReload``).
+
+    The formula signature (the PV inputs, the four counters, the EPS sensor) is compared with the
+    one stored in the entry data (ADR-027 decision 6): if it differs, or none was stored, the full
+    history recalculation runs by itself, in the background, once the platforms are set up. Any
+    other change of the options reloads the entry and runs nothing.
     """
+    _async_migrate_input_options(hass, entry)
+    if not output_ids(entry.options):
+        raise ConfigEntryError(translation_domain=DOMAIN, translation_key="outputs_not_assigned")
+
     hass.data.setdefault(DOMAIN, {})
 
     coordinator = EffyCoordinator(hass, entry)
     coordinator.async_setup()
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
+    await coordinator.async_load_loss_state()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
 
-    _async_check_recorder_exclusion(hass)
+    # Started after the platforms: the sensors have restored their states, so the base the
+    # recalculation hands over reaches what exists. A task of the entry, cancelled on unload.
+    signature = formula_signature(entry.options)
+    if entry.data.get(CONF_FORMULA_SIGNATURE) != signature:
+        entry.async_create_background_task(
+            hass,
+            coordinator.async_run_formula_recalculation(signature),
+            f"effy_formula_recalculation_{entry.entry_id}",
+        )
 
     return True
-
-
-def _async_check_recorder_exclusion(hass: HomeAssistant) -> None:
-    """Warn (via a persistent Repair issue) if effy's own entities are not
-    excluded from the recorder (ADR-017).
-
-    history.py writes every ``effy_*`` statistic directly, bypassing the
-    recorder's normal state-based compilation (ADR-003's internal
-    ``async_import_statistics`` usage). If ``sensor.effy_*`` is *not* also
-    excluded from the recorder itself (``recorder: exclude: entity_globs:
-    [sensor.effy_*]``), these entities keep behaving like any other
-    recorder-tracked sensor with a ``state_class`` — so HA's own native
-    statistics compiler independently, redundantly tries to compile the
-    very same 5-minute slots from their regular state history, racing
-    history.py's direct writes. That race is exactly what produced the
-    real-world traceback this ADR is based on: HA core's own
-    ``compile_missing_statistics`` raising ``sqlite3.IntegrityError:
-    UNIQUE constraint failed: statistics_short_term.metadata_id,
-    statistics_short_term.start_ts`` (or the equivalent on other DB
-    backends) — entirely outside effy's own code.
-
-    ``entity_filter`` is a pure name-pattern test: it does not require the
-    probed entity_id to actually exist, so a synthetic id matching the
-    glob is enough — no need to wait for a real effy entity to be created
-    first.
-
-    Not a config_flow validation step: recorder exclusion is global HA
-    config the user sets independently of (and possibly before) ever
-    configuring effy, and effy has no supported way to set it on the
-    user's behalf (recorder's include/exclude filters are built once from
-    YAML at recorder startup — see ADR-017). A Repairs issue is the
-    correct mechanism for "you must fix something outside this
-    integration's own config" the same way HA core integrations use it
-    for comparable cross-cutting requirements.
-    """
-    try:
-        instance = get_recorder(hass)
-        would_record = instance.entity_filter(RECORDER_EXCLUSION_PROBE_ENTITY_ID)
-    except Exception:
-        # Defensive: matches history.py's own defensive stance toward
-        # recorder-internals calls (ADR-003) — entity_filter is public but
-        # still an attribute of the internal Recorder instance, not a
-        # documented, versioned contract. Never let this diagnostic check
-        # itself break setup.
-        _LOGGER.debug("Effy: could not check recorder entity_filter", exc_info=True)
-        return
-
-    if would_record:
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            ISSUE_RECORDER_NOT_EXCLUDED,
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key=ISSUE_RECORDER_NOT_EXCLUDED,
-        )
-    else:
-        ir.async_delete_issue(hass, DOMAIN, ISSUE_RECORDER_NOT_EXCLUDED)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -106,9 +99,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unloaded:
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unloaded
-
-
-async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload the entry when options change."""
-    _LOGGER.debug("Effy: options changed – reloading entry %s", entry.entry_id)
-    await hass.config_entries.async_reload(entry.entry_id)

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -34,6 +34,8 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+
+from tests.support import role_options
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _PKG = "effy_history_under_test"
@@ -49,15 +51,36 @@ def _ts(h: int, m: int, s: int = 0, day: int = 1) -> datetime:
 # ---------------------------------------------------------------------------
 
 
+class _Statistics:
+    """Stand-in for the recorder's long-term table class (distinct from short-term)."""
+
+
+class _StatisticsShortTerm:
+    """Stand-in for the recorder's short-term table class."""
+
+
 class _SensorStateClass:
     TOTAL_INCREASING = "total_increasing"
     TOTAL = "total"
     MEASUREMENT = "measurement"
 
 
-def _load_history() -> tuple[ModuleType, ModuleType]:
-    """Return (history, const) loaded from the real files under a private
-    package name, with HA stubbed only for the duration of the load."""
+def _load_history(
+    mean_type: Any = None,
+) -> tuple[ModuleType, ModuleType, ModuleType]:
+    """Return (history, const, effy_exports) loaded from the real files under a private
+    package name, with HA stubbed only for the duration of the load.
+
+    ``mean_type`` is the ``StatisticMeanType`` a newer HA core ships (TASK-0028);
+    left out, the older-core stub applies and history.py takes its ImportError branch."""
+    loaded = _load_history_modules(mean_type)
+    return loaded["history"], loaded["const"], loaded["effy_exports"]
+
+
+def _load_history_modules(mean_type: Any = None) -> dict[str, ModuleType]:
+    """Every module ``_load_history`` loads, by file name, so that a test which needs more of
+    the real package (TASK-0045g loads the coordinator and ``__init__`` over the same history)
+    can register them under the private package name again for the time of its own load."""
     stub_names = [
         "homeassistant",
         "homeassistant.core",
@@ -68,7 +91,21 @@ def _load_history() -> tuple[ModuleType, ModuleType]:
         "homeassistant.components.recorder.db_schema",
         "homeassistant.components.recorder.models",
     ]
-    module_names = [f"{_PKG}.{n}" for n in ("const", "calculation", "sensor_utils", "history")]
+    module_names = [
+        f"{_PKG}.{n}"
+        for n in (
+            "const",
+            "effy_exports",
+            "inputs",
+            "calculation",
+            "sensor_utils",
+            "storage",
+            "cache",
+            "debug_export",
+            "recorder_storage",
+            "history",
+        )
+    ]
     touched = [*stub_names, _PKG, *module_names]
     saved: dict[str, ModuleType | None] = {name: sys.modules.get(name) for name in touched}
 
@@ -87,12 +124,15 @@ def _load_history() -> tuple[ModuleType, ModuleType]:
         stub("homeassistant.components.recorder", get_instance=lambda hass: None)
         stub(
             "homeassistant.components.recorder.db_schema",
-            Statistics=object,
-            StatisticsShortTerm=object,
+            Statistics=_Statistics,
+            StatisticsShortTerm=_StatisticsShortTerm,
         )
         # No StatisticMeanType here on purpose: history.py's defensive
         # ImportError branch handles it (older-HA code path).
-        stub("homeassistant.components.recorder.models", StatisticData=dict, StatisticMetaData=dict)
+        models: dict[str, Any] = {"StatisticData": dict, "StatisticMetaData": dict}
+        if mean_type is not None:
+            models["StatisticMeanType"] = mean_type
+        stub("homeassistant.components.recorder.models", **models)
 
         pkg = ModuleType(_PKG)
         pkg.__path__ = [str(_BASE)]
@@ -100,7 +140,18 @@ def _load_history() -> tuple[ModuleType, ModuleType]:
         sys.modules[_PKG] = pkg
 
         loaded: dict[str, ModuleType] = {}
-        for name in ("const", "calculation", "sensor_utils", "history"):
+        for name in (
+            "const",
+            "effy_exports",
+            "inputs",
+            "calculation",
+            "sensor_utils",
+            "storage",
+            "cache",
+            "debug_export",
+            "recorder_storage",
+            "history",
+        ):
             spec = importlib.util.spec_from_file_location(f"{_PKG}.{name}", _BASE / f"{name}.py")
             assert spec and spec.loader
             mod = importlib.util.module_from_spec(spec)
@@ -115,10 +166,11 @@ def _load_history() -> tuple[ModuleType, ModuleType]:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = previous
-    return loaded["history"], loaded["const"]
+    return loaded
 
 
-_history, _const = _load_history()
+_MODULES = _load_history_modules()
+_history, _const, _exports = _MODULES["history"], _MODULES["const"], _MODULES["effy_exports"]
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +193,10 @@ class _World:
     stats_calls: list[tuple[datetime, datetime]] = field(default_factory=list)
     # include_long_term flag of every statistics write, in call order (ADR-011 D2)
     write_flags: list[bool] = field(default_factory=list)
+    # (include_long_term, include_short_term, {statistic_id: slot_values}) of every write
+    write_calls: list[tuple[bool, bool, dict[str, list[tuple[datetime, float]]]]] = field(
+        default_factory=list
+    )
     # one record per timer cycle run by _run_timer_cycles
     cycles: list[_Cycle] = field(default_factory=list)
 
@@ -199,7 +255,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
         return valid[-1] if valid else None
 
     def fetch_stats(
-        _hass: Any, eids: list[str], start: datetime, end: datetime
+        _hass: Any, eids: list[str], start: datetime, end: datetime, _max_ids: Any = ()
     ) -> dict[str, list[dict[str, Any]]]:
         world.stats_calls.append((start, end))
         slot = timedelta(minutes=5)
@@ -217,10 +273,20 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
         per_sensor: dict[str, dict[str, Any]],
         short_term_cutoff: datetime | None = None,
         include_long_term: bool = True,
+        include_short_term: bool = True,
     ) -> int:
         world.write_flags.append(include_long_term)
+        world.write_calls.append(
+            (
+                include_long_term,
+                include_short_term,
+                {eid: list(info["slot_values"]) for eid, info in per_sensor.items()},
+            )
+        )
         written = 0
         for eid, info in per_sensor.items():
+            if not include_short_term:
+                continue
             for slot, value in info["slot_values"]:
                 world.store.setdefault(eid, {})[slot] = value
                 written += 1
@@ -238,12 +304,11 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
     monkeypatch.setattr(h, "datetime", _FrozenDatetime)
 
 
-def _options(inputs: list[str], outputs: list[str] | None = None) -> dict[str, Any]:
-    return {
-        _const.CONF_INPUT_SENSORS: inputs,
-        _const.CONF_OUTPUT_SENSORS: outputs or [],
-        _const.CONF_MAX_HISTORY_DAYS: 5,
-    }
+def _options(
+    inputs: list[str], outputs: list[str] | None = None, bms: list[str] | None = None
+) -> dict[str, Any]:
+    """``inputs`` are the PV inputs, ``bms`` the BMS inputs (ADR-019)."""
+    return role_options(inputs, bms or [], outputs or [], **{_const.CONF_MAX_HISTORY_DAYS: 5})
 
 
 def _energy_world(**sensors: list[tuple[datetime, str]]) -> _World:
@@ -264,6 +329,7 @@ async def _run_timer_cycles(
     pause: tuple[datetime, datetime] | None = None,
     restart_after_pause: bool = False,
     catch_up: bool = True,
+    noise: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[datetime, float]]:
     """Run async_recalculate_recent every 5 minutes, the way
     EffyCoordinator's slot timer does: one reading cache shared across
@@ -288,12 +354,13 @@ async def _run_timer_cycles(
             continue
         anchors_before = len(world.anchor_calls)
         flags_before = len(world.write_flags)
-        _written, earliest, touched, last_values = await _history.async_recalculate_recent(
+        _written, earliest, touched, last_values, _deltas = await _history.async_recalculate_recent(
             object(),
             options,
             now,
             energy_reading_cache=cache,
             trigger_since=_history.recent_trigger_since(previous_run, now) if catch_up else None,
+            noise=noise,
         )
         previous_run = now
         world.cycles.append(
@@ -313,10 +380,13 @@ async def _run_timer_cycles(
 
 
 async def _run_full_recalc(
-    world: _World, options: dict[str, Any], at: datetime
+    world: _World,
+    options: dict[str, Any],
+    at: datetime,
+    noise: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[datetime, float]]:
     _FrozenDatetime.frozen = at
-    await _history.async_recalculate_history(object(), options)
+    await _history.async_recalculate_history(object(), options, noise=noise)
     result = {eid: dict(slots) for eid, slots in world.store.items()}
     world.store.clear()
     return result
@@ -498,7 +568,7 @@ class TestRewriteRangeBehaviour:
         _install(monkeypatch, world)
         now = _ts(12, 0, 5)
 
-        written, earliest, _touched, _last = await _history.async_recalculate_recent(
+        written, earliest, _touched, _last, _deltas = await _history.async_recalculate_recent(
             object(), _options([SENSOR]), now
         )
 
@@ -518,7 +588,7 @@ class TestRewriteRangeBehaviour:
         _install(monkeypatch, world)
         now = _ts(10, 55, 5)
 
-        _written, earliest, _touched, _last = await _history.async_recalculate_recent(
+        _written, earliest, _touched, _last, _deltas = await _history.async_recalculate_recent(
             object(), _options([SENSOR, c]), now
         )
 
@@ -546,7 +616,7 @@ class TestRewriteRangeBehaviour:
         _install(monkeypatch, world)
         now = _ts(12, 0, 5, day=4)
 
-        _written, earliest, _touched, _last = await _history.async_recalculate_recent(
+        _written, earliest, _touched, _last, _deltas = await _history.async_recalculate_recent(
             object(), _options([SENSOR]), now
         )
 
@@ -621,7 +691,7 @@ class TestCatchUpAfterPause:
         _install(monkeypatch, world)
         now = _ts(12, 0, 5)
 
-        _w, earliest, _t, _l = await _history.async_recalculate_recent(
+        _w, earliest, _t, _l, _deltas = await _history.async_recalculate_recent(
             object(),
             _options([SENSOR]),
             now,
@@ -642,7 +712,7 @@ class TestCatchUpAfterPause:
         _install(monkeypatch, world)
         now = _ts(12, 0, 5, day=2)
 
-        _w, earliest, _t, _l = await _history.async_recalculate_recent(
+        _w, earliest, _t, _l, _deltas = await _history.async_recalculate_recent(
             object(),
             _options([SENSOR]),
             now,
@@ -665,7 +735,7 @@ class TestCatchUpAfterPause:
         _install(monkeypatch, world)
         now = _ts(12, 0, 5, day=4)
 
-        _w, earliest, _t, _l = await _history.async_recalculate_recent(
+        _w, earliest, _t, _l, _deltas = await _history.async_recalculate_recent(
             object(), _options([SENSOR]), now, trigger_since=_ts(9, 5, day=1)
         )
 
@@ -682,8 +752,8 @@ class TestCatchUpAfterPause:
 
 
 # ---------------------------------------------------------------------------
-# AUDIT-0002, Issue 2 — the open slot gets the previous slot's value
-# (ADR-016 Amendment 2026-10-06)
+# TASK-0007a — Effy writes no statistic for the open slot
+# (ADR-016 Amendment 2026-10-16; supersedes the 2026-10-06 provisional value)
 # ---------------------------------------------------------------------------
 
 
@@ -702,7 +772,7 @@ def _steady_then_faster_readings(step: float = 0.002) -> list[tuple[datetime, st
 OUT = "sensor.bms_out"
 
 
-class TestOpenSlotProvisionalValue:
+class TestNoOpenSlotStatistic:
     def _world(self, monkeypatch: pytest.MonkeyPatch) -> _World:
         """Input 0.12 kW (0.24 kW from 12:00) and an output counter at half
         that, so the *effective* value (the output's share) is non-zero too."""
@@ -715,7 +785,7 @@ class TestOpenSlotProvisionalValue:
         _install(monkeypatch, world)
         return world
 
-    async def test_open_slot_carries_the_previous_slots_value_and_is_pushed(
+    async def test_slot_job_writes_no_row_for_the_open_slot_and_pushes_the_last_completed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         world = self._world(monkeypatch)
@@ -723,47 +793,54 @@ class TestOpenSlotProvisionalValue:
         effective_id = _history._effy_entity_id(SENSOR)
 
         timer = await _run_timer_cycles(
-            world, _options([SENSOR], [OUT]), _ts(12, 0, 5), _ts(12, 0, 5)
+            world, _options([SENSOR], [OUT]), _ts(12, 0, 10), _ts(12, 0, 10)
         )
 
         power, effective = timer[power_id], timer[effective_id]
         assert power[_ts(11, 55)] == pytest.approx(0.12)  # 0.002 kWh/min = 0.12 kW
-        assert power[_ts(12, 0)] == power[_ts(11, 55)]  # the open slot: carried, not ~0
         assert effective[_ts(11, 55)] == pytest.approx(0.06)
-        assert effective[_ts(12, 0)] == effective[_ts(11, 55)]
+        for eid, series in timer.items():  # no series has a row for the open slot
+            assert max(series) <= _ts(11, 55), eid
         cycle = world.cycles[0]
-        assert cycle.last_values[power_id] == (cycle.last_values[power_id][0], "kW")
+        # the live value is the last completed slot's calculated value
         assert cycle.last_values[power_id][0] == pytest.approx(0.12)
-        assert cycle.last_values[effective_id] == (cycle.last_values[effective_id][0], "kW")
+        assert cycle.last_values[power_id][1] == "kW"
         assert cycle.last_values[effective_id][0] == pytest.approx(0.06)
+        assert cycle.last_values[effective_id][1] == "kW"
         assert {power_id, effective_id} <= cycle.touched
 
-    async def test_the_next_cycle_replaces_the_guess_with_the_real_value(
+    async def test_the_next_cycle_updates_the_completed_slot_with_its_real_value(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         world = self._world(monkeypatch)
         power_id = _history._effy_power_entity_id(SENSOR)
 
         timer = await _run_timer_cycles(
-            world, _options([SENSOR], [OUT]), _ts(12, 0, 5), _ts(12, 5, 5)
+            world, _options([SENSOR], [OUT]), _ts(12, 0, 10), _ts(12, 5, 10)
         )
 
-        # slot 12:00 was 0.12 (guess) after the first cycle; the second one
-        # saw the real 0.004 kWh/min = 0.24 kW, and the new open slot 12:05
-        # carries *that*.
+        # 12:00 was never written while open; the second cycle writes it once,
+        # closed, with the real 0.004 kWh/min = 0.24 kW; 12:05 is not written.
         assert timer[power_id][_ts(12, 0)] == pytest.approx(0.24)
-        assert timer[power_id][_ts(12, 5)] == pytest.approx(0.24)
+        assert _ts(12, 5) not in timer[power_id]
 
-    async def test_full_history_recalc_is_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Scope: only the slot-timer path carries a guess forward."""
+    async def test_full_history_recalc_writes_no_open_slot_and_pushes_the_last_completed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         world = self._world(monkeypatch)
         power_id = _history._effy_power_entity_id(SENSOR)
+        _FrozenDatetime.frozen = _ts(12, 0, 10)
 
-        full = await _run_full_recalc(world, _options([SENSOR], [OUT]), _ts(12, 0, 5))
+        _written, _start, touched, last_values, _deltas = await _history.async_recalculate_history(
+            object(), _options([SENSOR], [OUT])
+        )
 
-        assert full[power_id][_ts(12, 0)] < 0.01  # still the 5-second sliver, ~0
+        assert max(world.store[power_id]) == _ts(11, 55)  # no ~0 sliver for 12:00
+        assert last_values[power_id][0] == pytest.approx(0.12)  # not the ~0 sliver
+        assert last_values[power_id][1] == "kW"
+        assert power_id in touched
 
-    async def test_sensor_that_is_offline_right_now_gets_no_guess(
+    async def test_sensor_that_is_offline_right_now_still_has_nothing_to_write(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         readings = [(_ts(11, 0), "5.00"), (_ts(11, 30), "5.01"), (_ts(11, 58), "unavailable")]
@@ -771,15 +848,12 @@ class TestOpenSlotProvisionalValue:
         _install(monkeypatch, world)
         power_id = _history._effy_power_entity_id(SENSOR)
 
-        timer = await _run_timer_cycles(world, _options([SENSOR]), _ts(12, 0, 5), _ts(12, 0, 5))
+        timer = await _run_timer_cycles(world, _options([SENSOR]), _ts(12, 0, 10), _ts(12, 0, 10))
 
         assert _ts(12, 0) not in timer.get(power_id, {})
 
-    async def test_smoothed_series_is_not_extended_into_the_open_slot(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Power-family inputs only ever have compiled (closed) slots; there
-        is no drop to 0 to fix, and nothing is invented for them."""
+    async def test_smoothed_series_is_unaffected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Power-family inputs only ever have compiled (closed) slots."""
         c = "sensor.c_in"
         world = _energy_world(**{SENSOR: _steady_then_faster_readings()})
         world.units[c] = "W"
@@ -787,10 +861,154 @@ class TestOpenSlotProvisionalValue:
         world.power_means[c] = {_ts(11, 0) + timedelta(minutes=5 * i): 80.0 for i in range(12)}
         _install(monkeypatch, world)
 
-        timer = await _run_timer_cycles(world, _options([SENSOR, c]), _ts(12, 0, 5), _ts(12, 0, 5))
+        timer = await _run_timer_cycles(
+            world, _options([SENSOR, c]), _ts(12, 0, 10), _ts(12, 0, 10)
+        )
 
-        smoothed = timer[_history._effy_smoothed_entity_id(c)]
-        assert max(smoothed) == _ts(11, 55)
+        assert max(timer[_history._effy_smoothed_entity_id(c)]) == _ts(11, 55)
+
+
+class TestEffyWritesMeanAndStateOnly:
+    """HA's ``_update_statistics`` replaces every column of an updated row, so an
+    Effy update of a row the recorder inserted leaves ``min``/``max`` NULL (the
+    recorder's native values are replaced). Effy therefore must never send
+    ``min``/``max``/``sum`` (TASK-0007a)."""
+
+    async def test_every_written_statistic_has_exactly_start_mean_and_state(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorded: list[tuple[Any, list[dict[str, Any]], Any]] = []
+
+        class _Instance:
+            def async_import_statistics(
+                self, metadata: Any, stats: list[dict[str, Any]], table: Any
+            ) -> None:
+                recorded.append((metadata, stats, table))
+
+            async def async_block_till_done(self) -> None:
+                return None
+
+        real_write = _history._write_recorder_statistics
+        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _Instance())
+        series = {
+            "sensor.effy_x": {
+                "unit": "kW",
+                "slot_values": [(_ts(11, 50), 1.0), (_ts(11, 55), 2.0)],
+            }
+        }
+        await real_write(object(), series, include_long_term=True)
+        assert recorded
+        for _meta, stats, _table in recorded:
+            for row in stats:
+                assert set(row) == {"start", "mean", "state"}
+
+    async def test_the_rows_carry_exactly_the_published_aggregations(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """TASK-0009, ADR-021 §3: ``aggregations`` in the published list is one
+        constant; it must equal what the writer sends, short-term and long-term."""
+        recorded: list[list[dict[str, Any]]] = []
+
+        class _Instance:
+            def async_import_statistics(
+                self, metadata: Any, stats: list[dict[str, Any]], table: Any
+            ) -> None:
+                recorded.append(stats)
+
+            async def async_block_till_done(self) -> None:
+                return None
+
+        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _Instance())
+        series = {
+            "sensor.effy_x": {
+                "unit": "kW",
+                "slot_values": [(_ts(11, 50), 1.0), (_ts(11, 55), 2.0)],
+            }
+        }
+        await _history._write_recorder_statistics(object(), series, include_long_term=True)
+        assert len(recorded) == 2  # the short-term and the long-term table
+        for stats in recorded:
+            for row in stats:
+                assert set(row) - {"start"} == set(_exports.EFFY_AGGREGATIONS)
+
+    async def test_short_term_can_be_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        recorded: list[Any] = []
+
+        class _Instance:
+            def async_import_statistics(self, metadata: Any, stats: Any, table: Any) -> None:
+                recorded.append(table)
+
+            async def async_block_till_done(self) -> None:
+                return None
+
+        real_write = _history._write_recorder_statistics
+        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _Instance())
+        series = {"sensor.effy_x": {"unit": "kW", "slot_values": [(_ts(11, 55), 2.0)]}}
+        await real_write(object(), series, include_long_term=True, include_short_term=False)
+        assert recorded == [_history.Statistics]  # only the long-term table
+
+        recorded.clear()
+        await real_write(object(), series, include_long_term=True)
+        assert recorded == [_history.StatisticsShortTerm, _history.Statistics]
+
+
+class TestRewriteHourly:
+    """``async_rewrite_hourly``: the hour's long-term mean from the 12 short-term
+    rows read back, written once (TASK-0007a, ADR-011 Amendment 2026-10-16)."""
+
+    X = "sensor.effy_x"
+    Y = "sensor.effy_y"
+    HOUR = _ts(11, 0)
+
+    def _world(self) -> _World:
+        world = _World()
+        world.power_means[self.X] = {_ts(11, 5 * i): float(i) for i in range(12)}
+        world.power_means[self.Y] = {_ts(11, 5 * i): 10.0 for i in range(12)}
+        return world
+
+    async def test_writes_the_mean_of_the_twelve_slots_for_every_statistic(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = self._world()
+        _install(monkeypatch, world)
+        count = await _history.async_rewrite_hourly(
+            object(), {self.X: "kW", self.Y: "W"}, self.HOUR
+        )
+        assert count == 2
+        assert len(world.write_calls) == 1
+        long_term, short_term, series = world.write_calls[0]
+        assert long_term is True and short_term is False  # hourly only
+        assert [v for _s, v in series[self.X]] == [float(i) for i in range(12)]
+        assert len(series[self.Y]) == 12
+
+    async def test_reads_exactly_the_hour(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        world = self._world()
+        _install(monkeypatch, world)
+        await _history.async_rewrite_hourly(object(), {self.X: "kW"}, self.HOUR)
+        assert world.stats_calls == [(_ts(11, 0), _ts(12, 0))]
+
+    async def test_a_statistic_without_rows_is_skipped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = self._world()
+        _install(monkeypatch, world)
+        count = await _history.async_rewrite_hourly(
+            object(), {self.X: "kW", "sensor.effy_none": "kW"}, self.HOUR
+        )
+        assert count == 1
+        assert set(world.write_calls[0][2]) == {self.X}
+
+    async def test_nothing_is_written_when_there_is_nothing_to_rewrite(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = self._world()
+        _install(monkeypatch, world)
+        assert await _history.async_rewrite_hourly(object(), {}, self.HOUR) == 0
+        assert (
+            await _history.async_rewrite_hourly(object(), {"sensor.effy_none": "kW"}, self.HOUR)
+            == 0
+        )
+        assert world.write_calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -881,4 +1099,232 @@ class TestAuditCoverageGaps:
         effective = timer[effective_id]  # single input, no output: all loss, i.e. 0
         assert cycle.last_values[effective_id] == (cycle.last_values[effective_id][0], "kW")
         assert cycle.last_values[effective_id][0] == pytest.approx(effective[max(effective)])
-        assert cycle.touched == {power_id, effective_id}
+        # the single input is a PV input: the PV combined series (TASK-0045a) is touched too,
+        # in W, and is that input's effective value (single input, no output: 0)
+        pv_sum_id = _const.PV_SUM_ENTITY_ID
+        pv_share_id = _const.PV_SHARE_ENTITY_ID  # TASK-0046: one more series of an entry with PV
+        assert cycle.touched == {power_id, effective_id, pv_sum_id, pv_share_id}
+        pv_sum_value, pv_sum_unit = cycle.last_values[pv_sum_id]
+        assert pv_sum_value == pytest.approx(0.0)
+        assert pv_sum_unit == "W"
+        # nothing fed an output (all loss): the share is 0 %, a value and not a gap
+        assert cycle.last_values[pv_share_id] == (0.0, "%")
+
+
+# ---------------------------------------------------------------------------
+# Recorder-synchronized trigger (TASK-0006): the probe of the slot job
+# ---------------------------------------------------------------------------
+
+
+def _power_world(**sensors: dict[datetime, float]) -> _World:
+    world = _World()
+    for eid, means in sensors.items():
+        world.power_means[eid] = means
+        world.units[eid] = "W"
+        world.state_classes[eid] = _SensorStateClass.MEASUREMENT
+    return world
+
+
+class TestProbeLastSlotReady:
+    """``async_probe_last_slot_ready`` is False only while a power-family sensor
+    is demonstrably still being compiled: the slot before the last completed one
+    has a ``mean`` and the last completed one has none."""
+
+    NOW = _ts(10, 0, 10)  # the recorder event of the 10:00 boundary
+    PREV = _ts(9, 50)
+    LAST = _ts(9, 55)
+
+    async def _probe(
+        self, monkeypatch: pytest.MonkeyPatch, world: _World, inputs: list[str], outputs: list[str]
+    ) -> bool:
+        _install(monkeypatch, world)
+        return bool(
+            await _history.async_probe_last_slot_ready(
+                object(), _options(inputs, outputs), self.NOW
+            )
+        )
+
+    async def test_pending_when_the_previous_slot_has_a_value_and_the_last_has_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = _power_world(**{"sensor.pv": {self.PREV: 100.0}})
+        assert await self._probe(monkeypatch, world, ["sensor.pv"], []) is False
+
+    async def test_ready_when_both_slots_have_a_value(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = _power_world(**{"sensor.pv": {self.PREV: 100.0, self.LAST: 120.0}})
+        assert await self._probe(monkeypatch, world, ["sensor.pv"], []) is True
+
+    async def test_a_sensor_with_no_data_never_delays_the_job(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = _power_world(**{"sensor.pv": {}})
+        assert await self._probe(monkeypatch, world, ["sensor.pv"], []) is True
+
+    async def test_one_pending_sensor_among_ready_ones_is_enough(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = _power_world(
+            **{
+                "sensor.pv_a": {self.PREV: 1.0, self.LAST: 2.0},
+                "sensor.grid_export": {self.PREV: 3.0},  # an output counts too
+            }
+        )
+        assert (
+            await self._probe(monkeypatch, world, ["sensor.pv_a"], ["sensor.grid_export"]) is False
+        )
+
+    async def test_energy_family_sensors_are_not_probed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Energy-family values come from raw states, not from the compiled slot.
+        world = _energy_world(**{"sensor.bms_kwh": [(_ts(9, 0), "1.00")]})
+        assert await self._probe(monkeypatch, world, ["sensor.bms_kwh"], []) is True
+        assert world.stats_calls == []  # nothing was read from the recorder
+
+    async def test_reads_only_the_two_slots_before_now(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = _power_world(**{"sensor.pv": {self.PREV: 1.0, self.LAST: 2.0}})
+        await self._probe(monkeypatch, world, ["sensor.pv"], [])
+        assert world.stats_calls == [(self.PREV, self.NOW.replace(second=0))]
+
+
+# ---------------------------------------------------------------------------
+# TASK-0008 / ADR-019: the two input lists are one mixed pool for the waterfall
+# ---------------------------------------------------------------------------
+
+
+class TestSplitInputsAreOnePool:
+    """The same sources, split into PV and BMS inputs in any way and in any order
+    within a list, give results identical to the unsplit list."""
+
+    A, B, C = "sensor.a_in", "sensor.b_out", "sensor.c_in"
+
+    def _world(self) -> _World:
+        world = _energy_world(
+            **{
+                self.A: _screenshot_readings(),
+                self.B: [(_ts(7, 0), "1.00"), (_ts(9, 40), "1.01")]
+                + [
+                    (_ts(10, 0) + timedelta(minutes=8 * i), f"{1.01 + 0.01 * (i + 1):.2f}")
+                    for i in range(22)
+                ],
+            }
+        )
+        world.units[self.C] = "W"
+        world.state_classes[self.C] = _SensorStateClass.MEASUREMENT
+        slot = _ts(9, 0)
+        while slot < _ts(13, 30):
+            world.power_means[self.C] = {**world.power_means.get(self.C, {}), slot: 90.0}
+            slot += timedelta(minutes=5)
+        return world
+
+    # The unit factor that turns an input's effective series into W: the energy-family A is
+    # written in kW, the power-family C in W (ADR-008).
+    _TO_W = {A: 1000.0, C: 1.0}
+
+    @staticmethod
+    def _without_pv_sum(
+        result: dict[str, dict[datetime, float]],
+    ) -> dict[str, dict[datetime, float]]:
+        """Every series but the PV combined series and the PV share: the split changes which
+        inputs are PV, and so by definition (ADR-027 decision 1, amendment 2026-11-09) what
+        those two add up and relate."""
+        return {
+            eid: slots
+            for eid, slots in result.items()
+            if eid not in (_const.PV_SUM_ENTITY_ID, _const.PV_SHARE_ENTITY_ID)
+        }
+
+    def _assert_pv_share_is_the_pv_part_of_the_inputs(
+        self, result: dict[str, dict[datetime, float]], pv: list[str], label: str
+    ) -> None:
+        """The PV share (TASK-0046) is, per slot, 100 x the effective PV over all effective
+        inputs (A and C, whatever their roles), and it exists only with a PV input."""
+        if not pv:
+            assert _const.PV_SHARE_ENTITY_ID not in result, label
+            return
+        inputs = {eid: result[_history._effy_entity_id(eid)] for eid in (self.A, self.C)}
+        slots = {slot for series in inputs.values() for slot in series}
+        expected = {}
+        for slot in slots:
+            watts = {eid: self._TO_W[eid] * s[slot] for eid, s in inputs.items() if slot in s}
+            total = sum(watts.values())
+            expected[slot] = 100 * sum(watts[e] for e in pv if e in watts) / total if total else 0.0
+        assert result[_const.PV_SHARE_ENTITY_ID].keys() == expected.keys(), label
+        assert result[_const.PV_SHARE_ENTITY_ID] == pytest.approx(expected), label
+
+    def _assert_pv_sum_adds_the_pv_inputs(
+        self, result: dict[str, dict[datetime, float]], pv: list[str], label: str
+    ) -> None:
+        """The PV combined series is the effective values of exactly the PV inputs, in W; it
+        has a row in every slot in which one of them has one, and no series without PV."""
+        if not pv:
+            assert _const.PV_SUM_ENTITY_ID not in result, label
+            return
+        effective = {eid: result[_history._effy_entity_id(eid)] for eid in pv}
+        slots = {slot for series in effective.values() for slot in series}
+        expected = {
+            slot: sum(
+                self._TO_W[eid] * series[slot]
+                for eid, series in effective.items()
+                if slot in series
+            )
+            for slot in slots
+        }
+        assert result[_const.PV_SUM_ENTITY_ID].keys() == expected.keys(), label
+        assert result[_const.PV_SUM_ENTITY_ID] == pytest.approx(expected), label
+
+    async def test_full_recalculation_is_identical_for_every_split(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a, b, c = self.A, self.B, self.C
+        world = self._world()
+        _install(monkeypatch, world)
+        unsplit = await _run_full_recalc(world, _options([a, c], [b]), _ts(13, 5, 5))
+        assert len(unsplit) >= 3
+        self._assert_pv_sum_adds_the_pv_inputs(unsplit, [a, c], "unsplit")
+        self._assert_pv_share_is_the_pv_part_of_the_inputs(unsplit, [a, c], "unsplit")
+        splits = {
+            "pv a / bms c": (_options([a], [b], bms=[c]), [a]),
+            "pv c / bms a": (_options([c], [b], bms=[a]), [c]),
+            "all bms": (_options([], [b], bms=[a, c]), []),
+            "all bms, reversed": (_options([], [b], bms=[c, a]), []),
+            "pv reversed": (_options([c, a], [b]), [c, a]),
+        }
+        for label, (options, pv) in splits.items():
+            result = await _run_full_recalc(world, options, _ts(13, 5, 5))
+            # everything the roles must not change is still exactly identical
+            assert self._without_pv_sum(result) == self._without_pv_sum(unsplit), label
+            self._assert_pv_sum_adds_the_pv_inputs(result, pv, label)
+            self._assert_pv_share_is_the_pv_part_of_the_inputs(result, pv, label)
+
+    async def test_slot_timer_path_is_identical_for_a_split(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a, b, c = self.A, self.B, self.C
+        world = self._world()
+        _install(monkeypatch, world)
+        unsplit = await _run_timer_cycles(
+            world, _options([a, c], [b]), _ts(10, 0, 5), _ts(13, 5, 5)
+        )
+        split = await _run_timer_cycles(
+            world, _options([a], [b], bms=[c]), _ts(10, 0, 5), _ts(13, 5, 5)
+        )
+        assert self._without_pv_sum(split) == self._without_pv_sum(unsplit)
+        self._assert_pv_sum_adds_the_pv_inputs(unsplit, [a, c], "unsplit")
+        self._assert_pv_sum_adds_the_pv_inputs(split, [a], "split")
+        self._assert_pv_share_is_the_pv_part_of_the_inputs(unsplit, [a, c], "unsplit")
+        self._assert_pv_share_is_the_pv_part_of_the_inputs(split, [a], "split")
+
+    async def test_the_probe_sees_a_bms_only_power_sensor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = _power_world(**{"sensor.bms_power": {_ts(9, 50): 100.0}})
+        _install(monkeypatch, world)
+        ready = await _history.async_probe_last_slot_ready(
+            object(), _options([], bms=["sensor.bms_power"]), _ts(10, 0, 10)
+        )
+        assert ready is False  # the BMS list is part of the probed pool

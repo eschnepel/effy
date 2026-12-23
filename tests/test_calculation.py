@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import math
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -37,12 +38,15 @@ _spec.loader.exec_module(_calculation)
 if not TYPE_CHECKING:
     SensorReading = _calculation.SensorReading
 distribute_loss = _calculation.distribute_loss
+split_signed_reading = _calculation.split_signed_reading
+split_eps_readings = _calculation.split_eps_readings
+household_consumption = _calculation.household_consumption
 effective_in_original_unit = _calculation.effective_in_original_unit
 trapezoidal_slot_contributions = _calculation.trapezoidal_slot_contributions
 trapezoidal_jump_windows = _calculation.trapezoidal_jump_windows
 recent_rewrite_start = _calculation.recent_rewrite_start
 recent_trigger_from = _calculation.recent_trigger_from
-carry_forward_open_slot = _calculation.carry_forward_open_slot
+drop_open_slot = _calculation.drop_open_slot
 _parse_energy_state = _calculation._parse_energy_state
 TRAPEZOID_MAX_MINUTES = _calculation.TRAPEZOID_MAX_MINUTES
 interpolate_slot_gaps = _calculation.interpolate_slot_gaps
@@ -171,6 +175,185 @@ class TestSingleSensor:
         outputs = [_r("load", 900)]
         dist = distribute_loss(inputs, outputs)
         assert sum(dist.effective_values_w.values()) == pytest.approx(900.0)
+
+
+class TestSplitSignedReading:
+    """The EPS sensor's signed reading becomes an input half and an output half (ADR-026)."""
+
+    def test_positive_value_is_an_eps_output(self) -> None:
+        eps_in, eps_out = split_signed_reading(_r("eps", 200))
+        assert eps_in.raw_value == 0.0
+        assert eps_out.raw_value == 200.0
+
+    def test_negative_value_is_an_eps_input(self) -> None:
+        eps_in, eps_out = split_signed_reading(_r("eps", -150))
+        assert eps_in.raw_value == 150.0
+        assert eps_out.raw_value == 0.0
+
+    def test_zero_gives_two_zero_halves(self) -> None:
+        eps_in, eps_out = split_signed_reading(_r("eps", 0))
+        assert eps_in.raw_value == 0.0
+        assert eps_out.raw_value == 0.0
+
+    @pytest.mark.parametrize("value", [-300.0, -0.5, 0.0, 0.5, 300.0])
+    def test_halves_recombine_and_at_most_one_is_set(self, value: float) -> None:
+        eps_in, eps_out = split_signed_reading(_r("eps", value))
+        assert eps_in.raw_value >= 0.0
+        assert eps_out.raw_value >= 0.0
+        assert eps_in.raw_value == 0.0 or eps_out.raw_value == 0.0
+        assert eps_out.raw_value - eps_in.raw_value == pytest.approx(value)
+
+    @pytest.mark.parametrize("value", [-5.0, 0.0, 5.0])
+    def test_a_zero_half_is_never_a_negative_zero(self, value: float) -> None:
+        for half in split_signed_reading(_r("eps", value)):
+            assert math.copysign(1.0, half.raw_value) == 1.0
+
+    @pytest.mark.parametrize("unit", ["W", "kW"])
+    def test_halves_keep_entity_id_and_unit_and_do_not_convert(self, unit: str) -> None:
+        eps_in, eps_out = split_signed_reading(_r("sensor.eps", -0.25, unit))
+        assert eps_in.entity_id == eps_out.entity_id == "sensor.eps"
+        assert eps_in.original_unit == eps_out.original_unit == unit
+        assert eps_in.raw_value == 0.25
+
+    def test_the_reading_is_not_mutated(self) -> None:
+        reading = _r("eps", -40)
+        split_signed_reading(reading)
+        assert reading.raw_value == -40
+        assert reading.original_unit == "W"
+
+
+class TestSplitEpsReadings:
+    """One slot's readings with the signed EPS reading among the inputs (ADR-026 decision 2)."""
+
+    def test_a_negative_eps_reading_becomes_an_input_half_in_place(self) -> None:
+        inputs = [_r("pv", 500), _r("eps", -150), _r("grid", 1000)]
+        outputs = [_r("charge", 1300)]
+        new_inputs, new_outputs = split_eps_readings("eps", inputs, outputs)
+        assert [r.entity_id for r in new_inputs] == ["pv", "eps", "grid"]  # same place
+        assert [r.raw_value for r in new_inputs] == [500, 150, 1000]
+        assert new_outputs == outputs  # no output half
+
+    def test_a_positive_eps_reading_is_an_input_of_zero_and_an_appended_output(self) -> None:
+        inputs = [_r("pv", 500), _r("eps", 200)]
+        outputs = [_r("charge", 600)]
+        new_inputs, new_outputs = split_eps_readings("eps", inputs, outputs)
+        assert [r.raw_value for r in new_inputs] == [500, 0.0]  # the sensor keeps its row
+        assert [(r.entity_id, r.raw_value) for r in new_outputs] == [("charge", 600), ("eps", 200)]
+
+    def test_a_zero_eps_reading_adds_no_output(self) -> None:
+        new_inputs, new_outputs = split_eps_readings("eps", [_r("eps", 0.0)], [_r("charge", 1)])
+        assert [r.raw_value for r in new_inputs] == [0.0]
+        assert [r.entity_id for r in new_outputs] == ["charge"]
+
+    def test_a_slot_without_an_eps_reading_is_unchanged(self) -> None:
+        inputs, outputs = [_r("pv", 500)], [_r("charge", 400)]
+        new_inputs, new_outputs = split_eps_readings("eps", inputs, outputs)
+        assert new_inputs == inputs and new_outputs == outputs
+
+    def test_the_given_lists_are_not_mutated_and_the_unit_is_kept(self) -> None:
+        inputs, outputs = [_r("eps", 0.2, "kW")], [_r("charge", 1.0, "kW")]
+        new_inputs, new_outputs = split_eps_readings("eps", inputs, outputs)
+        assert inputs[0].raw_value == 0.2 and len(outputs) == 1
+        assert new_outputs[-1].original_unit == "kW" and new_outputs[-1].raw_value == 0.2
+        assert new_inputs is not inputs and new_outputs is not outputs
+
+    def test_the_result_feeds_distribute_loss_as_the_formula_says(self) -> None:
+        # 1000 W + 500 W in, 1300 W out, 150 W fed in through the port: loss 350 W
+        inputs = [_r("grid", 1000), _r("pv", 500), _r("eps", -150)]
+        new_inputs, new_outputs = split_eps_readings("eps", inputs, [_r("charge", 1300)])
+        assert distribute_loss(new_inputs, new_outputs).total_loss_w == pytest.approx(350.0)
+
+
+class TestEpsFormula:
+    """What the split does to the loss formula and the waterfall (ADR-026, ADR-001, ADR-005).
+
+    Base case without an EPS sensor: grid import 1000 W and PV 500 W in,
+    charge 1300 W out, so the loss is 200 W.
+    """
+
+    @staticmethod
+    def _base_inputs() -> list[SensorReading]:
+        return [_r("grid_import", 1000), _r("pv", 500)]
+
+    @staticmethod
+    def _with_eps(value: float, unit: str = "W") -> tuple[list[SensorReading], list[SensorReading]]:
+        eps_in, eps_out = split_signed_reading(_r("eps", value, unit))
+        inputs = [*TestEpsFormula._base_inputs(), eps_in]
+        outputs = [_r("charge", 1300), eps_out]
+        return inputs, outputs
+
+    def test_base_case(self) -> None:
+        dist = distribute_loss(self._base_inputs(), [_r("charge", 1300)])
+        assert dist.total_loss_w == pytest.approx(200.0)
+
+    def test_an_eps_output_lowers_the_loss_by_its_power(self) -> None:
+        # 200 W leave through the EPS port: that energy is no longer "loss".
+        inputs, outputs = self._with_eps(200)
+        dist = distribute_loss(inputs, outputs)
+        assert dist.total_loss_w == pytest.approx(0.0)
+
+    def test_a_smaller_eps_output_lowers_it_by_exactly_that_much(self) -> None:
+        inputs, outputs = self._with_eps(120)
+        dist = distribute_loss(inputs, outputs)
+        assert dist.total_loss_w == pytest.approx(200.0 - 120.0)
+
+    def test_an_eps_output_above_the_loss_is_capped_at_zero_loss(self) -> None:
+        inputs, outputs = self._with_eps(500)
+        dist = distribute_loss(inputs, outputs)
+        assert dist.total_loss_w == 0.0
+        assert all(share == 0.0 for share in dist.shares.values())
+
+    def test_an_eps_input_raises_the_input_total_and_takes_an_equal_share(self) -> None:
+        inputs, outputs = self._with_eps(-150)
+        dist = distribute_loss(inputs, outputs)
+        # 1650 W in, 1300 W out: loss 350 W, shared 350 / 3 each (150 W can bear it).
+        assert dist.total_loss_w == pytest.approx(350.0)
+        assert dist.shares["eps"] == pytest.approx(350.0 / 3)
+        assert dist.shares["grid_import"] == pytest.approx(350.0 / 3)
+        assert dist.shares["pv"] == pytest.approx(350.0 / 3)
+        assert dist.effective_values_w["eps"] == pytest.approx(150.0 - 350.0 / 3)
+
+    def test_an_eps_input_too_small_for_its_share_passes_the_rest_on(self) -> None:
+        inputs, outputs = self._with_eps(-50)
+        dist = distribute_loss(inputs, outputs)
+        # 1550 W in, 1300 W out: loss 250 W; 50 W absorbs only its own value.
+        assert dist.total_loss_w == pytest.approx(250.0)
+        assert dist.shares["eps"] == pytest.approx(50.0)
+        assert dist.shares["grid_import"] == pytest.approx(100.0)
+        assert dist.shares["pv"] == pytest.approx(100.0)
+        assert dist.effective_values_w["eps"] == pytest.approx(0.0)
+
+    @pytest.mark.parametrize("value", [-150.0, -50.0, 0.0, 120.0, 200.0])
+    def test_effective_inputs_equal_outputs(self, value: float) -> None:
+        inputs, outputs = self._with_eps(value)
+        dist = distribute_loss(inputs, outputs)
+        total_out = sum(r.raw_value for r in outputs)
+        if dist.total_loss_w > 0.0:
+            assert sum(dist.effective_values_w.values()) == pytest.approx(total_out)
+
+    def test_an_exporting_port_is_an_input_of_zero_that_takes_no_share(self) -> None:
+        inputs, outputs = self._with_eps(120)
+        dist = distribute_loss(inputs, outputs)
+        assert dist.shares["eps"] == 0.0
+        assert dist.effective_values_w["eps"] == 0.0
+        assert "eps" in dist.effective_values_w  # the sensor keeps a row
+
+    def test_kw_sensor_gives_the_same_result_as_w(self) -> None:
+        in_w, out_w = self._with_eps(-150)
+        in_kw, out_kw = self._with_eps(-0.15, "kW")
+        dist_w = distribute_loss(in_w, out_w)
+        dist_kw = distribute_loss(in_kw, out_kw)
+        assert dist_kw.total_loss_w == pytest.approx(dist_w.total_loss_w)
+        assert effective_in_original_unit("eps", dist_kw, "kW") == pytest.approx(
+            dist_w.effective_values_w["eps"] / 1000.0
+        )
+
+    def test_without_the_halves_a_negative_reading_would_be_wrong(self) -> None:
+        # Documents why the split exists: a signed value in the outputs adds to the loss
+        # instead of acting as an input that takes a share.
+        dist = distribute_loss(self._base_inputs(), [_r("charge", 1300), _r("eps", -150)])
+        assert dist.total_loss_w == pytest.approx(350.0)
+        assert "eps" not in dist.shares
 
 
 def _ts(h: int, m: int, s: int = 0) -> datetime:
@@ -624,56 +807,41 @@ class TestRecentTriggerWindow:
         assert result == _ts(12, 0) - self.LOOKBACK
 
 
-class TestCarryForwardOpenSlot:
-    """ADR-016 Amendment 2026-10-06: the open slot has the previous slot's value."""
+class TestDropOpenSlot:
+    """ADR-016 Amendment 2026-10-16 (TASK-0007a): Effy writes no statistic for the
+    slot that contains ``now``; the recorder inserts that row itself."""
 
-    NOW = _ts(12, 0, 5)  # open slot 12:00, last closed slot 11:55
+    NOW = _ts(12, 0, 10)  # open slot 12:00, last completed slot 11:55
 
-    def test_open_slot_gets_the_previous_slots_value(self) -> None:
+    def test_the_open_slot_is_removed(self) -> None:
         values = [(_ts(11, 50), 3.0), (_ts(11, 55), 7.0), (_ts(12, 0), 0.01)]
-        assert carry_forward_open_slot(values, self.NOW) == [
-            (_ts(11, 50), 3.0),
-            (_ts(11, 55), 7.0),
-            (_ts(12, 0), 7.0),
-        ]
+        assert drop_open_slot(values, self.NOW) == [(_ts(11, 50), 3.0), (_ts(11, 55), 7.0)]
 
     def test_input_is_not_mutated(self) -> None:
         values = [(_ts(11, 55), 7.0), (_ts(12, 0), 0.01)]
-        carry_forward_open_slot(values, self.NOW)
+        drop_open_slot(values, self.NOW)
         assert values == [(_ts(11, 55), 7.0), (_ts(12, 0), 0.01)]
 
-    def test_no_entry_for_the_open_slot_means_nothing_is_invented(self) -> None:
-        """e.g. a sensor that is offline right now."""
-        values = [(_ts(11, 50), 3.0), (_ts(11, 55), 7.0)]
-        assert carry_forward_open_slot(values, self.NOW) == values
+    def test_closed_slots_are_kept_untouched(self) -> None:
+        values = [(_ts(11, 45), 1.0), (_ts(11, 50), 3.0), (_ts(11, 55), 7.0)]
+        assert drop_open_slot(values, self.NOW) == values
 
-    def test_no_previous_slot_means_nothing_to_carry(self) -> None:
-        values = [(_ts(12, 0), 0.01)]
-        assert carry_forward_open_slot(values, self.NOW) == values
+    def test_now_exactly_on_a_boundary_opens_that_slot(self) -> None:
+        values = [(_ts(11, 55), 7.0), (_ts(12, 0), 0.0)]
+        assert drop_open_slot(values, _ts(12, 0)) == [(_ts(11, 55), 7.0)]
 
-    def test_previous_slot_must_be_the_adjacent_one(self) -> None:
-        """A stale value from 10 minutes ago is not 'the last slot'."""
-        values = [(_ts(11, 50), 3.0), (_ts(12, 0), 0.01)]
-        assert carry_forward_open_slot(values, self.NOW) == values
+    def test_nothing_is_carried_or_invented(self) -> None:
+        assert drop_open_slot([(_ts(12, 0), 0.01)], self.NOW) == []
+        assert drop_open_slot([], self.NOW) == []
 
-    def test_only_the_open_slot_changes(self) -> None:
-        values = [(_ts(11, 50), 3.0), (_ts(11, 55), 7.0), (_ts(12, 0), 0.01)]
-        out = carry_forward_open_slot(values, self.NOW)
-        assert out[:2] == values[:2]
-
-    def test_now_exactly_on_a_boundary_has_no_open_slot_in_range(self) -> None:
-        values = [(_ts(11, 55), 7.0)]
-        assert carry_forward_open_slot(values, _ts(12, 0)) == values
+    def test_slots_after_the_open_one_are_kept(self) -> None:
+        """Only the slot containing ``now`` is removed (a future slot cannot exist)."""
+        values = [(_ts(11, 55), 7.0), (_ts(12, 0), 0.01), (_ts(12, 5), 9.0)]
+        assert drop_open_slot(values, self.NOW) == [(_ts(11, 55), 7.0), (_ts(12, 5), 9.0)]
 
     def test_slot_minutes_is_respected(self) -> None:
         values = [(_ts(11, 45), 7.0), (_ts(12, 0), 0.01)]
-        assert carry_forward_open_slot(values, self.NOW, slot_minutes=15) == [
-            (_ts(11, 45), 7.0),
-            (_ts(12, 0), 7.0),
-        ]
-
-    def test_empty_series(self) -> None:
-        assert carry_forward_open_slot([], self.NOW) == []
+        assert drop_open_slot(values, self.NOW, slot_minutes=15) == [(_ts(11, 45), 7.0)]
 
 
 _SimRule = Callable[[list[tuple[datetime, datetime]], datetime], datetime]
@@ -884,3 +1052,99 @@ class TestInterpolateSlotGaps:
 
     def test_default_matches_interpolation_max_gap_slots_constant(self) -> None:
         assert INTERPOLATION_MAX_GAP_SLOTS == 2
+
+
+class TestHouseholdConsumption:
+    """``household_consumption`` (ADR-029 decision 3, TASK-0049), zero-mock.
+
+    ``max(0, hi - he + system export + EPS output - system import)`` in W.
+    """
+
+    @staticmethod
+    def _value(
+        hi: SensorReading | None,
+        he: SensorReading | None = None,
+        exports: list[SensorReading] | None = None,
+        imports: list[SensorReading] | None = None,
+        *,
+        signed: bool = False,
+    ) -> float | None:
+        result: float | None = household_consumption(
+            hi, he, exports or [], imports or [], signed_import=signed
+        )
+        return result
+
+    def test_the_example_of_the_task(self) -> None:
+        # hi 300 W, he 0, system export 200 W, EPS output 50 W, system import 100 W: 450 W
+        value = self._value(
+            _r("hi", 300),
+            None,
+            [_r("grid_export", 200), _r("eps", 50)],
+            [_r("grid_import", 100)],
+        )
+        assert value == pytest.approx(450.0)
+
+    def test_the_household_export_is_subtracted(self) -> None:
+        assert self._value(_r("hi", 300), _r("he", 120)) == pytest.approx(180.0)
+
+    def test_readings_in_kw_and_in_w_add_up_after_normalisation(self) -> None:
+        value = self._value(_r("hi", 0.3, "kW"), None, [], [_r("grid_import", 100)])
+        assert value == pytest.approx(200.0)
+        value = self._value(_r("hi", 300), _r("he", 0.05, "kW"), [_r("grid_export", 0.2, "kW")])
+        assert value == pytest.approx(450.0)
+
+    def test_a_missing_term_counts_as_zero(self) -> None:
+        assert self._value(_r("hi", 300)) == pytest.approx(300.0)
+        assert self._value(_r("hi", 300), None, [], [_r("grid_import", 100)]) == pytest.approx(
+            200.0
+        )
+
+    def test_no_household_import_reading_is_no_value_whatever_the_other_terms_are(self) -> None:
+        assert self._value(None, _r("he", 50), [_r("grid_export", 200)], [_r("gi", 1)]) is None
+
+    def test_a_negative_sum_is_clamped_to_zero(self) -> None:
+        value = self._value(_r("hi", 100), None, [], [_r("grid_import", 400)])
+        assert value == 0.0
+        assert math.copysign(1.0, value or 0.0) == 1.0  # not a negative zero either
+
+    def test_the_sum_may_be_exactly_zero(self) -> None:
+        assert self._value(_r("hi", 100), None, [], [_r("grid_import", 100)]) == 0.0
+
+    def test_the_eps_output_adds_and_the_eps_input_is_not_subtracted(self) -> None:
+        """Only the output half is passed in ``system_exports`` (the caller selects it); the
+        input half of the EPS sensor is no argument at all."""
+        eps_in, eps_out = split_signed_reading(_r("eps", 60))
+        assert eps_in.raw_value == 0.0
+        assert self._value(_r("hi", 300), None, [eps_out]) == pytest.approx(360.0)
+        eps_in, eps_out = split_signed_reading(_r("eps", -80))
+        assert eps_out.raw_value == 0.0
+        assert self._value(_r("hi", 300), None, [eps_out]) == pytest.approx(300.0)
+
+    def test_a_negative_household_import_counts_as_zero_without_the_signed_rule(self) -> None:
+        assert self._value(_r("hi", -120), None, [_r("grid_export", 200)]) == pytest.approx(200.0)
+
+    def test_a_negative_household_export_counts_as_zero(self) -> None:
+        assert self._value(_r("hi", 300), _r("he", -50)) == pytest.approx(300.0)
+
+    def test_a_signed_import_splits_into_import_and_export(self) -> None:
+        # +300 W is a household import of 300, -120 W is a household export of 120
+        assert self._value(_r("hi", 300), signed=True) == pytest.approx(300.0)
+        value = self._value(_r("hi", -120), None, [_r("grid_export", 200)], signed=True)
+        assert value == pytest.approx(80.0)  # 0 - 120 + 200
+        assert self._value(_r("hi", -120), signed=True) == 0.0  # clamped
+
+    def test_the_signed_split_works_in_kw(self) -> None:
+        value = self._value(_r("hi", -0.12, "kW"), None, [_r("grid_export", 200)], signed=True)
+        assert value == pytest.approx(80.0)
+
+    def test_the_signed_rule_ignores_a_household_export_reading(self) -> None:
+        """``signed_import`` is only true without an export sensor; if a caller passes one all
+        the same, the signed import is split and the export reading is not used twice."""
+        assert self._value(_r("hi", -120), _r("he", 40), [_r("grid_export", 200)], signed=True) == (
+            pytest.approx(80.0)
+        )
+
+    def test_the_inputs_are_not_changed(self) -> None:
+        hi, exports = _r("hi", -120), [_r("grid_export", 200)]
+        self._value(hi, None, exports, signed=True)
+        assert hi.raw_value == -120 and exports[0].raw_value == 200

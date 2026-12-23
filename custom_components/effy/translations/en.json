@@ -5,18 +5,46 @@
     "step": {
       "user": {
         "title": "Configure Effy",
-        "description": "Set up effective PV loss distribution. Select your input sources (PV, battery import, grid import) and output sinks (battery export, grid export).",
+        "description": "Set up effective PV loss distribution. Assign your PV inputs and the four BMS counters: grid import and discharge (inputs), charge and grid export (outputs). At least one input and one output (charge or grid export) are required. Optional, for the battery efficiency: the state of charge sensor and, for the global value, the BMS's minimum and maximum state of charge sensors (only the bands inside that range count). Optional, for the EPS/UPS port of the inverter: one signed power sensor (positive when energy leaves through the port, negative when it enters). While the port is in use, the standby and efficiency sensors wait for a quiet or pure slot. Optional, for any other sensor you want Effy's counter and gap logic for (for example the house's grid import): the additional sensors. Each gets a derived power (energy counter) or smoothed (power sensor) series and takes part in no loss calculation; press the history button to fill the history of a new one. Optional, for the house's own meter at the grid connection (a different measuring point from the grid import and export counters above): the household import and, if the meter has one, the household export. Each gets a derived power (energy counter) or smoothed (power sensor) series and takes part in no loss calculation; a power sensor for the household import alone is read with its sign, the negative part being the export.",
         "data": {
-          "input_sensors": "Input sensors (PV, BMS import from battery/grid)",
-          "output_sensors": "Output sensors (BMS export to battery/grid)",
-          "max_history_days": "Maximum history (days)"
+          "pv_input_sensors": "PV input sensors (PV strings)",
+          "grid_import_sensor": "Grid import counter (BMS input: energy from the grid)",
+          "discharge_sensor": "Discharge counter (BMS input: energy out of the battery, battery side)",
+          "charge_sensor": "Charge counter (BMS output: energy into the battery, battery side)",
+          "grid_export_sensor": "Grid export counter (BMS output: energy to the grid)",
+          "eps_sensor": "EPS/UPS sensor (optional: one signed power sensor of the EPS/UPS port; positive = energy leaves through the port, negative = another inverter feeds it)",
+          "additional_sensors": "Additional sensors (optional: any sensor in any unit, for example temperature, voltage or a weather value, for a correlation analysis of the downloaded data; Effy writes a derived rate (energy counter) or smoothed (anything else) series for each, no effective value, and uses them in no calculation)",
+          "household_import_sensor": "Household import (optional: the house meter's reading of energy the house takes from the grid; any energy or power sensor in W, kW, Wh or kWh)",
+          "household_export_sensor": "Household export (optional, needs a household import: the house meter's reading of energy the house gives to the grid; without it, a power sensor for the household import is signed and its negative part is the export)",
+          "soc_sensor": "State of charge sensor (optional, for the battery efficiency)",
+          "min_soc_sensor": "Minimum state of charge sensor (optional, the BMS's lower limit in %; the global battery efficiency only counts the state of charge bands above it; needs the state of charge sensor)",
+          "max_soc_sensor": "Maximum state of charge sensor (optional, the BMS's upper limit in %; the global battery efficiency only counts the state of charge bands below it; needs the state of charge sensor)",
+          "installed_capacity_sensor": "Installed capacity sensor (optional, the BMS's installed battery capacity in any unit; only its changes are used, to adjust the calculated battery capacity when battery modules are added or removed; needs the state of charge sensor)",
+          "max_history_days": "Maximum history (days)",
+          "debug_export": "Write a debug export with every history recalculation (a file in effy_debug, for a bug report)",
+          "pv_noise_deduction": "Deduct the PV noise from the PV inputs (off: Effy works with the raw PV readings; on: with the noise-deducted ones. Re-calculate History afterwards to apply it to the history)",
+          "noise_offset_percentile": "Noise level offset percentile d (0 to 100, whole number; the share of the per-slot means that counts as the offset to deduct)",
+          "noise_offset_search": "Offset percentile search (how Effy searches the candidates it scores each day on the loss fit sensor: wider gap halves the wider gap beside the best candidate and finds it most reliably; two best halves between the two best and is cheaper but can stop beside it; advice only, nothing is applied)",
+          "noise_offset_score": "Offset percentile scoring slots (which slots the daily offset percentile scoring on the loss fit sensor fits and measures on: PV slots only looks at slots with a PV reading and no grid import or discharge, where a level error cannot hide behind grid and battery flows, and separates the candidates clearly; all slots includes every slot with a PV reading or a grid or battery input and separates them only slightly; advice only, nothing is applied)"
         }
       }
     },
     "error": {
-      "at_least_one_input": "Please select at least one input sensor.",
-      "at_least_one_output": "Please select at least one output sensor.",
-      "output_needs_device_class": "Every output sensor must have a device class (power or energy) set. Please pick a different sensor or fix its device class first."
+      "at_least_one_input": "Please select at least one input sensor (PV, grid import or discharge).",
+      "sensor_in_two_roles": "A sensor can only have one role. Please remove it from one of the roles.",
+      "at_least_one_output": "Please assign at least one output counter (charge or grid export).",
+      "output_needs_device_class": "Every output sensor must have a device class (power or energy) set. Please pick a different sensor or fix its device class first.",
+      "soc_needs_measurement": "The state of charge sensor must have the state class 'measurement'. Please pick a different sensor.",
+      "eps_needs_power_class": "The EPS/UPS sensor must be a power sensor (device class 'power'). Please pick a different sensor or fix its device class.",
+      "eps_needs_measurement": "The EPS/UPS sensor must have the state class 'measurement'. Please pick a different sensor.",
+      "eps_unit_not_power": "The EPS/UPS sensor must report W or kW. Please pick a different sensor or fix its unit.",
+      "household_export_needs_import": "A household export needs a household import. Please pick the household import sensor too, or remove the export.",
+      "household_unit_not_supported": "A household sensor must report W, kW, Wh or kWh. Please pick a different sensor or fix its unit.",
+      "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one.",
+      "installed_capacity_needs_soc": "An installed capacity sensor needs the state of charge sensor. Please set it too, or remove this one.",
+      "noise_offset_percentile_out_of_range": "The offset percentile d must be a whole number from 0 to 100.",
+      "noise_offset_search_unknown": "The search must be one of the offered choices.",
+      "noise_offset_score_unknown": "The scoring slots must be one of the offered choices."
     }
   },
   "options": {
@@ -24,22 +52,59 @@
       "init": {
         "title": "Effy Options",
         "data": {
-          "input_sensors": "Input sensors (PV, BMS import from battery/grid)",
-          "output_sensors": "Output sensors (BMS export to battery/grid)",
-          "max_history_days": "Maximum history (days)"
-        }
+          "pv_input_sensors": "PV input sensors (PV strings)",
+          "grid_import_sensor": "Grid import counter (BMS input: energy from the grid)",
+          "discharge_sensor": "Discharge counter (BMS input: energy out of the battery, battery side)",
+          "charge_sensor": "Charge counter (BMS output: energy into the battery, battery side)",
+          "grid_export_sensor": "Grid export counter (BMS output: energy to the grid)",
+          "eps_sensor": "EPS/UPS sensor (optional: one signed power sensor of the EPS/UPS port; positive = energy leaves through the port, negative = another inverter feeds it)",
+          "additional_sensors": "Additional sensors (optional: any sensor in any unit, for example temperature, voltage or a weather value, for a correlation analysis of the downloaded data; Effy writes a derived rate (energy counter) or smoothed (anything else) series for each, no effective value, and uses them in no calculation)",
+          "household_import_sensor": "Household import (optional: the house meter's reading of energy the house takes from the grid; any energy or power sensor in W, kW, Wh or kWh)",
+          "household_export_sensor": "Household export (optional, needs a household import: the house meter's reading of energy the house gives to the grid; without it, a power sensor for the household import is signed and its negative part is the export)",
+          "soc_sensor": "State of charge sensor (optional, for the battery efficiency)",
+          "min_soc_sensor": "Minimum state of charge sensor (optional, the BMS's lower limit in %; the global battery efficiency only counts the state of charge bands above it; needs the state of charge sensor)",
+          "max_soc_sensor": "Maximum state of charge sensor (optional, the BMS's upper limit in %; the global battery efficiency only counts the state of charge bands below it; needs the state of charge sensor)",
+          "installed_capacity_sensor": "Installed capacity sensor (optional, the BMS's installed battery capacity in any unit; only its changes are used, to adjust the calculated battery capacity when battery modules are added or removed; needs the state of charge sensor)",
+          "max_history_days": "Maximum history (days)",
+          "debug_export": "Write a debug export with every history recalculation (a file in effy_debug, for a bug report)",
+          "pv_noise_deduction": "Deduct the PV noise from the PV inputs (off: Effy works with the raw PV readings; on: with the noise-deducted ones. Re-calculate History afterwards to apply it to the history)",
+          "noise_offset_percentile": "Noise level offset percentile d (0 to 100, whole number; the share of the per-slot means that counts as the offset to deduct)",
+          "noise_offset_search": "Offset percentile search (how Effy searches the candidates it scores each day on the loss fit sensor: wider gap halves the wider gap beside the best candidate and finds it most reliably; two best halves between the two best and is cheaper but can stop beside it; advice only, nothing is applied)",
+          "noise_offset_score": "Offset percentile scoring slots (which slots the daily offset percentile scoring on the loss fit sensor fits and measures on: PV slots only looks at slots with a PV reading and no grid import or discharge, where a level error cannot hide behind grid and battery flows, and separates the candidates clearly; all slots includes every slot with a PV reading or a grid or battery input and separates them only slightly; advice only, nothing is applied)"
+        },
+        "description": "Set up effective PV loss distribution. Assign your PV inputs and the four BMS counters: grid import and discharge (inputs), charge and grid export (outputs). At least one input and one output (charge or grid export) are required. Optional, for the battery efficiency: the state of charge sensor and, for the global value, the BMS's minimum and maximum state of charge sensors (only the bands inside that range count). Optional, for the EPS/UPS port of the inverter: one signed power sensor (positive when energy leaves through the port, negative when it enters). While the port is in use, the standby and efficiency sensors wait for a quiet or pure slot. Optional, for any other sensor you want Effy's counter and gap logic for (for example the house's grid import): the additional sensors. Each gets a derived power (energy counter) or smoothed (power sensor) series and takes part in no loss calculation; press the history button to fill the history of a new one. Optional, for the house's own meter at the grid connection (a different measuring point from the grid import and export counters above): the household import and, if the meter has one, the household export. Each gets a derived power (energy counter) or smoothed (power sensor) series and takes part in no loss calculation; a power sensor for the household import alone is read with its sign, the negative part being the export."
       }
     },
     "error": {
-      "at_least_one_input": "Please select at least one input sensor.",
-      "at_least_one_output": "Please select at least one output sensor.",
-      "output_needs_device_class": "Every output sensor must have a device class (power or energy) set. Please pick a different sensor or fix its device class first."
+      "at_least_one_input": "Please select at least one input sensor (PV, grid import or discharge).",
+      "sensor_in_two_roles": "A sensor can only have one role. Please remove it from one of the roles.",
+      "at_least_one_output": "Please assign at least one output counter (charge or grid export).",
+      "output_needs_device_class": "Every output sensor must have a device class (power or energy) set. Please pick a different sensor or fix its device class first.",
+      "soc_needs_measurement": "The state of charge sensor must have the state class 'measurement'. Please pick a different sensor.",
+      "eps_needs_power_class": "The EPS/UPS sensor must be a power sensor (device class 'power'). Please pick a different sensor or fix its device class.",
+      "eps_needs_measurement": "The EPS/UPS sensor must have the state class 'measurement'. Please pick a different sensor.",
+      "eps_unit_not_power": "The EPS/UPS sensor must report W or kW. Please pick a different sensor or fix its unit.",
+      "household_export_needs_import": "A household export needs a household import. Please pick the household import sensor too, or remove the export.",
+      "household_unit_not_supported": "A household sensor must report W, kW, Wh or kWh. Please pick a different sensor or fix its unit.",
+      "soc_limit_needs_soc": "A minimum or maximum state of charge sensor needs the state of charge sensor. Please set it too, or remove this one.",
+      "installed_capacity_needs_soc": "An installed capacity sensor needs the state of charge sensor. Please set it too, or remove this one.",
+      "noise_offset_percentile_out_of_range": "The offset percentile d must be a whole number from 0 to 100.",
+      "noise_offset_search_unknown": "The search must be one of the offered choices.",
+      "noise_offset_score_unknown": "The scoring slots must be one of the offered choices."
     }
   },
-  "issues": {
-    "recorder_not_excluded": {
-      "title": "Effy entities are not excluded from the recorder",
-      "description": "Effy writes 5-minute statistics for its `sensor.effy_*` entities directly into the recorder database. Home Assistant's own recorder also tries to compile statistics for these entities automatically, because they are still tracked like ordinary sensors — the two can write to the same slot at the same time and occasionally fail with a database error (`UNIQUE constraint failed: statistics_short_term...`).\n\nTo fix this, add the following to your `configuration.yaml` and restart Home Assistant:\n\n```yaml\nrecorder:\n  exclude:\n    entity_globs:\n      - sensor.effy_*\n```\n\nThis only stops Home Assistant's own recorder from separately tracking these entities — Effy's own statistics writes are unaffected and continue to populate history/energy-dashboard graphs normally."
+  "selector": {
+    "noise_offset_search": {
+      "options": {
+        "wider_gap": "Wider gap (default)",
+        "two_best": "Two best"
+      }
+    },
+    "noise_offset_score": {
+      "options": {
+        "pv_slots": "PV slots only (default)",
+        "all_slots": "All slots"
+      }
     }
   },
   "entity": {
@@ -55,9 +120,53 @@
       "derived_power_sensor": {
         "name": "{source_name} (derived power)"
       },
+      "pv_noise_deducted": {
+        "name": "{source_name} (noise-deducted)"
+      },
       "recalculated_from": {
         "name": "Recalculated from"
+      },
+      "battery_efficiency": {
+        "name": "Battery efficiency"
+      },
+      "battery_capacity_calculated": {
+        "name": "Battery capacity (calculated)"
+      },
+      "roundtrip_efficiency": {
+        "name": "Roundtrip efficiency"
+      },
+      "loss_fit": {
+        "name": "Loss fit"
+      },
+      "effective_pv_sum_now": {
+        "name": "Effective PV Sum now"
+      },
+      "pv_share_now": {
+        "name": "PV share now"
+      },
+      "household_consumption_now": {
+        "name": "Household consumption now"
+      },
+      "household_consumption_today": {
+        "name": "Household consumption today"
+      },
+      "household_consumption_total": {
+        "name": "Household consumption total"
+      },
+      "pv_input_delta_integral_today": {
+        "name": "{source_name} delta integral today"
+      },
+      "pv_delta_integral_today": {
+        "name": "PV delta integral today"
+      },
+      "pv_delta_integral_total": {
+        "name": "PV delta integral total"
       }
+    }
+  },
+  "exceptions": {
+    "outputs_not_assigned": {
+      "message": "Effy is not set up: no charge counter and no grid export counter is assigned. Please assign the BMS counters in Effy's options."
     }
   }
 }

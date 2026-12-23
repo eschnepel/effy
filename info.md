@@ -10,5 +10,5 @@ them absolutely evenly across all active input sources using a waterfall model.
 - Diagnostic button to recalculate up to N days of 5-minute history
 - Fully event-driven, debounced live updates via a shared coordinator
 
-See the [README](https://github.com/your-repo/effy/blob/main/README.md) for
+See the [README](https://github.com/eschnepel/effy/blob/main/README.md) for
 configuration details and a full worked example.

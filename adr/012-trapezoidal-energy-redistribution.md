@@ -184,3 +184,50 @@ follows the last completed cycle). `recalculated_from` can accordingly read back
 up to the extended start on a cycle where a jump arrived.
 
 **Decided by:** Lead Agent (documentation only) — pending human confirmation.
+
+---
+
+## Amendment — 2026-10-18
+
+**Reason:** ADR-021 (Draft) makes `sensor.effy_recalculated_from` the signal
+that consumers subscribe to. The section "The recalculated from sensor" says the
+slot job calls `set_recalculated_from` "after a successful
+`async_recalculate_recent` run", and the code does so *before* the live-state
+pushes, the hour's long-term rewrite and the standby update, so a listener would
+be woken before the recalculation is finished.
+
+**Decision:** Both recalculation entry points call `set_recalculated_from` as
+their **last** step: the slot job after `notify_updated`, the hour rewrite
+(ADR-011 Amendment 2026-10-16) and the standby update (ADR-018); the manual
+history rewrite after `notify_updated`. The write also refreshes the sensor's
+attributes and sets `force_update` (ADR-021). Unchanged: a run that touches
+nothing neither pushes nor refreshes, and a recalculation that raises pushes
+nothing.
+
+**Decided by:** human (2026-10-18, grill rounds 3 and 4)
+
+---
+
+## Amendment — 2026-10-25
+
+**Reason:** ADR-024. 98 % of a history recalculation is the recorder writing
+rows (about 1 ms each), and most rows equal what is stored. The human decided
+that Effy writes only rows that differ, on the slot job as well, and that the
+sensor takes the earliest change. "The slot that was touched" no longer means
+"recomputed": a full recalculation used to report its own `start`
+unconditionally, and the slot job the start of its (extended) window.
+
+**Decision:** `recalculated_from` is the timestamp of the earliest slot whose
+stored statistic was **written** because it was new or differed from what was
+stored (ADR-024 Decision 2 defines "differs"). A changed long-term row counts
+from the first slot of its hour in the recomputed range, never from before it.
+Both recalculation entry points report it that way; a run that writes nothing
+returns `None`, which leaves the sensor's value alone (the rule above,
+unchanged). The statements "always returns its range's own `start`" (full
+recalculation) and "the minimum touched-slot timestamp" (slot job) are
+superseded. `touched_entity_ids` and `last_values` still cover every entity
+computed, so ADR-016's live states are unaffected. ADR-014's remark that the
+window "really was rewritten" is read as "really was recomputed".
+
+**Decided by:** human (2026-10-25: option 2, "the recalculated from sensor takes
+the earliest change"); wording by Lead Agent, confirmed with Gate 1 of CAP-10.

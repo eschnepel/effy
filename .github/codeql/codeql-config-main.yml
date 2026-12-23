@@ -5,8 +5,9 @@ name: "Effy CodeQL config — main"
 # in the sibling Shady project (see Shady's ADR-000 §1a) so each
 # surface can carry its own query-filters scoped to its own paths if a
 # surface-specific false positive shows up later. No exclusions are
-# needed yet: unlike Shady, Effy's codebase has no `typing.overload`/
-# `typing.Protocol` stub bodies and no deliberately broad
-# `except BaseException` in tests.
+# needed yet: unlike Shady, Effy writes a docstring, not `...`, as the
+# body of a `typing.Protocol` method (which `py/ineffectual-statement`
+# accepts), and has no deliberately broad `except BaseException` in
+# tests.
 paths-ignore:
   - tests
