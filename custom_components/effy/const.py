@@ -1,5 +1,16 @@
 """Constants for the Effy integration."""
 
+from .calculation import (
+    NOISE_DEFAULT_PERCENTILE,
+    OFFSET_SCORE_ALL_SLOTS,
+    OFFSET_SCORE_DEFAULT,
+    OFFSET_SCORE_PV_SLOTS,
+    OFFSET_SCORE_VARIANTS,
+    OFFSET_SEARCH_ALGORITHMS,
+    OFFSET_SEARCH_DEFAULT,
+    OFFSET_SEARCH_TWO_BEST,
+    OFFSET_SEARCH_WIDER_GAP,
+)
 from .effy_exports import (
     EFFY_HOUSEHOLD_CONSUMPTION_ENTITY_ID,
     EFFY_HOUSEHOLD_CONSUMPTION_TODAY_ENTITY_ID,
@@ -80,6 +91,34 @@ CONF_DEBUG_EXPORT = "debug_export"
 CONF_FORMULA_SIGNATURE = "formula_signature"
 
 DEFAULT_MAX_HISTORY_DAYS = 28
+
+# The noise switch (ADR-030 decision 8, TASK-0053): one switch for the whole of Effy, "raw or
+# noise-deducted", off by default, and the noise level offset percentile ``d`` (decision 2), a
+# whole number from 0 to 100, default 20. Neither is part of the formula signature (ADR-027): the
+# levels freeze at the switch and the history changes only on Re-calculate History.
+CONF_PV_NOISE_DEDUCTION = "pv_noise_deduction"
+CONF_NOISE_OFFSET_PERCENTILE = "noise_offset_percentile"
+DEFAULT_PV_NOISE_DEDUCTION = False
+DEFAULT_NOISE_OFFSET_PERCENTILE = int(NOISE_DEFAULT_PERCENTILE)
+# How Effy searches the offset percentile candidates it scores each day (ADR-030 decision 6,
+# Amendment 2026-12-18, TASK-0063): "wider_gap" (default) or "two_best". Advice only: it changes
+# which candidates are scored and reported, never a level, a series or the formula signature.
+CONF_NOISE_OFFSET_SEARCH = "noise_offset_search"
+NOISE_OFFSET_SEARCH_WIDER_GAP = OFFSET_SEARCH_WIDER_GAP
+NOISE_OFFSET_SEARCH_TWO_BEST = OFFSET_SEARCH_TWO_BEST
+NOISE_OFFSET_SEARCH_CHOICES = OFFSET_SEARCH_ALGORITHMS
+DEFAULT_NOISE_OFFSET_SEARCH = OFFSET_SEARCH_DEFAULT
+# Which slots that scoring fits and measures on (Amendment 2026-12-19): "pv_slots" (default,
+# variant B: slots with a PV reading and no BMS input flow) or "all_slots" (variant A: every slot
+# with a PV reading or a BMS input). Advice only, like the search.
+CONF_NOISE_OFFSET_SCORE = "noise_offset_score"
+NOISE_OFFSET_SCORE_PV_SLOTS = OFFSET_SCORE_PV_SLOTS
+NOISE_OFFSET_SCORE_ALL_SLOTS = OFFSET_SCORE_ALL_SLOTS
+NOISE_OFFSET_SCORE_CHOICES = OFFSET_SCORE_VARIANTS
+DEFAULT_NOISE_OFFSET_SCORE = OFFSET_SCORE_DEFAULT
+# The learned noise levels (ADR-030 decisions 2, 3, TASK-0054) are kept per config entry in its
+# *data*, like the formula signature: storing them reloads nothing.
+CONF_NOISE_LEVELS = "noise_levels"
 # The EPS sensor reports power in one of these units, any other is an error (ADR-026 decision 1).
 EPS_UNITS = ("W", "kW")
 
@@ -120,6 +159,12 @@ PV_SHARE_ENTITY_ID = EFFY_PV_SHARE_ENTITY_ID
 PV_SHARE_UNIQUE_ID_SUFFIX = "pv_share_now"
 PV_SHARE_TRANSLATION_KEY = "pv_share_now"
 
+# The noise-deducted series of a PV input (ADR-030 decision 7, TASK-0055): ``sensor.effy_<slug>_
+# noise_deducted``, the raw readings gated by the noise level gate and deducted by the noise level
+# offset, aggregated per slot by Effy itself, whatever the noise switch says. Published.
+NOISE_DEDUCTED_SUFFIX = "_noise_deducted"
+NOISE_DEDUCTED_TRANSLATION_KEY = "pv_noise_deducted"
+
 # The PV delta integrals (ADR-027 decision 3, TASK-0045c): a per-input one,
 # ``sensor.effy_<slug>_delta_integral_today``, and the combined *today* and *total* ones.
 # The combined IDs read ``deltasum`` so that no slug can make a per-input ID equal to one
@@ -149,3 +194,5 @@ BATTERY_EFFICIENCY_KEY = "battery_efficiency"
 # The calculated battery capacity (ADR-023 decision 15): the unique ID suffix and translation key.
 BATTERY_CAPACITY_KEY = "battery_capacity_calculated"
 ROUNDTRIP_EFFICIENCY_KEY = "roundtrip_efficiency"
+# The loss fit diagnostic sensor (ADR-030 decision 5): the unique ID suffix and translation key.
+LOSS_FIT_KEY = "loss_fit"

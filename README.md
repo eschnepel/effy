@@ -97,6 +97,10 @@ All parameters are set via the UI (Config Flow + Options Flow).
 | **Minimum / maximum state of charge sensor** | Optional, need the SoC sensor: the BMS's own limits in % (a sensor, number or input_number entity); the global battery efficiency and the calculated battery capacity only count the SoC bands inside this range | – |
 | **Installed capacity sensor** | Optional, needs the SoC sensor: the BMS's installed battery capacity in any unit (a sensor, number or input_number entity). Only its changes are used: when battery modules are added or removed, the calculated battery capacity is adjusted instead of waiting for the old measurements to fade | – |
 | **Max history days** | How many days of 5-min statistics to reprocess | 28 |
+| **Deduct the PV noise** | One switch for the whole of Effy, "raw or noise-deducted" (ADR-030): off, Effy works with the raw PV readings; on, the waterfall, the Loss, the PV share, the effective PV series and sum and the PV delta integrals use each PV input's noise-deducted value (see "How the algorithm works"). Slots computed from then on are written noise-deducted; stored slots change only when you press Re-calculate History. Changing it starts no recalculation | off |
+| **Noise level offset percentile** | The percentile `d` of the noise level offset, a whole number from 0 to 100 (ADR-030 decision 2); a value outside the range is refused. Like the switch it starts no recalculation | 20 |
+| **Offset percentile search** | How Effy searches the candidates for the offset percentile that it scores every day on the loss fit sensor (ADR-030 decision 6): *Wider gap* (default) or *Two best*, see "Which offset percentile fits your site?". Advice only: it changes nothing Effy calculates, so it starts no recalculation | Wider gap |
+| **Offset percentile scoring slots** | Which slots the daily scoring fits and measures on: *PV slots only* (default) or *All slots*, see "Which offset percentile fits your site?". Advice only, like the search: it starts no recalculation | PV slots only |
 
 The four BMS counters are one optional picker each. At least one input in total
 is required (a PV sensor, the grid import or the discharge counter) and at least
@@ -207,6 +211,44 @@ Each effective sensor exposes three extra attributes for diagnostics:
 - `total_loss_w` – total system loss in W for the current reading
 - `loss_share_w` – the share of that loss assigned to this sensor in W
 
+### PV noise-deducted series
+
+Per PV input Effy creates `sensor.effy_<name>_noise_deducted` ("PV South
+(noise-deducted)", W, state class measurement), whatever the noise switch says
+(ADR-030). A string with no real power toggles between 0 W and a ceiling; the
+**noise-deducted series** is the string's raw readings with the **noise level
+gate** applied first (a reading at or below it counts as exactly 0) and the
+**noise level offset** deducted after (a reading above it counts as
+`reading − offset`, never below 0). Effy calculates the 5-minute slot means
+itself from the raw states of the PV sensor (its own short-term cache),
+time-weighted and gated reading by reading, so the recorder's late compilation,
+or its absence, does not matter. An input with no noise levels yet has its
+source reading as noise-deducted value. The sensor shows the live value: the PV
+sensor's current reading, gated and deducted, on every change of that reading
+(the 5-minute slot means are the series Home Assistant records and Effy
+publishes). It is recorded by Home Assistant like the other Effy sensors, is
+published in the contract below and serves the surplus calculation. With the
+switch off nothing else Effy shows changes.
+
+The series has a history. On a fresh install Effy reads, once and by itself, the
+raw states of each PV sensor that the recorder still holds (never earlier than
+the recorder's retention, and not more than the history days), gates and deducts
+every reading, averages it per 5-minute slot, time-weighted, and writes the
+means as a one-time write (5-minute rows, and the hourly rows of the whole
+hours); rows that are already stored and equal are not written again. A series
+that already reaches back to the start of that window is used as it is and
+nothing more is read. While the switch is off and the recorder holds fewer days
+than the history days, the daily refit of the noise levels is followed by the
+same write for the whole available window, so the series stays consistent with
+the current levels; with the switch on the levels are frozen and nothing is
+written again until **Re-calculate History** learns them anew. A PV input that
+has no levels yet (the switch set on at setup, an added or renamed input) is
+learned once a day until it has them, whatever the switch says and even after
+the window is full; the levels of the other inputs do not change. Only this
+series is written: stored effective rows, the Loss, the PV share and every other
+series stay as they are and change only on Re-calculate History. Before the
+recorder's retention there is nothing to read, and the smoothed series stand.
+
 ### PV share now
 
 With a PV input or an EPS sensor in the configuration, Effy also creates
@@ -299,7 +341,8 @@ with the one the entry stored. If they differ, or none is stored (every existing
 entry once, after the update that brought these sensors), Effy runs the full
 history recalculation and the derivation in the background and stores the new
 signature last. Changing anything else (the history days, the SoC sensor and its
-limits, the debug export) starts nothing.
+limits, the noise switch and its offset percentile, the debug export) starts
+nothing.
 
 When the PV inputs change, the two combined sensors are written again as the
 addition of the configured inputs' per-input statistics, and the per-input ones
@@ -433,9 +476,13 @@ standby estimate and replays it over the whole history window (the shorter of
 so after a press `first_processed_slot` is the start of that window. A rebuild
 replaces an estimate learned earlier by the one the window gives; if no interval
 counts in the window the sensor is unavailable until one does. It does not
-rewrite the sensor's past: that is the recorder's record of its live state. If
-your BMS reports in a unit that jumps rarely (hours between jumps), the estimate
-is slow to appear.
+rewrite the sensor's past: that is the recorder's record of its live state, and
+an earlier Effy may have recorded a burst as the standby (233 W where 1.8 W was
+held, for 2.4 days). The charge and discharge efficiency and the loss fit
+therefore take no recorded standby that lies more than 50 % from the estimate
+Effy holds: such a slot counts nothing in them, as a slot without a standby
+value (ADR-018 Amendment 2026-12-21). If your BMS reports in a unit that jumps
+rarely (hours between jumps), the estimate is slow to appear.
 
 ---
 
@@ -523,14 +570,14 @@ list are sorted too.
 | -- | -- |
 | `schema_version` | Raised only when an existing key or its meaning changes; new keys and new values do not raise it. Version 2 is the grouped contract described here; version 1, a flat list with one entry per sensor, was never read by anybody |
 | `max_history_days` | The configured number of history days |
-| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share) or `consumption` (the household's consumption). The value never repeats the quantity |
-| `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency`, `capacity` (kWh the battery holds, an estimate) or `share` |
+| `series` | Which stage or estimate of the data the sensor stands for: `effective` (the value after the loss is distributed, and the energy booked from it), `derived` (power derived from an energy counter), `smoothed` (a power sensor with short gaps bridged), `standby`, `charge`, `discharge`, `battery`, `roundtrip`, `capacity` (the estimates of the battery system), `pv` (the PV share), `consumption` (the household's consumption), `noise_deducted` (a PV input's readings with its noise level gate applied and its noise level offset deducted, ADR-030) or `loss` (the loss fit of the battery system, ADR-030). The value never repeats the quantity |
+| `quantity` | What the sensor measures: `power` (W), `energy` (kWh), `efficiency`, `capacity` (kWh the battery holds, an estimate), `share` or `count` (a number of elements) |
 | `scope` | How much of the system it covers: `source` (one configured sensor, listed under it in `sources`), `combined` (the addition over several sources of one kind, for example all PV inputs) or `system` (the system as a whole). `combined` and `system` sensors are in no `sources` list |
 | `span` | The time one value covers: `slot` (one slot), `today` (since local midnight) or `total` (since the running total began) |
 | `role` | `pv`, `bms`, `eps`, `other` or `household`; every output of the battery system is `bms`. `eps` is the EPS/UPS sensor, neither a PV string nor a BMS counter; `other` is an additional sensor; `household` is a household meter and everything computed from it |
 | `direction` | `input` or `output`. `both` is a *signed* series: the smoothed series of the EPS/UPS sensor (positive while energy leaves the system through the port, negative while it enters) and the smoothed series of a household import meter that has no household export sensor (positive from the grid, negative to it). `unknown` is a series of an additional sensor: Effy does not know which way its energy flows |
-| `function` | Which counter or kind of sensor it is: `grid_import`, `discharge`, `charge`, `grid_export` (the counters of the battery system; pick a counter by this), `pv` (a PV input and the sums and energies made from PV), `eps`, `household_import`, `household_export`, `consumption`, `standby`, `efficiency`, `capacity`, `share`, or `unknown` for an additional sensor |
-| `aggregations` | The aggregations the sensor's **short-term** statistics offer, i.e. the `types` to pass to `statistics_during_period`: `mean` and `state` for the series Effy writes, `mean`, `min` and `max` for the standby, efficiency and capacity sensors, `state`, `sum` and `change` for every energy sensor |
+| `function` | Which counter or kind of sensor it is: `grid_import`, `discharge`, `charge`, `grid_export` (the counters of the battery system; pick a counter by this), `pv` (a PV input and the sums and energies made from PV), `eps`, `household_import`, `household_export`, `consumption`, `standby`, `efficiency`, `capacity`, `share`, `loss_fit`, or `unknown` for an additional sensor |
+| `aggregations` | The aggregations the sensor's **short-term** statistics offer, i.e. the `types` to pass to `statistics_during_period`: `mean` and `state` for the series Effy writes, `mean`, `min` and `max` for the standby, efficiency, capacity and loss fit sensors, `state`, `sum` and `change` for every energy sensor |
 | `sensors` | The sorted entity IDs of the sensors of the group |
 
 `sources` maps each configured source sensor to the Effy sensors that depend on
@@ -553,10 +600,14 @@ searching the groups. A source with no Effy sensor has no key.
 - **The PV energy** (ADR-027) is quantity `energy` with series `effective`: one
   sensor per PV input (scope `source`, span `today`) and two for all PV together
   (scope `combined`, spans `today` and `total`).
+- **The noise-deducted series** (ADR-030) of a PV input is series
+  `noise_deducted` (quantity `power`, scope `source`, role `pv`, direction
+  `input`, function `pv`), one sensor per PV input, listed under it in
+  `sources`. A reader that does not know the value `noise_deducted` ignores it.
 - **The fixed entity IDs** of the sensors there is one of are symbols of
   `effy_exports.py` (the PV sum, the PV share, the PV energy, the standby power,
-  the efficiencies and the household consumption); a reader may name them
-  directly instead of picking a group.
+  the efficiencies, the loss fit and the household consumption); a reader may
+  name them directly instead of picking a group.
 - **Which sensors are listed:** every Effy sensor that exists, except
   `sensor.effy_recalculated_from` itself. A sensor that is created late (its
   source had no state at startup) is listed from the next recalculation on.
@@ -592,6 +643,7 @@ after the loss is distributed. An output has no `effective` series.
 | Entry | series | quantity | scope | span | role | direction | function |
 | -- | -- | -- | -- | -- | -- | -- | -- |
 | PV input | effective / derived / smoothed | power | source | slot | pv | input | pv |
+| PV input, noise-deducted | noise_deducted | power | source | slot | pv | input | pv |
 | Grid import counter | effective / derived / smoothed | power | source | slot | bms | input | grid_import |
 | Discharge counter | effective / derived / smoothed | power | source | slot | bms | input | discharge |
 | Charge counter | derived / smoothed | power | source | slot | bms | output | charge |
@@ -605,6 +657,7 @@ after the loss is distributed. An output has no `effective` series.
 | Battery efficiency | battery | efficiency | system | slot | bms | output | efficiency |
 | Roundtrip efficiency | roundtrip | efficiency | system | slot | bms | output | efficiency |
 | Calculated battery capacity | capacity | capacity | system | slot | bms | output | capacity |
+| Loss fit | loss | count | system | slot | bms | output | loss_fit |
 | Effective PV Sum now | effective | power | combined | slot | pv | input | pv |
 | PV energy today, per PV input | effective | energy | source | today | pv | input | pv |
 | PV energy today, all PV | effective | energy | combined | today | pv | input | pv |
@@ -645,12 +698,26 @@ estimate fades: every kWh of gross input multiplies what was counted before by
 as it is, and usually means the standby is over- or underestimated.
 
 Both sensors are **unavailable** (not unknown) until their first measurement and
-until the standby power sensor has its first value. Their attributes are
-`last_counted_value` (the last counted slot on its own, in %),
-`last_counted_end`, `counted_kwh` (gross input counted since the estimate
+until the standby power sensor has its first value. Their attributes are `basis`
+(`measured`, see below), `last_counted_value` (the last counted slot on its own,
+in %), `last_counted_end`, `counted_kwh` (gross input counted since the estimate
 began), `counted_runs` (pure runs that counted at least one slot),
 `first_processed_slot` (the first slot the estimate was evaluated from since it
 began, kept across restarts) and `last_processed_slot`.
+
+**With the switch "Deduct the PV noise" on** (ADR-030 Amendment 2026-12-21) the
+two sensors show the efficiency of the energy path *without PV* as the loss fit
+measures it, not the pure-run ratio: the charge efficiency is the loss factor of
+the grid import times that of the charge counter, the discharge efficiency that
+of the discharge counter times that of the grid export, both from stage 1 of the
+loss fit (the slots without PV; see "Loss fit"). The constant losses and the
+standby are not part of it: they are shown on the loss fit sensor. The loss fit
+is bounded, so these values never exceed 100 %. The attribute `basis` says which
+one you see: `loss_fit`, with `measured_value` (the pure-run estimate, for
+comparison), `loss_factors` (the two factors by entity ID) and `loss_fit_slots`
+(the fewest slots one of them rests on), or `measured` while stage 1 has no fit
+for a counter of the path (the pure-run value stays then). The sensor is
+available as soon as either has a value. With the switch off nothing changes.
 
 Because a counter that does not tick is redistributed backwards over up to two
 hours when it next ticks, the idle counters of a short charge or discharge show
@@ -694,8 +761,11 @@ went down or has no data) or that a gap or a missing SoC interrupts is not
 counted. A state of the SoC sensor or of a counter that is not a number and
 lasts at most 5 minutes is ignored: the value before it holds. When charge,
 battery and discharge efficiencies all exist, Effy also creates
-`sensor.effy_roundtrip_efficiency`, the product of those three published values;
-it is unavailable whenever any component is unavailable, and its
+`sensor.effy_roundtrip_efficiency`, the product of those three published values
+(with the switch on, the charge and discharge values of the loss fit, as above;
+the attributes `charge_basis` and `discharge_basis` say which basis each has,
+`measured` or `loss_fit`; the battery efficiency is always measured); it is
+unavailable whenever any component is unavailable, and its
 `first_processed_slot` is the later of the first slots of the run and battery
 estimates, from where all three factors are covered. Both sensors are percent
 measurements recorded by Home Assistant with `mean`, `min` and `max`, and both
@@ -778,6 +848,159 @@ replays it with the battery efficiency; a band that the replay found no capacity
 for keeps its earlier sums, rewritten to the installed capacity the replay ends
 with.
 
+### Loss fit
+
+With a BMS input configured, Effy creates the diagnostic sensor
+`sensor.effy_loss_fit` ("Loss fit"), so that the numbers of ADR-030 can be
+judged on the live system. Effy measures a loss factor `a` (at most 1) and a
+constant loss `c` (at least 0) for the grid import and the discharge, and a loss
+factor `a` for the charge and the export, from the balance of every slot with
+the standby power as the system's own consumption, and a loss factor `a` and a
+noise offset for every PV string. A slot with flow at the EPS port, a heating
+burst or an implausible standby is left out. The fit is only measured: it is
+applied to no value. It is bounded to what is physically possible.
+
+*Two stages* (ADR-030 Amendment 2026-12-21). A slot in which every PV string is
+0 after the noise cut-off (the noise-deducted value, with the switch on or off)
+is a **stage 1** slot; a slot in which at least one is above 0 is a **stage 2**
+slot. **Stage 1** fits the grid import, discharge, charge and export on the
+stage 1 slots alone, and those values are **pinned**. **Stage 2** fits the PV
+strings on the stage 2 slots with the pinned values taken as known. A PV string
+has **no constant loss**: its noise offset is optimised instead (see below).
+Without PV only the product of the two factors of a path (grid import and
+charge, discharge and export) is told, not their split; the charge and discharge
+efficiency use that product. A counter that was never active in a stage 1 slot
+has nothing to pin and is fitted in stage 2 with the strings; with no stage 1
+slot at all stage 2 is the joint fit of everything. After the update that
+introduced the stages Effy replays the history window once (the stored joint fit
+cannot be split by stage).
+
+The state is the number of elements (inputs and outputs) with a fit; the sensor
+is unavailable until the first fit. The attributes are `fitted_on` (the date the
+intervals were drawn for), `stage_1_slots` and `stage_2_slots` (the slots of
+each stage in the days the intervals are drawn from, at most the history days
+plus one), `stage_2_pinned` (the counters stage 2 held at their stage 1 values),
+`inputs` and `outputs`, each keyed by the entity ID of the source sensor:
+
+- per input: `a`, `c` (not for a PV string), `slots` (the slots of its stage it
+  rests on), `stage` (1: fitted without PV and pinned; 2: a PV string, or a
+  counter stage 1 had nothing for), `a_interval` and `c_interval` (a 95 %
+  interval, a bootstrap over whole days of the input's stage; the intervals of
+  stage 2 are **conditional on the pinned stage 1 values**; the random seed is
+  derived from `fitted_on`, so the same date gives the same intervals) and
+  `a_at_bound` and `c_at_bound` (whether the value sits at its bound);
+- per output: `a`, `slots`, `stage`, `a_interval` and `a_at_bound`;
+- per PV string also `noise_level_gate`, `noise_level_offset` and
+  `noise_histogram`: the histogram of the per-slot maxima of its awake silent
+  slots, in 1 W bins from 0 to 60 W (index 0 is 0 W, index `k` is the bin up to
+  `k` W) and one last bin for everything above, from which the gate is taken. A
+  string with noise levels but no fit has only these three;
+- per PV string with noise levels, as soon as stage 2 has a fit,
+  `noise_offset_fitted`, `noise_offset_fitted_interval` and
+  `noise_offset_fitted_at_bound` (at 0 or at its gate): the offset that fits the
+  stage 2 slots best, searched between 0 and the gate with the loss factor, in
+  the unit of the sensor. **It is a recommendation next to the learned
+  `noise_level_offset`: Effy never applies it.** The levels stay frozen while
+  the switch is on and change only on Re-calculate History. Strings that are
+  active together are told apart only weakly, so their fitted offsets can pull
+  against each other and have wide intervals: read them together.
+
+The attributes also hold `noise_offset_search`, the daily scoring of the offset
+percentile described in the next section (reported only, never applied).
+
+The fit, the noise levels and the histogram are refreshed together, on the
+schedule of the noise levels: with the switch "Deduct the PV noise" off, once a
+day until the recorder holds the history days; once the switch is on, only on
+Re-calculate History. The first values appear after a start. The sensor is
+recorded like the other Effy sensors (state class measurement, `mean`, `min` and
+`max`) and published as series `loss`, quantity `count`, function `loss_fit`,
+role `bms`, direction `output` (see "For other integrations").
+
+### Which offset percentile fits your site?
+
+The noise level offset percentile `d` (option, default 20) decides how much of a
+PV string's noise Effy deducts. Once a day (at the first job of the local day,
+after Re-calculate History and after you change the search, the scoring slots or
+`d`) Effy tests which `d` would have fitted your site best and puts the answer
+on `sensor.effy_loss_fit` as the attribute `noise_offset_search`. **It only
+reports: the best candidate is never applied, the `d` you set stays what Effy
+uses.** Change the option yourself if you agree. While the levels are not frozen
+the new `d` applies from the next daily discovery; once the history window is
+full or the noise switch is on, press **Re-calculate History** to apply it.
+
+*The score.* For a candidate `d`, each day is judged with only what the days
+before it show: the noise levels (gate and offset at percentile `d`) and the
+bounded loss fit of the days before are applied to that day, and the score is
+the sum of the squared residual (W²) over the day's scored slots, so a `d` that
+is too low pays for the noise it lets through and one that is too high pays for
+the real PV it takes away. Lower is better. Which slots are fitted and scored is
+the option **Offset percentile scoring slots**:
+
+- **PV slots only** (default): slots with a PV reading and no grid import or
+  discharge, noise-only slots included. Only PV feeds the outputs there, so a
+  level error cannot hide behind the large grid and battery flows, and the
+  candidates are separated clearly (on the test data the best and the worst
+  differ by about a fifth).
+- **All slots**: every slot with a PV reading or a grid or battery input, the
+  grid import and the discharge being inputs of the fit too. Same ranking, but
+  the grid and battery slots dominate the residual, so the candidates differ
+  only by a percent or two (on the test data).
+
+The first day that is scored has seven days before it, so there is no score
+before the eighth day of history; a day without a scorable slot counts for
+nothing. Only the 60 most recent days are scored (the noise levels and the fit
+of each of them still use every day before it), which keeps the daily search
+fast on a long history; `days` says how many days a score rests on. A kW PV
+sensor is handled in its own unit, like the live deduction, and taken to W only
+for the fit. An energy-family PV input has no noise levels and is not part of
+the scoring.
+
+*The candidates.* Effy does not try every percentile. It scores `d` = 0, 50 and
+100 first and then whole percentiles, by the algorithm of the option **Offset
+percentile search**:
+
+- **Wider gap** (default): look at the best candidate so far and the gap to its
+  nearest scored neighbour on each side, and score the middle of the wider gap
+  (the upper one on a tie, rounded down). It ends when both gaps are one
+  percentile wide, so the best candidate has a neighbour on each side. It takes
+  a dozen or so candidates and does not miss a best point that lies left of the
+  second best probe.
+- **Two best**: score the middle between the two best candidates so far. It ends
+  when that middle is already scored. It takes fewer candidates but can end
+  beside the best point (a poor `d` of 0 pushes it right).
+
+Your current `d` is scored as well, if the search has not scored it, so you can
+see where your setting stands.
+
+*The attribute.* `noise_offset_search` holds:
+
+| Key | Meaning |
+| -- | -- |
+| `candidates` | `[[percentile, score], ...]` for every candidate scored, in the order of the percentile: x and y of a diagram. Empty until there are enough days |
+| `best` | the percentile with the lowest score (the lower one on a tie), `null` without scores |
+| `in_use` | your setting `d` |
+| `algorithm` | `wider_gap` or `two_best` |
+| `score_slots` | `pv_slots` or `all_slots`, the scoring slots used |
+| `scored_on` | the local date of the scoring |
+| `days`, `slots` | how many days and slots each score rests on |
+
+For example, with the ApexCharts card:
+
+```yaml
+type: custom:apexcharts-card
+chart_type: line
+series:
+  - entity: sensor.effy_loss_fit
+    name: Score by offset percentile (W², lower is better)
+    type: line
+    data_generator: |
+      return entity.attributes.noise_offset_search.candidates.map((c) => [c[0], c[1]]);
+```
+
+The curve is often flat around its minimum: percentiles whose scores differ by a
+fraction of a percent are equally good. A best candidate far from 20 is worth a
+look; one next to it is not worth a change.
+
 ### The contract as a file you can copy
 
 `custom_components/effy/effy_exports.py` holds every fixed entity ID, attribute
@@ -847,6 +1070,17 @@ effective_value = sensor_value − loss_share    (≥ 0)
 
 The invariant `Σ effective_inputs = Σ outputs` always holds, with `eps_in`
 counted among the inputs and `eps_out` among the outputs.
+
+**With the noise switch on** (ADR-030 decision 8), the value of each PV input
+that enters the formula above is its **noise-deducted value**: a smoothed value
+at or below the input's noise level gate counts as exactly 0, one above it as
+`value − noise level offset`. The rule is applied inside the calculation, to the
+smoothed value of every slot, with the levels Effy keeps for the entry; an input
+that has no levels yet is used as it is. The total loss, the waterfall, the
+effective values, the PV sum, the PV share and the PV delta integrals all follow
+(the effective series still add up to the outputs, so the PV share falls and the
+total loss with it). The derived-power and smoothed series, and the grid import,
+discharge and EPS values, stay as they are. With the switch off nothing changes.
 
 ---
 
@@ -938,6 +1172,28 @@ of 5-minute statistics.
 The same loss-distribution algorithm is applied to each 5-minute slot. Existing
 statistics for the `effy_*` sensors are **overwritten**, which is useful after
 first installation or after changing the sensor list.
+
+### The button and the PV noise (ADR-030)
+
+Re-calculate History is the one moment the PV noise levels change once the
+**Deduct the PV noise** switch is on, and the one moment the stored slots follow
+the switch. It first **relearns the noise levels** of every PV input from the
+window the recorder holds, with the switch on or off, and keeps them for the
+entry. The run then reads the PV inputs by the switch:
+
+- **Switch off:** the run is the run it always was. The new levels are kept (and
+  shown on the diagnostic sensor), but no stored effective row changes.
+- **Switch on:** the stored slots are rewritten **noise-deducted**, with the new
+  levels. Each PV delta is taken from the old stored values, so the difference
+  is booked **once**, as a negative step in the PV delta integrals; rows that
+  come out the same are not written again, and *recalculated from* is the
+  earliest slot that changed. A second press with the same levels changes
+  nothing.
+
+Without a press the stored history stays as it is: with the switch on, only the
+slots Effy computes from then on (the last minutes at each slot job) are written
+noise-deducted. Saving the switch starts no recalculation, and neither does the
+automatic recalculation after a change of the sensor list relearn the levels.
 
 ### How long did a recalculation take?
 
@@ -1066,8 +1322,10 @@ recalculation can be run again on another machine, with no Home Assistant.
   the 5-minute job.
 - **Where:**
   `<config>/effy_debug/effy-export-<UTC time of the run>-<entry>.json`. The file
-  is plain JSON with line breaks and indentation, so it opens in any editor (a
-  few times larger than compact JSON). The newest 5 per entry are kept. The
+  is plain JSON, readable in any editor: the small parts (options, inputs,
+  result) have line breaks and indentation, the two bulk parts (Effy's read
+  cache and the rows written) are compact, on one line each, which keeps the
+  file a third of its indented size. The newest 5 per entry are kept. The
   recalculation's log line (logger `custom_components.effy.history`) ends with
   the path, the size and the time it took:
   `debug export 812 KiB in 0.40 s -> /config/effy_debug/...`. If a part would
@@ -1196,3 +1454,4 @@ test suite runs against.
 | [027](adr/027-effective-pv-sum-sensors.md) | The Effective PV Sum and the PV delta integrals |
 | [028](adr/028-additional-sensors.md) | Additional sensors with derived power and smoothed series |
 | [029](adr/029-household-consumption-and-contract-types.md) | Household consumption and the typed published contract |
+| [030](adr/030-pv-noise-gate-and-learned-deduction.md) | PV noise: a noise level per string and a noise-deducted series |

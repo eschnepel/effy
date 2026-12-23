@@ -103,6 +103,35 @@ _Avoid_: Net, corrected value
 every mode and even when the battery is at its lowest allowed charge. Part of
 the loss. _Avoid_: Standby drain, idle (for the battery system)
 
+**Loss factor**: In the loss fit, the share `a` of an input's or output's energy
+that passes its stage (`aᵢ ≤ 1` for an input, `a_o ≤ 1` for an output); `1 − a`
+is the proportional loss of that stage. A diagnostic, never applied to a value.
+
+**Constant loss**: In the loss fit, the power `cᵢ ≥ 0` (or `c_o ≥ 0`) a
+**non-PV** input or output (grid import, discharge, charge, export) loses in
+every slot in which it is active, whatever it carries. A PV input has none: its
+noise offset takes its place (ADR-030 Amendment 2026-12-21). A diagnostic, never
+applied to a value.
+
+**PV contribution**: A slot has a PV contribution when at least one PV input is
+above 0 W in it after the noise cut-off, that is, its noise-deducted value is
+above 0 (an input without noise levels: its reading). The same rule with the
+switch off.
+
+**Stage 1 / stage 2** (of the loss fit): Stage 1 fits the loss factors and
+constant losses of the non-PV ports on the slots without a PV contribution;
+stage 2 fits the PV inputs on the slots with one, with the stage 1 values
+**pinned** (held fixed as known constants). A port that stage 1 has no fit for
+is not pinned and is fitted in stage 2.
+
+**Fitted noise offset**: The noise offset of a PV input that stage 2 of the loss
+fit finds fits its slots best, between 0 and the input's noise level gate. A
+recommendation published next to the learned noise level offset, never applied.
+
+**Virtual output**: The standby power of a slot, taken as an output of the loss
+fit's balance without a factor, so that the constant losses measure only what
+the standby does not explain.
+
 ### Battery system counters
 
 **Charge counter**: The BMS output that counts energy going into the battery,
@@ -119,7 +148,10 @@ gives to the grid. _Avoid_: Grid out, to grid
 
 ### Efficiency
 
-**Standby energy**: Standby power over a span of time.
+**Standby energy**: Standby power over a span of time. A recorded standby power
+more than 50 % away from the estimate Effy holds is not the standby of its slot:
+the slot has no standby energy for the efficiencies and the loss fit (ADR-018
+Amendment 2026-12-21).
 
 **Pure charge slot**: A slot in which the grid import counter and the charge
 counter are active and no other sensor is, PV inputs included.
@@ -133,7 +165,11 @@ slots of a pure run are counted.
 
 **Charge efficiency**: The charge counter's energy divided by the grid import
 counter's energy less standby energy, measured in pure runs of charge slots.
-_Avoid_: Grid-to-battery efficiency
+With the PV noise switch on it is instead the grid import counter's loss factor
+times the charge counter's loss factor from stage 1 of the loss fit (the energy
+path without PV; constant losses and standby not part of it), and the pure-run
+value only where stage 1 has no fit for them. _Avoid_: Grid-to-battery
+efficiency
 
 **State of charge**: The battery's charge level in percent, as the BMS reports
 it. _Avoid_: SoC level
@@ -181,10 +217,14 @@ of charge. Standby power plays no part in it.
 
 **Discharge efficiency**: The grid export counter's energy divided by the
 discharge counter's energy less standby energy, measured in pure runs of
-discharge slots. _Avoid_: Battery-to-grid efficiency
+discharge slots. With the PV noise switch on it is instead the discharge
+counter's loss factor times the grid export counter's loss factor from stage 1
+of the loss fit, as for the charge efficiency. _Avoid_: Battery-to-grid
+efficiency
 
 **Roundtrip efficiency**: The product of charge, battery and discharge
-efficiency. _Avoid_: BMS efficiency
+efficiency (with the switch on, the charge and discharge values of the loss
+fit). _Avoid_: BMS efficiency
 
 ### Series Effy writes
 
@@ -197,9 +237,10 @@ the loss is distributed (`effy_*_power`).
 **Smoothed series**: A power-family input with short gaps bridged by
 interpolation (`effy_*_smoothed`). _Avoid_: Smoothing (for redistribution)
 
-**Noise level gate**: Per PV input, the most frequent value (the modal 1 W bin)
-of the maxima of its raw readings per silent slot in which the input is awake,
-heating bursts excluded. A reading at or below it counts as 0.
+**Noise level gate**: Per PV input, the most frequent value (the modal 1 W bin,
+1 W whatever the unit of the sensor) of the maxima of its raw readings per
+silent slot in which the input is awake, heating bursts excluded. A reading at
+or below it counts as 0.
 
 **Noise level offset**: Per PV input, a percentile (a setting, default 20) of
 the means of its raw readings per slot, over the same slots as the noise level
@@ -208,6 +249,15 @@ gate. It is deducted from a reading above the noise level gate.
 **Noise-deducted series**: A PV input's raw readings with the noise level gate
 applied first and the noise level offset deducted after
 (`effy_*_noise_deducted`), aggregated per slot. _Avoid_: Noise-reduced series
+
+**Noise-deducted value**: What one reading of a PV input counts as once its
+noise levels are applied: 0 at or below the noise level gate, otherwise the
+reading minus the noise level offset, never below 0. An input without noise
+levels yet has its source reading as noise-deducted value.
+
+**Source reading**: What the user's sensor reports, before any noise level is
+applied. _Avoid_: Raw value (for this, in a sentence about the noise-deducted
+value)
 
 **Redistribution**: Spreading one jump's energy over the time it took to
 accumulate, so a low-resolution counter yields a smooth power instead of spikes.

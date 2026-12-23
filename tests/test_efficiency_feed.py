@@ -436,6 +436,25 @@ class TestWhatIsRead:
         broken = await _history.async_update_efficiency(object(), _opts(), RunState(), LAST)
         assert broken.charge.counted_kwh < whole.charge.counted_kwh  # the gap cost slots
 
+    @pytest.mark.asyncio
+    async def test_a_standby_far_from_the_estimate_is_no_standby_of_the_slot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # an earlier Effy recorded a burst as the standby (2026-12-06: 1.8 W became 233 W): here
+        # 400 W over most of the discharge, which nets most of the slots' discharge away and
+        # lifts the efficiency above what the battery did (ADR-018 Amendment 2026-12-21)
+        whole, _standby, world = await _baseline(monkeypatch)
+        for n in range(30):
+            world.store[STANDBY_ID][T0 + timedelta(hours=4.5) + n * SLOT] = 400.0
+        believed = await _history.async_update_efficiency(object(), _opts(), RunState(), LAST)
+        judged = await _history.async_update_efficiency(
+            object(), _opts(), RunState(), LAST, standby_estimate=float(STANDBY_W)
+        )
+        assert believed.discharge.value is not None and believed.discharge.value > ETA_D + 0.05
+        assert judged.discharge.value == pytest.approx(ETA_D, abs=0.02)
+        assert judged.discharge.counted_kwh < whole.discharge.counted_kwh  # those slots left out
+        assert judged.charge == whole.charge  # the charge slots were not touched
+
 
 class TestNothingElseChanges:
     @pytest.mark.asyncio
@@ -502,6 +521,8 @@ class TestRebuildAfterTheHistoryRecalculation:
             now: datetime,
             window: timedelta | None = None,
             storage: Any = None,
+            noise: Any = None,
+            standby_estimate: Any = None,
         ) -> Any:
             asked.append((state, window))  # type: ignore[arg-type]
             return await real(
@@ -510,6 +531,8 @@ class TestRebuildAfterTheHistoryRecalculation:
                 state,
                 now,
                 storage=storage,
+                noise=noise,
+                standby_estimate=standby_estimate,
                 **({} if window is None else {"window": window}),
             )
 

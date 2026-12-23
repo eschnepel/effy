@@ -185,6 +185,7 @@ from .sensor_utils import (
     to_power_equivalent,
 )
 from .calculation import (
+    OffsetScoreSlot,
     DRAIN_LOOKBACK,
     EFF_VALIDATION_DELAY,
     OUTAGE_BRIDGE,
@@ -200,6 +201,10 @@ from .calculation import (
     DrainPeak,
     DrainSeen,
     DrainState,
+    LossSlot,
+    LossState,
+    NoiseLevels,
+    NOISE_WINDOW_TOLERANCE,
     SensorReading,
     TRAPEZOID_MAX_MINUTES,
     _parse_energy_state,
@@ -208,7 +213,11 @@ from .calculation import (
     combined_integral_rows,
     convert_unit,
     drain_activity_start,
+    drain_burst_slots,
     drain_feed,
+    drain_merge_bursts,
+    drain_prune_bursts,
+    drain_unconfirmed_from,
     drop_open_slot,
     distribute_loss,
     effective_in_original_unit,
@@ -216,6 +225,14 @@ from .calculation import (
     household_consumption,
     integral_rows,
     interpolate_slot_gaps,
+    loss_feed,
+    loss_prune,
+    noise_deducted,
+    noise_deducted_slot_means,
+    noise_input_slots,
+    noise_levels,
+    noise_silent_slots,
+    noise_window_complete,
     pv_delta,
     slot_energy_steps,
     steps_from_running_totals,
@@ -226,6 +243,7 @@ from .calculation import (
     run_feed,
     run_learn_resolution,
     split_eps_readings,
+    standby_plausible,
     trapezoidal_jump_windows,
     trapezoidal_slot_contributions,
     battery_feed,
@@ -238,6 +256,7 @@ from .const import (
     HOUSEHOLD_CONSUMPTION_ENTITY_ID,
     HOUSEHOLD_CONSUMPTION_TODAY_ENTITY_ID,
     HOUSEHOLD_CONSUMPTION_TOTAL_ENTITY_ID,
+    NOISE_DEDUCTED_SUFFIX,
     PV_DELTA_INTEGRAL_TODAY_SUFFIX,
     PV_DELTA_TODAY_ENTITY_ID,
     PV_DELTA_TOTAL_ENTITY_ID,
@@ -266,7 +285,9 @@ from .inputs import (
     household_import_id,
     household_import_is_signed,
     installed_capacity_id,
+    noise_offset_percentile,
     pv_input_ids,
+    pv_noise_deduction_on,
     series_only_ids,
     soc_id,
 )
@@ -1201,16 +1222,37 @@ def _effy_smoothed_entity_id(source_entity_id: str) -> str:
     return f"sensor.effy_{slug}_smoothed"
 
 
+def _effy_noise_deducted_entity_id(source_entity_id: str) -> str:
+    """Return the effy_*_noise_deducted entity_id for a PV input (ADR-030 decision 7).
+
+    Mirrors _effy_smoothed_entity_id's slug derivation, with a "_noise_deducted" suffix.
+    """
+    slug = slugify(source_entity_id.split(".")[-1])
+    return f"sensor.effy_{slug}{NOISE_DEDUCTED_SUFFIX}"
+
+
 # This module, for ``RecorderStorage``: it looks the read functions up here at call time,
 # so the tests that replace them by name (``monkeypatch.setattr(history, ...)``) still work.
 _SELF = sys.modules[__name__]
 
 
 def create_storage(
-    hass: HomeAssistant, *, clock: Callable[[], datetime], warn: Callable[[str], None] | None = None
+    hass: HomeAssistant,
+    *,
+    clock: Callable[[], datetime],
+    warn: Callable[[str], None] | None = None,
+    max_ids: Collection[str] = (),
 ) -> Cache:
-    """The storage the coordinator hands to every run: a cache over the recorder (ADR-025)."""
-    return Cache(RecorderStorage(hass, _SELF), clock=clock, settle=RECORDER_SETTLE, warn=warn)
+    """The storage the coordinator hands to every run: a cache over the recorder (ADR-025).
+
+    ``max_ids``: the statistic ids that are read with the recorder's ``max`` (the PV inputs).
+    """
+    return Cache(
+        RecorderStorage(hass, _SELF, max_ids=max_ids),
+        clock=clock,
+        settle=RECORDER_SETTLE,
+        warn=warn,
+    )
 
 
 def _cache_counters(storage: Storage) -> tuple[int, int] | None:
@@ -1231,14 +1273,20 @@ def _note_cache_reads(
 
 
 def _storage_or_default(
-    hass: HomeAssistant, storage: Storage | None, phases: _PhaseTimings
+    hass: HomeAssistant,
+    storage: Storage | None,
+    phases: _PhaseTimings,
+    max_ids: Collection[str] = (),
 ) -> Storage:
     """The storage a run reads through: the one it was given, else the recorder's own.
 
     A caller that gives none (the tests of single functions) gets the behaviour the
     functions had before the storage interface: every read goes to the recorder.
+    ``max_ids`` is for such a caller that reads ``max`` (the noise levels).
     """
-    return storage if storage is not None else RecorderStorage(hass, _SELF, timings=phases)
+    if storage is not None:
+        return storage
+    return RecorderStorage(hass, _SELF, timings=phases, max_ids=max_ids)
 
 
 async def _write_and_forget(
@@ -1461,6 +1509,7 @@ async def _compute_effective_slots(
     trigger_since: datetime | None = None,
     phases: _PhaseTimings = _NO_TIMINGS,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Core computation shared by async_recalculate_history and async_recalculate_recent.
 
@@ -1566,6 +1615,13 @@ async def _compute_effective_slots(
 
     ``phases`` (TASK-0010) books the time of this call to the fetch and compute
     phases; the default does nothing.
+
+    ``noise`` (ADR-030 decisions 8 and 9, TASK-0057) is the noise levels per PV input. With the
+    noise switch of ``entry_options`` on, the slot loop gates and deducts each PV input's
+    smoothed value with its own levels before the waterfall, so the effective series, the PV
+    combined series, the PV share and, through the stored rows, the PV delta follow the
+    noise-deducted values; an input without levels is used as it is. With the switch off the
+    argument is ignored, and nothing changes. The derived power and the smoothed series stay raw.
     """
     phases.enter("compute")
     input_ids: list[str] = all_input_ids(entry_options)
@@ -1780,6 +1836,7 @@ async def _compute_effective_slots(
     waterfall = phases.wrap("waterfall", distribute_loss)
     to_original_unit = phases.wrap("conversion", effective_in_original_unit)
     eps = eps_id(entry_options)
+    deduct = _levels_to_deduct(entry_options, noise)
     with phases.stage("slot loop", items=len(slots)):
         for slot in slots:
             input_readings = readings_for_slot(
@@ -1809,6 +1866,16 @@ async def _compute_effective_slots(
 
             if not input_readings:
                 continue
+
+            if deduct:
+                # ADR-030 decision 8: the rule of decision 4 on the smoothed value of the slot,
+                # before the waterfall; an input without levels keeps its reading
+                input_readings = [
+                    replace(r, raw_value=noise_deducted(r.raw_value, deduct.get(r.entity_id)))
+                    if r.entity_id in pv_ids
+                    else r
+                    for r in input_readings
+                ]
 
             distribution = waterfall(input_readings, output_readings)
 
@@ -1961,6 +2028,7 @@ async def async_recalculate_history(
     storage: Storage | None = None,
     export: ExportHook | None = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     """
     Recalculate and overwrite effy statistics for up to max_history_days.
@@ -2028,6 +2096,9 @@ async def async_recalculate_history(
     the reading cache it started with, the rows the writer scheduled) and writes the
     file. Its time and its outcome are part of the timing record; its failure is logged
     and never changes the result of the run.
+
+    ``noise`` is the noise levels per PV input (ADR-030 decision 8); see
+    ``_compute_effective_slots``. They count only with the noise switch of ``entry_options`` on.
     """
     phases = _PhaseTimings("history", logging.INFO, parse_probe=True)
     storage = _storage_or_default(hass, storage, phases)
@@ -2036,7 +2107,15 @@ async def async_recalculate_history(
     token = _active_export.set(record)
     try:
         return await _recalculate_history(
-            hass, entry_options, energy_reading_cache, storage, phases, export, record, delta_skip
+            hass,
+            entry_options,
+            energy_reading_cache,
+            storage,
+            phases,
+            export,
+            record,
+            delta_skip,
+            noise,
         )
     finally:
         _active_export.reset(token)
@@ -2070,6 +2149,7 @@ async def _recalculate_history(
     export: ExportHook | None = None,
     record: ExportRecord | None = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     max_days: int = entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS)
     phases.detail_on(_environment_summary(hass, max_days))
@@ -2090,6 +2170,7 @@ async def _recalculate_history(
         energy_reading_cache=energy_reading_cache,
         phases=phases,
         storage=storage,
+        noise=noise,
     )
     # No statistic for the open slot (ADR-016 Amendment 2026-10-16): the
     # recorder inserts that row itself; the live push below is then the last
@@ -2208,6 +2289,7 @@ async def async_recalculate_recent(
     trigger_since: datetime | None = None,
     storage: Storage | None = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     """
     Recalculate and write effy statistics for whatever recent slots need it.
@@ -2291,6 +2373,9 @@ async def async_recalculate_recent(
     _compute_effective_slots' docstring) answered from memory, without a
     single recorder query. Safe to omit (defaults to None); the slot timer
     always provides one in practice.
+
+    ``noise`` is the noise levels per PV input (ADR-030 decision 8); see
+    ``_compute_effective_slots``. A slot computed with the switch on is written noise-deducted.
     """
     phases = _PhaseTimings("recent", logging.DEBUG)
     storage = _storage_or_default(hass, storage, phases)
@@ -2305,6 +2390,7 @@ async def async_recalculate_recent(
             storage,
             phases,
             delta_skip,
+            noise,
         )
     finally:
         storage.set_timing(_NO_TIMINGS)
@@ -2319,6 +2405,7 @@ async def _recalculate_recent(
     storage: Storage,
     phases: _PhaseTimings,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> _RecalcResult:
     start = now - RECENT_RECALC_WINDOW
     per_sensor, per_sensor_power, per_sensor_smoothed = await _compute_effective_slots(
@@ -2331,6 +2418,7 @@ async def _recalculate_recent(
         trigger_since=trigger_since,
         phases=phases,
         storage=storage,
+        noise=noise,
     )
     # No statistic for the open slot (ADR-016 Amendment 2026-10-16): the
     # recorder inserts that row itself, Effy only updates it afterwards.
@@ -2413,6 +2501,7 @@ async def async_rewrite_hourly(
     hour_start: datetime,
     storage: Storage | None = None,
     entry_options: dict[str, Any] | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> int:
     """Rewrite one hour's long-term statistic from its 12 short-term rows (TASK-0007a).
 
@@ -2436,6 +2525,8 @@ async def async_rewrite_hourly(
     is recomputed over the whole hour with ``_compute_effective_slots``, the code of the full
     recalculation, from ``entry_options``. Without them the share is left out (its hour is
     corrected by the next history recalculation) rather than written as the mean of its slots.
+    ``noise`` (ADR-030 decision 8) is what ``_compute_effective_slots`` takes, so that the hour
+    follows the same noise-deducted values as the slots.
 
     Exceptions propagate; the caller logs them and does not retry — the next history
     recalculation corrects the hour.
@@ -2460,7 +2551,7 @@ async def async_rewrite_hourly(
             series[statistic_id] = {"unit": units[statistic_id], "slot_values": slot_values}
     if share_wanted and entry_options is not None:
         per_sensor, _power, _smoothed = await _compute_effective_slots(
-            hass, entry_options, hour_start, hour_end, storage=storage
+            hass, entry_options, hour_start, hour_end, storage=storage, noise=noise
         )
         if PV_SHARE_ENTITY_ID in per_sensor:
             series[PV_SHARE_ENTITY_ID] = per_sensor[PV_SHARE_ENTITY_ID]
@@ -3019,12 +3110,28 @@ async def async_read_drain_events(
     return events
 
 
+def _slot_floor(moment: datetime) -> datetime:
+    """The start (UTC) of the slot that holds ``moment``."""
+    seconds = SLOT_MINUTES * 60
+    epoch = moment.timestamp()
+    return datetime.fromtimestamp(epoch - (epoch % seconds), tz=timezone.utc)
+
+
+def _levels_to_deduct(
+    entry_options: dict[str, Any], noise: Mapping[str, NoiseLevels] | None
+) -> Mapping[str, NoiseLevels]:
+    """The levels the waterfall and the activity test deduct: none while the noise switch is
+    off (ADR-030 decision 8)."""
+    return (noise or {}) if pv_noise_deduction_on(entry_options) else {}
+
+
 async def async_read_drain_activity(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
     start: datetime,
     end: datetime,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> dict[datetime, frozenset[str]]:
     """Which sensors show flow in which slot of ``[start, end)`` (ADR-018 §3).
 
@@ -3035,6 +3142,14 @@ async def async_read_drain_activity(
     The result maps a slot to the *source* entity IDs with a value that is not
     zero. A slot in which no sensor has a statistic at all is left out: it is
     unknown, which the machine never treats as quiet. One read for all sensors.
+
+    ``noise`` (ADR-030 decision 10, TASK-0058) is the noise levels per PV input. With the noise
+    switch of ``entry_options`` on, a PV input's value is gated and deducted
+    (``noise_deducted``) before it is tested, so a string that only toggles at or below its
+    gate is not active, exactly as the waterfall reads it; an input without levels keeps its
+    reading. Without ``noise``, or with the switch off, every value is tested as it is: any
+    non-zero PV reading is flow, no tolerance. The learning of the noise levels passes none: it
+    finds the silent slots on the readings the levels are for.
     """
     input_ids = all_input_ids(entry_options)
     output_ids: list[str] = configured_output_ids(entry_options)
@@ -3054,6 +3169,10 @@ async def async_read_drain_activity(
         else:
             statistic_ids[eid] = eid
     rows: dict[str, list[StatRow]] = await storage.statistics(list(statistic_ids), start, end)
+    # ADR-030 decision 10: with the switch on, the PV inputs are tested on their noise-deducted
+    # value, the rule the waterfall applies to the same smoothed value (TASK-0057)
+    deduct = _levels_to_deduct(entry_options, noise)
+    pv_ids = set(pv_input_ids(entry_options)) if deduct else set()
     active: dict[datetime, set[str]] = {}
     for statistic_id, stat_rows in rows.items():
         source = statistic_ids.get(statistic_id)
@@ -3064,6 +3183,8 @@ async def async_read_drain_activity(
             value = row.get("mean")
             if value is None or not start <= slot < end:
                 continue
+            if source in pv_ids:
+                value = noise_deducted(value, deduct.get(source))
             members = active.setdefault(slot, set())
             if value != 0.0:
                 members.add(source)
@@ -3077,6 +3198,7 @@ async def async_update_standby(
     now: datetime,
     storage: Storage | None = None,
     window: timedelta | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> DrainState:
     """Feed the standby machine every slot that completed since it last ran (ADR-018 §3, §5).
 
@@ -3093,6 +3215,11 @@ async def async_update_standby(
     state is fed from ``window`` before the last completed slot, the way
     ``async_rebuild_efficiency`` does, instead of from the restart replay's start, and
     nothing is suppressed because nothing was restored.
+
+    ``noise`` (ADR-030 decision 10) is the noise levels per PV input: with the noise switch on,
+    the activity test reads a PV input's noise-deducted value (``async_read_drain_activity``),
+    so a toggling string no longer breaks a drain interval. Live feed, restart replay and
+    rebuild all pass the same levels.
     """
     if not bms_input_ids(entry_options):
         return state  # the sensor only exists with a BMS input (ADR-018 D4)
@@ -3114,6 +3241,11 @@ async def async_update_standby(
     first = max(first, last - (window if window is not None else STANDBY_REPLAY_MAX))
     if first > last:
         return state
+    if state.last_slot is None:
+        if window is not None:
+            state = replace(state, bursts_since=first)  # a rebuild: complete from here
+        elif state.suppress_until is not None and first > state.suppress_until + slot_width:
+            state = replace(state, bursts_since=None)  # the replay leaves a gap
     slots: list[datetime] = []
     cursor = first
     while cursor <= last:
@@ -3131,9 +3263,12 @@ async def async_update_standby(
     needed = drain_activity_start(state)
     activity_start = min(needed, first - slot_width) if needed is not None else first - slot_width
     activity = await async_read_drain_activity(
-        hass, entry_options, activity_start, end, storage=storage
+        hass, entry_options, activity_start, end, storage=storage, noise=noise
     )
-    return drain_feed(state, events, slots, activity)
+    history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
+    return drain_prune_bursts(
+        drain_feed(state, events, slots, activity), last - timedelta(days=history_days)
+    )
 
 
 # How far back the efficiency feed catches up after a first start or a restart
@@ -3194,6 +3329,7 @@ async def async_read_efficiency_energy(
     *,
     only: Collection[str] | None = None,
     with_standby: bool = True,
+    standby_estimate: float | None = None,
     storage: Storage | None = None,
 ) -> tuple[dict[datetime, dict[str, float]], dict[datetime, float]]:
     """The energy of each configured counter and the standby energy per slot of
@@ -3206,7 +3342,10 @@ async def async_read_efficiency_energy(
     (W) times 5 min. A statistic that does not exist for a slot is absent from the
     result: unknown is never zero. One read for all of them. ``only`` limits the counters
     (the battery machine takes charge and discharge), ``with_standby=False`` leaves the
-    standby statistic unread and the second result empty.
+    standby statistic unread and the second result empty. ``standby_estimate`` is the standby
+    power (W) the standby machine holds: a recorded standby outside its plausible band
+    (``standby_plausible``) is not a standby the machine could have held, so that slot's
+    standby is unknown too (ADR-018 Amendment 2026-12-21).
     """
     roles = efficiency_roles(entry_options)
     counters = [
@@ -3245,12 +3384,57 @@ async def async_read_efficiency_energy(
             if value is None or not start <= slot < end:
                 continue
             if statistic_id == EFFY_STANDBY_POWER_ENTITY_ID:
-                standby[slot] = _slot_kwh(value, standby_unit)
+                watts = value * 1000.0 if standby_unit == "kW" else value
+                if standby_plausible(watts, standby_estimate):
+                    standby[slot] = _slot_kwh(value, standby_unit)
             elif statistic_id in source_of:
                 energy.setdefault(slot, {})[source_of[statistic_id]] = _slot_kwh(
                     value, unit_of[statistic_id]
                 )
     return energy, standby
+
+
+async def _read_fit_slots(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    *,
+    bursts: Collection[datetime],
+    standby_estimate: float | None,
+    storage: Storage | None,
+) -> list[tuple[datetime, dict[str, float], dict[str, float], float]]:
+    """The slots of ``[start, end)`` a loss fit can work on, in time order, each with the power
+    (W) of its BMS inputs and of its outputs and its standby (W): the one rule of the loss fit
+    and of the offset scoring. A slot needs the statistic of every configured counter and a
+    standby statistic plausible for ``standby_estimate`` (``async_read_efficiency_energy``), is
+    none of the heating ``bursts`` and has no flow at the EPS port: the fit has no term for
+    that energy and would take it for a loss (ADR-030 Amendment 2026-12-23)."""
+    energy, standby = await async_read_efficiency_energy(
+        hass, entry_options, start, end, standby_estimate=standby_estimate, storage=storage
+    )
+    left_out = set(bursts)
+    eps = eps_id(entry_options)
+    if eps is not None:
+        activity = await async_read_drain_activity(hass, entry_options, start, end, storage=storage)
+        left_out.update(slot for slot, active in activity.items() if eps in active)
+    roles = efficiency_roles(entry_options)
+    bms_inputs = [eid for eid in (roles.grid_import, roles.discharge) if eid]
+    outputs = [eid for eid in (roles.charge, roles.grid_export) if eid]
+    slots: list[tuple[datetime, dict[str, float], dict[str, float], float]] = []
+    for slot in sorted(standby):
+        known = energy.get(slot, {})
+        if slot in left_out or any(eid not in known for eid in [*bms_inputs, *outputs]):
+            continue
+        slots.append(
+            (
+                slot,
+                {eid: _slot_watts(known[eid]) for eid in bms_inputs},
+                {eid: _slot_watts(known[eid]) for eid in outputs},
+                _slot_watts(standby[slot]),
+            )
+        )
+    return slots
 
 
 async def async_read_counter_resolution(
@@ -3296,6 +3480,8 @@ async def async_update_efficiency(
     now: datetime,
     window: timedelta = EFFICIENCY_CATCHUP_MAX,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
+    standby_estimate: float | None = None,
 ) -> RunState:
     """Feed the efficiency machine the slots it has not seen (ADR-023 decisions 3, 9).
 
@@ -3307,7 +3493,14 @@ async def async_update_efficiency(
     without new slots. A slot that lacks a statistic of its activity or of a configured
     counter reaches the machine as a missing slot, never as zero; one that lacks the
     standby statistic reaches it
-    without standby energy and does not count.
+    without standby energy and does not count. A recorded standby outside the plausible band of
+    ``standby_estimate`` (the standby power in W the standby machine holds) is no standby
+    statistic of the slot: the slot does not count (``async_read_efficiency_energy``).
+
+    ``noise`` (ADR-030 decision 10, amending ADR-023 decision 4) is the noise levels per PV
+    input: with the noise switch on, a PV input is active in the pure-slot test only when its
+    noise-deducted value is not zero (``async_read_drain_activity``); with it off, any non-zero
+    PV reading disqualifies the slot.
     """
     if not efficiency_enabled(entry_options):
         return state
@@ -3316,9 +3509,11 @@ async def async_update_efficiency(
         return state
     first, last = slot_range
     end = last + timedelta(minutes=SLOT_MINUTES)
-    activity = await async_read_drain_activity(hass, entry_options, first, end, storage=storage)
+    activity = await async_read_drain_activity(
+        hass, entry_options, first, end, storage=storage, noise=noise
+    )
     energy, standby = await async_read_efficiency_energy(
-        hass, entry_options, first, end, storage=storage
+        hass, entry_options, first, end, standby_estimate=standby_estimate, storage=storage
     )
     roles = efficiency_roles(entry_options)
     configured = [
@@ -3352,6 +3547,7 @@ async def async_rebuild_standby(
     now: datetime,
     storage: Storage | None = None,
     reference: float | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
 ) -> DrainState:
     """The standby machine as a history recalculation would leave it (ADR-018 Amendment).
 
@@ -3361,14 +3557,55 @@ async def async_rebuild_standby(
     counts is what the rewritten statistics and the recorded counters say now. It is not
     the restart replay: nothing is restored, so nothing is suppressed. ``reference`` is the
     estimate held before: until the replay has an estimate of its own, the intervals are
-    judged against it (ADR-018 Amendment 2026-12-09); it is not part of the result.
+    judged against it (ADR-018 Amendment 2026-12-09); it is not part of the result. ``noise`` is
+    what ``async_update_standby`` takes: the rebuild reads activity by the rule of the live feed.
     """
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     rebuilt = await async_update_standby(
-        hass, entry_options, DrainState(reference=reference), now, storage=storage, window=window
+        hass,
+        entry_options,
+        DrainState(reference=reference),
+        now,
+        storage=storage,
+        window=window,
+        noise=noise,
     )
     return replace(rebuilt, reference=None)
+
+
+async def async_fill_bursts(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    state: DrainState,
+    now: datetime,
+    storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
+) -> DrainState:
+    """``state`` with a burst list that covers the history window: ``state`` itself when it
+    does, else with the bursts of one replay of the window added (a first start, the state of an
+    earlier Effy, a longer history setting). Nothing else of ``state`` changes. ``noise`` is what
+    ``async_update_standby`` takes."""
+    if not bms_input_ids(entry_options):
+        return state
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    last = _slot_floor(now) - timedelta(minutes=SLOT_MINUTES)
+    start = last - efficiency_rebuild_window(entry_options, storage.retention_days())
+    if state.bursts_since is not None and state.bursts_since <= start:
+        return state
+    replayed = await async_rebuild_standby(
+        hass,
+        entry_options,
+        now,
+        storage=storage,
+        reference=state.estimate,
+        noise=noise,
+    )
+    return replace(
+        state,
+        bursts=drain_merge_bursts((*state.bursts, *replayed.bursts)),
+        bursts_since=replayed.bursts_since,
+    )
 
 
 def efficiency_rebuild_window(entry_options: dict[str, Any], keep_days: int) -> timedelta:
@@ -3382,11 +3619,307 @@ def efficiency_rebuild_window(entry_options: dict[str, Any], keep_days: int) -> 
     return timedelta(days=min(configured, keep_days))
 
 
+async def _read_noise_silent_slots(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    now: datetime,
+    reference: float | None,
+    storage: Storage,
+    bursts: Collection[datetime] | None = None,
+) -> tuple[datetime, datetime, frozenset[datetime], frozenset[datetime]]:
+    """The history window up to the last completed slot as of ``now`` and the slots in it that
+    are silent for the noise logic, with the heating bursts that were left out (ADR-030
+    decisions 2, 3). Shared by the learning of the levels and the scoring of the offset
+    percentile candidates, so that both find the same slots: raw activity, whatever the switch
+    says, because the silent slots are found on the readings the levels are for (decision 10
+    leaves the learning alone). Only the burst list the standby machine keeps is judged on its
+    noise-deducted activity with the switch on (ADR-018 Amendment 2026-12-23). ``bursts`` is
+    that list; only without one (``None``, no machine) is it replayed
+    here, judged against ``reference``."""
+    end = _slot_floor(now)
+    history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
+    start = end - timedelta(days=history_days)
+    activity = await async_read_drain_activity(hass, entry_options, start, end, storage=storage)
+    if bursts is None:
+        replayed = await async_update_standby(
+            hass,
+            entry_options,
+            DrainState(reference=reference),
+            now,
+            storage=storage,
+            window=efficiency_rebuild_window(entry_options, storage.retention_days()),
+        )
+        bursts = drain_burst_slots(replayed)
+    bursts = frozenset(bursts)
+    silent = noise_silent_slots(
+        activity,
+        bms_input_ids(entry_options),
+        configured_output_ids(entry_options),
+        eps_id(entry_options),
+        bursts,
+    )
+    return start, end, silent, bursts
+
+
+async def async_learn_noise_levels(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    now: datetime,
+    storage: Storage | None = None,
+    reference: float | None = None,
+    bursts: Collection[datetime] | None = None,
+) -> tuple[dict[str, NoiseLevels | None], bool]:
+    """The noise levels of every PV input, learned from the recorder (ADR-030 decisions 2, 3).
+
+    Reads the recorder's ``max`` and ``mean`` of each PV sensor for the history days up to the
+    last completed slot as of ``now``, takes the slots that are silent for the noise logic
+    (derived series Effy wrote; heating bursts left out, the ``bursts`` the standby machine
+    keeps, see ``_read_noise_silent_slots``)
+    and gives ``noise_levels`` of them: ``None`` for an input with no awake silent slot. There
+    is no minimum number of readings. Also says whether the recorder reaches back to the history
+    days, the window being full. Reads only; the caller holds the recalculation lock.
+    """
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS, pv_input_ids(entry_options))
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}, False
+    start, end, silent, _bursts = await _read_noise_silent_slots(
+        hass, entry_options, now, reference, storage, bursts
+    )
+    rows = await storage.statistics(pv_ids, start, end)
+    d = noise_offset_percentile(entry_options)
+    scales = await async_read_pv_scales(hass, entry_options, storage=storage)
+    levels = {
+        pv_id: noise_levels(
+            noise_input_slots(silent, rows.get(pv_id, [])), d, scales.get(pv_id, 1.0)
+        )
+        for pv_id in pv_ids
+    }
+    earliest = min((row["start"] for pv_rows in rows.values() for row in pv_rows), default=None)
+    return levels, noise_window_complete(earliest, start)
+
+
+async def async_read_offset_scoring_slots(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    now: datetime,
+    storage: Storage | None = None,
+    reference: float | None = None,
+    bursts: Collection[datetime] | None = None,
+) -> list[OffsetScoreSlot]:
+    """The slots the walk-forward scoring of the offset percentile candidates works on
+    (ADR-030 decision 6, Amendment 2026-12-18, TASK-0063).
+
+    The history window up to the last completed slot as of ``now``, every slot of it that the
+    loss fit can work on (``_read_fit_slots``, the loss feed's own rule), and every other
+    silent slot with a PV reading, marked ``fit=False``: it teaches the noise levels, so that
+    they are those ``async_learn_noise_levels`` learns, and nothing else. Each with the raw
+    ``mean`` and ``max`` of each power-family PV
+    input in the unit of its sensor (the levels are learned and deducted there, like
+    ``async_learn_noise_levels`` and ``async_read_loss_pv`` do) and ``pv_scale`` taking that unit
+    to W (1000 for a kW sensor), the charge and export in W, the standby in W, whether it is
+    silent for the noise logic (the same slots the levels are learned from,
+    ``_read_noise_silent_slots``) and the grid import and the discharge in W. An energy-family PV
+    input has no noise levels and no maximum, so it is not part of the scoring. Reads only; the
+    caller holds the recalculation lock. Nothing without a PV input, a BMS input or an output
+    role.
+    """
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids or not loss_enabled(entry_options):
+        return []
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS, pv_ids)
+    start, end, silent, burst_slots = await _read_noise_silent_slots(
+        hass, entry_options, now, reference, storage, bursts
+    )
+    # the power-family inputs only: an energy-family one has no levels and no maximum
+    scale = await async_read_pv_scales(hass, entry_options, storage=storage)
+    if not scale:
+        return []
+    rows = await storage.statistics(list(scale), start, end)
+    readings: dict[datetime, dict[str, tuple[float, float]]] = {}
+    for eid, pv_rows in rows.items():
+        for row in pv_rows:
+            mean, peak = row.get("mean"), row.get("max")
+            if mean is None:
+                continue
+            readings.setdefault(row["start"], {})[eid] = (
+                float(mean),
+                float(peak if peak is not None else 0.0),
+            )
+    slots: list[OffsetScoreSlot] = []
+
+    def add(
+        slot: datetime,
+        bms_inputs: Mapping[str, float],
+        outputs: Mapping[str, float],
+        standby_w: float,
+        *,
+        fit: bool,
+    ) -> None:
+        pv_slot = readings.get(slot, {})
+        slots.append(
+            OffsetScoreSlot(
+                start=slot,
+                silent=slot in silent,
+                bms_inputs=bms_inputs,
+                pv_means={eid: values[0] for eid, values in pv_slot.items()},
+                pv_maxima={eid: values[1] for eid, values in pv_slot.items()},
+                outputs=outputs,
+                standby=standby_w,
+                pv_scale=scale,
+                fit=fit,
+            )
+        )
+
+    for slot, bms_inputs, outputs, standby_w in await _read_fit_slots(
+        hass,
+        entry_options,
+        start,
+        end,
+        bursts=burst_slots,
+        standby_estimate=reference,
+        storage=storage,
+    ):
+        add(slot, bms_inputs, outputs, standby_w, fit=True)
+    # the levels learn from every silent reading, so the scoring needs those the fit leaves out
+    for slot in sorted((silent & readings.keys()) - {slot.start for slot in slots}):
+        add(slot, {}, {}, 0.0, fit=False)
+    slots.sort(key=lambda slot: slot.start)
+    return slots
+
+
+async def _noise_deducted_series(
+    storage: Storage,
+    pv_ids: list[str],
+    levels: Mapping[str, NoiseLevels],
+    start: datetime,
+    end: datetime,
+) -> dict[str, dict[str, Any]]:
+    """The noise-deducted series of ``pv_ids`` over the slots of ``[start, end)``, from their raw
+    states (``noise_deducted_slot_means``, the one function of the live slot and of the past).
+    An input that is an energy counter, or has no state in the range, has no series."""
+    stats_units = await storage.statistics_units(pv_ids)
+    series: dict[str, dict[str, Any]] = {}
+    for pv_id in pv_ids:
+        live_unit = storage.unit(pv_id)
+        unit = stats_units.get(pv_id) or live_unit
+        if _stat_field_for(storage.state_class(pv_id), unit) == "change":
+            continue
+        states = await storage.raw_states(pv_id, start, end)
+        means = noise_deducted_slot_means(states, levels.get(pv_id), start, end, SLOT_MINUTES)
+        if means:
+            series[_effy_noise_deducted_entity_id(pv_id)] = {
+                "unit": unit,
+                "slot_values": sorted(means.items()),
+            }
+    return series
+
+
+async def async_update_noise_deducted(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    levels: Mapping[str, NoiseLevels],
+    now: datetime,
+    storage: Storage | None = None,
+) -> dict[str, tuple[float, str]]:
+    """Write the live slots of the noise-deducted series of every PV input (ADR-030 decision 7).
+
+    For the completed slots of the recent window Effy reads the PV sensor's raw states (its own
+    cache, ``Storage.raw_states``) and calculates the 5-minute means itself with
+    ``noise_deducted_slot_means``, whatever the switch says and without waiting for the recorder's
+    compilation; an input with no levels yet has its source reading. Writes only
+    ``sensor.effy_<slug>_noise_deducted`` (short-term rows, the unchanged ones skipped, ADR-024)
+    and returns each entity's ``(value, unit)`` of the last slot, for the live state (ADR-016).
+    An input that is an energy counter, or has no state in the window, has no series. The caller
+    holds the recalculation lock.
+    """
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    end = _slot_floor(now)
+    start = _slot_floor(end - RECENT_RECALC_WINDOW)
+    series = await _noise_deducted_series(storage, pv_ids, levels, start, end)
+    if not series:
+        return {}
+    await _mark_unchanged(
+        hass,
+        (series,),
+        short_term_cutoff=None,
+        include_long_term=False,
+        phases=_NO_TIMINGS,
+        storage=storage,
+    )
+    await _write_and_forget(hass, storage, series, include_long_term=False)
+    return _last_slot_values(series)
+
+
+async def async_push_noise_deducted_history(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    levels: Mapping[str, NoiseLevels],
+    now: datetime,
+    storage: Storage | None = None,
+    *,
+    force: bool = False,
+) -> int:
+    """Fill the past of the noise-deducted series from the recorder's raw states (ADR-030
+    decisions 3 and 7, TASK-0056); returns the number of 5-minute rows scheduled for write.
+
+    The window is the history days, but never earlier than the recorder's retention (nothing
+    older is read: the smoothed series stand), from the first whole hour on, so that no hour
+    is averaged from part of its slots, to the last completed slot. Without ``force`` an input
+    whose stored series already reaches the start of the window is used as it is and not read.
+    ``force`` (a refit or a recalculation changed the levels, so the stored series is out of
+    date) reads and writes every input. Every reading is gated and deducted and averaged per
+    slot with ``noise_deducted_slot_means``; the rows, 5-minute and hourly, are written as a
+    one-time write, those already stored and equal skipped (ADR-024). Slots the recorder has
+    not surely compiled are left to the slot job. Only ``sensor.effy_<slug>_noise_deducted``
+    is written: nothing else Effy stores or shows changes. The caller holds the recalculation
+    lock.
+    """
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return 0
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    end = _slot_floor(now)
+    window = efficiency_rebuild_window(entry_options, storage.retention_days())
+    hour_epoch = (int((end - window).timestamp()) + 3599) // 3600 * 3600
+    start = datetime.fromtimestamp(hour_epoch, tz=timezone.utc)
+    if start >= end:
+        return 0
+    if not force:
+        ids = {_effy_noise_deducted_entity_id(pv_id): pv_id for pv_id in pv_ids}
+        head = await storage.statistics(
+            list(ids), start, start + NOISE_WINDOW_TOLERANCE + timedelta(minutes=SLOT_MINUTES)
+        )
+        pv_ids = [pv_id for entity_id, pv_id in ids.items() if not head.get(entity_id)]
+        if not pv_ids:
+            return 0
+    series = await _noise_deducted_series(storage, pv_ids, levels, start, end)
+    if not series:
+        return 0
+    settled = settled_before(now)
+    for info in series.values():
+        info["settled_before"] = settled
+    await _mark_unchanged(
+        hass,
+        (series,),
+        short_term_cutoff=None,
+        include_long_term=True,
+        phases=_NO_TIMINGS,
+        storage=storage,
+    )
+    return await _write_and_forget(hass, storage, series, include_long_term=True)
+
+
 async def async_rebuild_efficiency(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
     now: datetime,
     storage: Storage | None = None,
+    noise: Mapping[str, NoiseLevels] | None = None,
+    standby_estimate: float | None = None,
 ) -> RunState:
     """Replay the efficiency machine from empty over the history window (ADR-023 decision 9).
 
@@ -3394,12 +3927,21 @@ async def async_rebuild_efficiency(
     statistics it rewrote are what the machine reads: a reconfigured system gets values
     at once instead of after weeks. The result is exactly what a first start with this
     window would catch up; the slot job then continues from its ``last_slot``. Slots
-    without a standby statistic do not count and are no failure.
+    without a standby statistic do not count and are no failure. ``noise`` and
+    ``standby_estimate`` are what ``async_update_efficiency`` takes: the rebuild applies the
+    rule of the live feed.
     """
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     return await async_update_efficiency(
-        hass, entry_options, RunState(), now, window=window, storage=storage
+        hass,
+        entry_options,
+        RunState(),
+        now,
+        window=window,
+        storage=storage,
+        noise=noise,
+        standby_estimate=standby_estimate,
     )
 
 
@@ -3408,6 +3950,175 @@ def battery_enabled(entry_options: dict[str, Any]) -> bool:
     (ADR-023 decision 2); the standby sensor and the other counters are not needed (battery
     efficiency does not wait for standby)."""
     return bool(charge_id(entry_options) and discharge_id(entry_options) and soc_id(entry_options))
+
+
+# How far back the loss fit catches up after a first start or a restart (ADR-023 decision 9).
+LOSS_CATCHUP_MAX = EFFICIENCY_CATCHUP_MAX
+
+
+def loss_enabled(entry_options: dict[str, Any]) -> bool:
+    """The loss fit runs with a BMS input: its virtual output is the standby of ADR-018, which
+    exists only then (ADR-030 decision 5)."""
+    return bool(bms_input_ids(entry_options))
+
+
+def _slot_watts(kwh: float) -> float:
+    """The mean power (W) of the energy of one slot (kWh)."""
+    return kwh * 1000.0 * 60.0 / SLOT_MINUTES
+
+
+async def async_read_loss_pv(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    levels: Mapping[str, NoiseLevels],
+    storage: Storage | None = None,
+) -> dict[datetime, dict[str, float]]:
+    """The noise-deducted PV series per slot of ``[start, end)`` in W (ADR-030 decision 5).
+
+    Each power-family PV input's recorded ``mean`` is gated and deducted with its own noise
+    levels (``noise_deducted``, whatever the switch says; an input without levels keeps its
+    reading); an energy-family one is read from its derived power series, which has no levels.
+    A slot in which an input has no statistic lacks that input in the result: a string that has
+    reported nothing has no power (an inverter that sleeps at night records no row). One read
+    for all of them.
+    """
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}
+    recorder = get_recorder(hass)
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    classes = await _classify_sensors(hass, recorder, pv_ids, storage)
+    source_of: dict[str, str] = {}  # statistic id -> PV input entity id
+    kilowatts: set[str] = set()  # the PV inputs whose statistic is in kW
+    for eid in pv_ids:
+        unit, is_energy = classes[eid]
+        statistic_id = _effy_power_entity_id(eid) if is_energy else eid
+        source_of[statistic_id] = eid
+        if (effective_unit_for(unit) if is_energy else unit) == "kW":
+            kilowatts.add(eid)
+    rows: dict[str, list[StatRow]] = await storage.statistics(list(source_of), start, end)
+    series: dict[datetime, dict[str, float]] = {}
+    for statistic_id, stat_rows in rows.items():
+        eid = source_of[statistic_id]
+        for row in stat_rows:
+            slot, mean = row["start"], row.get("mean")
+            if mean is None or not start <= slot < end:
+                continue
+            value = mean if classes[eid][1] else noise_deducted(mean, levels.get(eid))
+            series.setdefault(slot, {})[eid] = value * 1000.0 if eid in kilowatts else value
+    return series
+
+
+async def async_update_loss(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    state: LossState,
+    now: datetime,
+    standby: DrainState,
+    levels: Mapping[str, NoiseLevels],
+    window: timedelta = LOSS_CATCHUP_MAX,
+    storage: Storage | None = None,
+) -> LossState:
+    """Feed the loss fit the slots it has not seen (ADR-030 decision 5, ADR-023 decision 9).
+
+    Call after the standby update, under the same lock: the statistics it and the recent
+    recalculation wrote are what the fit reads. A slot is taken when it is 125 min old, like the
+    efficiency machine takes it: the ones after ``state.last_slot``, and for a fresh state at
+    most ``window`` back (3 days unless a rebuild asks for more). A slot an interval that the
+    standby has not confirmed yet could still cover waits (``drain_unconfirmed_from``).
+
+    Every slot in which at least one input is active counts, silent or not, with the means of
+    the derived series, the noise-deducted PV series and the standby of the slot; a slot
+    below the counter resolution counts too. A slot that ``standby`` discarded as a burst
+    (``drain_burst_slots``) does not. A slot that lacks the statistic of a configured counter
+    or the standby statistic is unknown and is left out; a PV input without a statistic has no
+    power. A recorded standby outside the plausible band of the standby estimate ``standby``
+    holds (``standby_plausible``) is no standby statistic: the slot is left out too, and so is
+    a slot with flow at the EPS port. The additional sensors are not read. Nothing is read
+    without a BMS input or without new slots.
+    """
+    if not loss_enabled(entry_options):
+        return state
+    slot_range = _unseen_settled_slots(state.last_slot, now, window)
+    if slot_range is None:
+        return state
+    first, last = slot_range
+    slot_width = timedelta(minutes=SLOT_MINUTES)
+    held = drain_unconfirmed_from(standby)
+    if held is not None:
+        last = min(last, held - slot_width)
+    if first > last:
+        return state
+    end = last + slot_width
+    fit_slots = await _read_fit_slots(
+        hass,
+        entry_options,
+        first,
+        end,
+        bursts=drain_burst_slots(standby),
+        standby_estimate=standby.estimate,
+        storage=storage,
+    )
+    pv = await async_read_loss_pv(hass, entry_options, first, end, levels, storage)
+    pv_ids = pv_input_ids(entry_options)
+    slots: list[LossSlot] = []
+    for slot, bms_inputs, outputs, standby_w in fit_slots:
+        pv_known = pv.get(slot, {})
+        inputs = {eid: pv_known.get(eid, 0.0) for eid in pv_ids}
+        inputs.update(bms_inputs)
+        slots.append(LossSlot(slot, inputs, outputs, standby_w, frozenset(pv_ids)))
+    history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
+
+    def feed() -> LossState:
+        # one day more: a window of N days starts and ends within a day
+        return loss_prune(loss_feed(state, slots), history_days + 1)
+
+    # seconds of work for a whole window, so not on the event loop; the state is immutable
+    fed: LossState = await hass.async_add_executor_job(feed)
+    return fed
+
+
+async def async_read_pv_scales(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    storage: Storage | None = None,
+) -> dict[str, float]:
+    """The W per unit of each power-family PV input (1000 for a kW sensor, 1 otherwise): the
+    noise levels are in the unit of the sensor, the loss fit in W (ADR-030 Amendment
+    2026-12-20 and 2026-12-21). An energy-family PV input has no levels and no entry."""
+    pv_ids = pv_input_ids(entry_options)
+    if not pv_ids:
+        return {}
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    classes = await _classify_sensors(hass, get_recorder(hass), pv_ids, storage)
+    return {
+        eid: 1000.0 if classes[eid][0] == "kW" else 1.0 for eid in pv_ids if not classes[eid][1]
+    }
+
+
+async def async_rebuild_loss(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    now: datetime,
+    standby: DrainState,
+    levels: Mapping[str, NoiseLevels],
+    storage: Storage | None = None,
+) -> LossState:
+    """Replay the loss fit from empty over the history window (ADR-030 decision 5, ADR-023
+    decision 9).
+
+    Called after a history recalculation, like ``async_rebuild_efficiency`` and with the same
+    window: ``min(max_history_days, recorder retention)``, and after the standby rebuild whose
+    state (``standby``) holds the bursts of the whole window. The result is what a first start
+    with this window would catch up; the slot job then continues from its ``last_slot``.
+    """
+    storage = _storage_or_default(hass, storage, _NO_TIMINGS)
+    window = efficiency_rebuild_window(entry_options, storage.retention_days())
+    return await async_update_loss(
+        hass, entry_options, LossState(), now, standby, levels, window=window, storage=storage
+    )
 
 
 async def async_update_battery(
@@ -3573,21 +4284,38 @@ def _fetch_statistics(
     entity_ids: list[str],
     start: datetime,
     end: datetime,
+    max_ids: Collection[str] = frozenset(),
 ) -> dict[str, list[StatRow]]:
-    """Blocking call to fetch 5-minute statistics – run in executor."""
+    """Blocking call to fetch 5-minute statistics – run in executor.
+
+    Every row has ``mean`` and ``change``; the ids in ``max_ids`` (the PV inputs, whose noise
+    levels need the recorder's ``max``, ADR-030) also have ``max``. No other row carries it:
+    it would add a quarter to every statistics row of the cache and the debug export.
+    """
     from homeassistant.components.recorder.statistics import (  # noqa: PLC0415
         statistics_during_period,
     )
 
-    result: dict[str, list[StatRow]] = statistics_during_period(
-        hass,
-        start,
-        end,
-        statistic_ids=entity_ids,
-        period="5minute",
-        units=None,
-        types={"mean", "change"},
-    )
+    # The ids that want ``max`` are read apart from the others; a read of one kind is one call.
+    with_max = [sid for sid in entity_ids if sid in max_ids]
+    without_max = [sid for sid in entity_ids if sid not in max_ids]
+    result: dict[str, list[StatRow]] = {}
+    for ids, types in (
+        (with_max, {"mean", "change", "max"}),
+        (without_max, {"mean", "change"}),
+    ):
+        if ids:
+            result.update(
+                statistics_during_period(
+                    hass,
+                    start,
+                    end,
+                    statistic_ids=ids,
+                    period="5minute",
+                    units=None,
+                    types=types,
+                )
+            )
 
     # Defensive normalization: statistics_during_period is documented to
     # return "start" as a tz-aware datetime, but some HA core versions

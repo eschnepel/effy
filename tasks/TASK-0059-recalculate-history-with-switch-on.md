@@ -1,12 +1,13 @@
 # Task: Re-calculate History with the switch on
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-18)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 3, 8, 9), ADR-024 (write only changed
   rows), ADR-027 (PV delta of a run, derivation, hand-over)\]
 - **Dependencies:** [TASK-0057-switch-on-waterfall-reads-noise-deducted]. Shares
   `history.py`, `coordinator.py` and `button.py`.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Done 2026-12-18.
 
 ## Goal
 
@@ -39,3 +40,32 @@ pressing the button leaves the history as it is.
   finding
 - README updated where the button is described
 - No new external dependencies
+
+## Consumed Interfaces
+
+- `coordinator.EffyCoordinator.async_learn_noise_levels(now, today=None)` and
+  `self._noise` (→ TASK-0054, which named this task as its second caller)
+- `history.async_recalculate_history(..., noise=...)` with the noise-deducted
+  waterfall, the stored-value read and `_series_deltas` (→ TASK-0057,
+  TASK-0045b)
+
+## Delivered Artifacts
+
+- `custom_components/effy/coordinator.py` →
+  `EffyCoordinator._async_relearn_noise_levels()`;
+  `_async_recalculate_history_locked(*, relearn_noise: bool = False)`. The
+  button's `async_recalculate_history_and_report` calls it with
+  `relearn_noise=True`: after the one clear of the storage and before the
+  history run, whatever the switch says, the levels are relearned and kept for
+  the entry; the run then gets them. The implicit recalculation after a change
+  of the formula leaves the levels alone. The rewrite of the stored slots, the
+  negative PV delta step from the old stored values, the writing of changed rows
+  only and `recalculated_from` are the existing mechanism (ADR-024, ADR-027),
+  already noise-aware since TASK-0057: this task pins them.
+- `README.md` → "The button and the PV noise (ADR-030)" under "History
+  recalculation".
+- Tests: `TestTheButtonRelearnsTheLevels` in
+  `tests/test_coordinator_noise_levels.py`, `tests/test_pv_noise_rewrite.py`
+  (new, 7 tests); the earlier test "the slot job and the button pass the kept
+  levels" now sets the levels the button relearns.
+- External dependencies added: none.

@@ -39,6 +39,7 @@ from .effy_exports import (
     EFFY_FUNCTION_GRID_IMPORT,
     EFFY_FUNCTION_HOUSEHOLD_EXPORT,
     EFFY_FUNCTION_HOUSEHOLD_IMPORT,
+    EFFY_FUNCTION_LOSS_FIT,
     EFFY_FUNCTION_PV,
     EFFY_FUNCTION_SHARE,
     EFFY_FUNCTION_STANDBY,
@@ -53,7 +54,9 @@ from .effy_exports import (
     EFFY_KEY_SERIES,
     EFFY_KEY_SPAN,
     EFFY_PUBLISHED_SCHEMA_VERSION,
+    EFFY_LOSS_FIT_AGGREGATIONS,
     EFFY_QUANTITY_CAPACITY,
+    EFFY_QUANTITY_COUNT,
     EFFY_QUANTITY_EFFICIENCY,
     EFFY_QUANTITY_ENERGY,
     EFFY_QUANTITY_POWER,
@@ -69,6 +72,7 @@ from .effy_exports import (
     EFFY_SERIES_CAPACITY,
     EFFY_SERIES_CONSUMPTION,
     EFFY_SERIES_EFFECTIVE,
+    EFFY_SERIES_LOSS,
     EFFY_SERIES_PV,
     EFFY_SERIES_SMOOTHED,
     EFFY_SERIES_STANDBY,
@@ -173,7 +177,8 @@ def describe_source_series(
     its own function (ADR-023 decision 11). The EPS sensor (ADR-026) has role and function
     ``eps``; its ``effective`` series, the effective value of the input half, is an
     ``input``, every other series of it (the ``smoothed`` one) is the signed value and has
-    direction ``both``. A household meter (ADR-029) has role ``household``: the import meter
+    direction ``both``. A PV input also has the ``noise_deducted`` series (ADR-030). A household
+    meter (ADR-029) has role ``household``: the import meter
     is an ``input`` with function ``household_import``, signed (direction ``both``) exactly
     when ``household_import_signed`` and the series is the smoothed one; the export meter is
     an ``output`` with function ``household_export``. An additional sensor (ADR-028) is role
@@ -271,6 +276,23 @@ def describe_capacity(entity_id: str) -> EffyDescriptor:
         direction=EFFY_DIRECTION_OUTPUT,
         function=EFFY_FUNCTION_CAPACITY,
         aggregations=EFFY_CAPACITY_AGGREGATIONS,
+    )
+
+
+def describe_loss_fit(entity_id: str) -> EffyDescriptor:
+    """Describe the loss fit diagnostic sensor: a count of elements, an output of the system
+    with no single source (ADR-030 decision 5)."""
+    return _descriptor(
+        entity_id,
+        source_entity_id=None,
+        series=EFFY_SERIES_LOSS,
+        quantity=EFFY_QUANTITY_COUNT,
+        scope=EFFY_SCOPE_SYSTEM,
+        span=EFFY_SPAN_SLOT,
+        role=EFFY_ROLE_BMS,
+        direction=EFFY_DIRECTION_OUTPUT,
+        function=EFFY_FUNCTION_LOSS_FIT,
+        aggregations=EFFY_LOSS_FIT_AGGREGATIONS,
     )
 
 

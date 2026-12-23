@@ -368,7 +368,7 @@ the system's grid counters.
 `calculation.py`, the translations), then TASK-0045f and TASK-0045g of CAP-13,
 which publish and document them.
 
-## CAP-16 — PV noise: noise levels, the noise-deducted series and the loss fit *(proposed 2026-12-14 from the accepted ADR-030; Gate 1 and Gate 2 approved by the human 2026-12-15 after review; tasks not started)*
+## CAP-16 — PV noise: noise levels, the noise-deducted series and the loss fit *(proposed 2026-12-14 from the accepted ADR-030; Gate 1 and Gate 2 approved by the human 2026-12-15 after review; **delivered 2026-12-19**, TASK-0052 to TASK-0064; ADR-030 amended 2026-12-17, 2026-12-18 and 2026-12-19)*
 
 **What the user sees:** each PV string that has no real power toggles between 0
 W and a ceiling, which inflates the Loss and the effective PV. Effy learns, per

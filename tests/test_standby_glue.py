@@ -10,6 +10,7 @@ activity, replay after a restart, bounded reads, and that the machine only reads
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -390,6 +391,33 @@ class TestTheButtonRebuild:
         far = await _history.async_rebuild_standby(object(), _opts(), now, reference=1.8)
         assert far.estimate is None and far.count == 0 and far.confirmed > 0
         assert far.reference is None
+
+    async def test_the_burst_cache_is_filled_once_and_read_without_a_replay_after(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world, now = await self._six_days(monkeypatch)
+        held = DrainState(estimate=1.8, count=3)  # every load of the six days is a burst
+        filled = await _history.async_fill_bursts(object(), _opts(), held, now)
+        assert filled.bursts
+        assert filled.bursts_since == T0 + timedelta(days=self.DAYS) - SLOT - timedelta(days=5)
+        assert replace(filled, bursts=(), bursts_since=None) == held
+        world.raw_calls.clear()
+        world.stats_calls.clear()
+        assert await _history.async_fill_bursts(object(), _opts(), filled, now) is filled
+        assert world.raw_calls == [] and world.stats_calls == []
+
+    async def test_a_restart_replay_keeps_the_list_complete_unless_it_leaves_a_gap(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _world_, now = await self._six_days(monkeypatch)
+        last_slot = T0 + timedelta(days=self.DAYS) - SLOT
+        for processed, complete_from in (
+            (now - timedelta(hours=1), last_slot - timedelta(days=5)),  # pruned to the history
+            (now - timedelta(days=5), None),
+        ):
+            state = DrainState(estimate=10.0, count=3, suppress_until=processed, bursts_since=T0)
+            after = await _history.async_update_standby(object(), _opts(), state, now)
+            assert after.bursts_since == complete_from
 
     async def test_without_a_bms_input_a_rebuild_changes_nothing_and_reads_nothing(
         self, monkeypatch: pytest.MonkeyPatch

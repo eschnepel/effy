@@ -1,15 +1,23 @@
 # ADR Summary — Effy (architectural ground truth for sub-agents)
 
-Last updated: 2026-12-06 (ADR-023 summary corrected to the band machine; Draft
-decision 15, the calculated battery capacity, TASK-0051); 2026-11-14 (TASK-0050,
-the household consumption energy sensors, TASK-0049, the household consumption
-power sensor, and TASK-0048, the household meter inputs, delivered; TASK-0046,
-the PV share, delivered; CAP-14 delivered: the additional sensors, ADR-028;
-CAP-12 delivered: the EPS/UPS port, ADR-026; TASK-0025: the battery feed;
-TASK-0024: the valley and span machine; TASK-0023: SoC, capacity and hysteresis
-options; ADR-023 accepted 2026-10-27; the ADR-019 amendment is in force: four
-counter pickers, no update listener; `effy_exports.py` added). Keep this
-concise; ADRs in `adr/` are authoritative.
+Last updated: 2026-12-21 (ADR-030 Amendment 2026-12-21: the two-stage loss fit,
+no constant loss for a PV port, its noise offset optimised and published as a
+recommendation, charge and discharge efficiency from the pinned loss factors
+with the switch on, TASK-0065); 2026-12-20 (ADR-030 decision 6 amended: the
+search runs outside the recalculation lock, at most 60 days are scored, the
+levels are learned in the unit of the sensor, TASK-0063 review); 2026-12-19
+(ADR-030 decision 6 amended again: the scoring slots of the offset percentile
+are an option, TASK-0063); 2026-12-18 (ADR-030 decision 6 amended: scoring and
+search of the offset percentile, TASK-0063); 2026-12-06 (ADR-023 summary
+corrected to the band machine; Draft decision 15, the calculated battery
+capacity, TASK-0051); 2026-11-14 (TASK-0050, the household consumption energy
+sensors, TASK-0049, the household consumption power sensor, and TASK-0048, the
+household meter inputs, delivered; TASK-0046, the PV share, delivered; CAP-14
+delivered: the additional sensors, ADR-028; CAP-12 delivered: the EPS/UPS port,
+ADR-026; TASK-0025: the battery feed; TASK-0024: the valley and span machine;
+TASK-0023: SoC, capacity and hysteresis options; ADR-023 accepted 2026-10-27;
+the ADR-019 amendment is in force: four counter pickers, no update listener;
+`effy_exports.py` added). Keep this concise; ADRs in `adr/` are authoritative.
 
 ## Tech stack
 
@@ -114,9 +122,9 @@ concise; ADRs in `adr/` are authoritative.
   what is asked; `clear()`, `snapshot()`, `from_snapshot()` (a replay is a cache
   over a storage that raises); the history button reads fresh. Justified by
   replay (TASK-0037), not speed. Amendment 2026-11-03 (TASK-0037): the debug
-  export, an indented plain JSON file (`debug_export.py`, format version 1)
-  written after the button's history run when the option `debug_export` is on;
-  replayed by `tests/replay.py`.
+  export, a plain JSON file (indented, its two bulk sections compact;
+  `debug_export.py`, format version 1) written after the button's history run
+  when the option `debug_export` is on; replayed by `tests/replay.py`.
 - The history button rebuilds the standby, efficiency and battery machines
   (standby first), each from a fresh state over
   `min(max_history_days, keep_days)`; each machine keeps `first_slot` and its
@@ -139,6 +147,79 @@ concise; ADRs in `adr/` are authoritative.
 - No setup check or repair issue about the recorder (ADR-017 retired, ADR-020).
 
 ## Recent ADRs
+
+- **ADR-030 (Accepted 2026-12-14; amended 2026-12-17, 2026-12-18, 2026-12-19,
+  2026-12-20 and 2026-12-21; CAP-16, TASK-0052 to TASK-0065), PV noise:**
+
+  - *Noise levels* (PV inputs only): per input, learned over the history days
+    from the silent slots in which the string is awake (heating bursts
+    excluded), from the recorder's `max` and `mean`: the **noise level gate** is
+    the modal 1 W bin of the per-slot maxima, the **noise level offset** the
+    `d`-th percentile of the per-slot means (`d` an option, default 20). No
+    minimum number of readings. Stored per config entry. Refitted daily while
+    the switch is off and the window is not full, frozen once the switch is on,
+    relearned by Re-calculate History.
+  - *Rule:* a reading at or below the gate is 0, above it `reading − offset`,
+    never below 0: the **noise-deducted value**. An input without levels has its
+    **source reading** as noise-deducted value.
+  - *Noise-deducted series:* `sensor.effy_<name>_noise_deducted`, live, whatever
+    the switch says; it serves a surplus calculation and changes nothing else.
+  - *Switch* "Deduct the PV noise", **off by default**: off, every existing
+    value is as before CAP-16; on, the waterfall, the Loss, the PV share, the
+    effective PV series and sum, the PV delta integrals, the pure-slot test
+    (ADR-023 decision 4) and the standby activity test (ADR-018) apply the rule
+    internally. Saving it starts no recalculation; stored slots follow only when
+    Re-calculate History is pressed, which books one negative step in the PV
+    delta integrals. ADR-018 decision 7, ADR-019 decision 2 and ADR-023 decision
+    12 hold "with the switch off".
+  - *Loss fit* (decision 5, diagnostic only, never applied): per input (every PV
+    string, grid import, discharge) a loss factor `a ≤ 1` and a constant loss
+    `c ≥ 0`, per output (charge, export) `a` and `c`, the standby as a virtual
+    output: `Σ(aᵢxᵢ − cᵢ) = Σ(y_o/a_o + c_o) + standby`, a bounded least squares
+    on accumulated normal equations (numpy), intervals from a bootstrap over
+    days seeded from the date. Published on `sensor.effy_loss_fit` (state: the
+    number of elements with a fit). **Amendment 2026-12-21 (TASK-0065):** two
+    stages. Stage 1 fits the non-PV ports (grid import, discharge, charge,
+    export) on the slots in which no PV input is above 0 W after the noise
+    cut-off (same rule with the switch off) and pins them; stage 2 fits the PV
+    ports on the slots with a PV contribution with the pins as known constants.
+    A PV port has `a` and **no `c`**; its noise offset is optimised in stage 2
+    (between 0 and its gate, on the accumulated sums) and published as
+    `noise_offset_fitted`, a recommendation next to the learned offset, never
+    applied (the levels stay frozen with the switch on). An element without a
+    stage 1 fit is fitted in stage 2; no stage 1 slot gives the joint fit.
+    Intervals per stage (stage 2 conditional on the pins), every element has a
+    `stage`; the stored state is version 2 and the joint state is replayed. With
+    the **switch on** the charge efficiency is `a(grid import) × a(charge)` and
+    the discharge efficiency `a(discharge) × a(grid export)` of stage 1 (no `c`,
+    no standby; measured value where stage 1 lacks a factor), roundtrip follows,
+    battery efficiency stays measured; the sensors say their `basis`.
+  - *Offset percentile scoring* (decision 6): the offset percentile `d` is a
+    site parameter that Effy **reports** on, never applies. Each day it scores
+    candidates walk-forward: the score is the sum of squares (W²) of the
+    residual of the **bounded** loss fit on the day, levels and fit from the
+    days before (first scored day has 7 days before it; no fade); the
+    unconstrained fit is no part of the score. The slots are an option
+    `noise_offset_score` (Amendment 2026-12-19): `pv_slots` (default: slots with
+    a PV reading and no grid import or discharge) or `all_slots` (grid import
+    and discharge are fit inputs too, every slot with a PV reading or a BMS
+    input is fitted and scored); the attribute names it `score_slots`.
+    Candidates are **searched**: `d` = 0, 50, 100, then whole percentiles by the
+    option `noise_offset_search`, *wider gap* (default: halve the wider gap
+    beside the best candidate, stop when both gaps are 1 wide) or *two best*
+    (halve between the two best, stop when the middle is scored). The `d` in use
+    is scored too. Every scored candidate is the attribute `noise_offset_search`
+    of `sensor.effy_loss_fit` as (percentile, score) pairs for an x/y diagram,
+    with the best and the `d` in use. Pure scoring and search live in
+    `calculation.py`. Amendment 2026-12-20: the slots are read under the
+    recalculation lock and the search runs after it is released; at most the 60
+    most recent days are scored (levels and fit still use all days before a
+    scored day; an incremental fit cannot give the same figures); the levels are
+    learned and deducted in the unit of the sensor, like the live path, and
+    taken to W for the fit only.
+  - *Terms* (glossary): noise level gate, noise level offset, silent slot, loss
+    factor, constant loss, virtual output, noise-deducted series, noise-deducted
+    value, source reading.
 
 - **ADR-029 (Accepted 2026-11-13, CAP-15, TASK-0048 to TASK-0050, TASK-0045f;
   the household meter inputs are delivered with TASK-0048, the consumption power

@@ -1,13 +1,14 @@
 # Task: The past noise-deducted series from the recorder's raw states
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-17)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 3, 7), ADR-024 (write only changed
   rows), ADR-025 (recorder read cache), ADR-012/013 (event-to-slot
   aggregation)\]
 - **Dependencies:** [TASK-0055-live-noise-deducted-series-sensor]. Shares
   `history.py` and `coordinator.py`.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Implemented 2026-12-17.
 
 ## Goal
 

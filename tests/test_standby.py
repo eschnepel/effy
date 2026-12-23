@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,10 @@ DrainSeen = _calculation.DrainSeen
 DrainSlot = _calculation.DrainSlot
 DrainState = _calculation.DrainState
 drain_activity_start = _calculation.drain_activity_start
+drain_burst_slots = _calculation.drain_burst_slots
 drain_feed = _calculation.drain_feed
+drain_merge_bursts = _calculation.drain_merge_bursts
+drain_prune_bursts = _calculation.drain_prune_bursts
 drain_restore_data = _calculation.drain_restore_data
 drain_state_from_restore = _calculation.drain_state_from_restore
 drain_step = _calculation.drain_step
@@ -686,6 +690,33 @@ class TestFeedAndRestore:
         assert state.armed is not None and state.pending
         oldest = min([p.t1 for p in state.pending] + [state.armed.t])
         assert drain_activity_start(state) == _slot_of(oldest) - SLOT
+
+    def test_the_burst_ranges_are_merged_saved_and_restored(self) -> None:
+        spans = [(_at(1, 30), _at(1, 40)), (_at(1, 0), _at(1, 10)), (_at(1, 45), _at(1, 50))]
+        merged = drain_merge_bursts([*spans, spans[1]])
+        assert merged == ((_at(1, 0), _at(1, 10)), (_at(1, 30), _at(1, 50)))
+        state = DrainState(estimate=10.0, count=2, last_slot=_at(3, 0), bursts=merged)
+        state = replace(state, bursts_since=_at(0, 0))
+        restored = drain_state_from_restore(json.loads(json.dumps(drain_restore_data(state))))
+        assert restored is not None
+        assert (restored.bursts, restored.bursts_since) == (merged, _at(0, 0))
+        assert len(drain_burst_slots(restored)) == 3 + 5
+
+    @pytest.mark.parametrize("bursts", [None, "x", [["2026-01-01T00:00:00+00:00"]], [[1, 2]]])
+    def test_without_a_whole_burst_list_the_list_is_not_complete(self, bursts: Any) -> None:
+        data = drain_restore_data(DrainState(estimate=10.0, count=2, last_slot=_at(3, 0)))
+        data["bursts_since"] = _at(0, 0).isoformat()
+        data["bursts"] = bursts
+        restored = drain_state_from_restore(data)
+        assert restored is not None
+        assert restored.bursts == () and restored.bursts_since is None
+
+    def test_pruned_bursts_leave_the_list_complete_from_the_horizon(self) -> None:
+        old, new = (_at(1, 0), _at(1, 10)), (_at(3, 0), _at(3, 10))
+        state = DrainState(bursts=(old, new), bursts_since=_at(0, 0))
+        pruned = drain_prune_bursts(state, _at(2, 0))
+        assert (pruned.bursts, pruned.bursts_since) == ((new,), _at(2, 0))
+        assert drain_prune_bursts(DrainState(), _at(2, 0)).bursts_since is None
 
     def test_restore_data_round_trips(self) -> None:
         discharge, end = _night(hours=8)

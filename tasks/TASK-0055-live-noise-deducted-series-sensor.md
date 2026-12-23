@@ -1,6 +1,6 @@
 # Task: The live noise-deducted series per PV input
 
-- **Status:** todo — Gate 2 approved
+- **Status:** done (2026-12-16)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-030 (decisions 4, 7), ADR-029 (typed contract),
   ADR-021, ADR-016 (last slot value as live state)\]
@@ -8,7 +8,8 @@
   TASK-0054-learn-and-keep-noise-levels\]. Shares `sensor.py`, `catalog.py`,
   `effy_exports.py`, `coordinator.py` and the translations with the other CAP-16
   sensors.
-- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2 approved by the human on 2026-12-15 after review. Not started.
+- **Gate:** ADR-030 accepted by the human on 2026-12-14. Gate 1 and Gate 2
+  approved by the human on 2026-12-15 after review. Implemented 2026-12-16.
 
 ## Goal
 
@@ -20,7 +21,9 @@ and is published in the typed contract.
 ## Acceptance Criteria
 
 - Given a live PV reading at or below its input's gate, then the sensor's value
-  is 0; above it, `reading − offset`.
+  is 0; above it, `reading − offset`. The value follows every change of the PV
+  sensor, not only the 5-minute slot job (corrected 2026-12-16 after a test on
+  the live system: the first version showed the last slot's mean).
 - Given the 5-minute slot means, then Effy calculates them from its own
   short-term cache with the same code as the past, so the recorder's late (or
   absent) compilation does not matter.

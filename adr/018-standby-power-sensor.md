@@ -212,9 +212,12 @@ block Home Assistant startup (the concern behind ADR-014's staged lookback).
 ### 7. The loss model is not changed
 
 Standby power stays inside the loss; ADR-001/005 and every existing `effy_*`
-series are unchanged (human: yes). The waterfall treats PV and BMS inputs as one
-mixed pool exactly as before the split of the input list (ADR-019). A regression
-test asserts the existing series are identical with and without the new sensor.
+series are unchanged (human: yes), **with the PV noise switch of ADR-030 off
+(the default)**. The waterfall treats PV and BMS inputs as one mixed pool
+exactly as before the split of the input list (ADR-019). A regression test
+asserts the existing series are identical with and without the new sensor. With
+the switch on, ADR-030 decision 8 applies: the waterfall and the activity test
+of the standby machine read each PV input's noise-deducted value.
 
 ### 8. Consequence for consumers
 
@@ -357,3 +360,104 @@ reference), one that fails is discarded. The reference is not saved or restored
 and is cleared from the rebuilt state. A replay that counts nothing keeps the
 held estimate as before (Amendment 2026-11-29). The rebuild is still a fresh
 start in every other respect.
+
+## Amendment — 2026-12-19 (ADR-030, the PV noise switch)
+
+**Reason:** ADR-030 adds one switch, off by default, that decides whether Effy
+works with the raw PV readings or with their noise-deducted values (decision 8).
+
+**Decision:** Decision 7 holds "with the switch off". With the switch on, the
+standby machine's activity test counts a PV input as active only when its
+noise-deducted value is above 0 W (ADR-030 decision 8; TASK-0058), so a toggling
+string no longer breaks a drain interval. The regression test of decision 7
+still asserts the default. **Decided by:** human (ADR-030, accepted 2026-12-14)
+
+## Amendment — 2026-12-21 (a recorded standby that the machine could not hold)
+
+**Reason:** the discharge efficiency stood at 100.7 % with the PV noise switch
+on (101.8 % off) on the export of 2026-12-21, and three of the four stage 1 loss
+factors of ADR-030 sat at their bound 1.0, so the loss-fit basis of the
+discharge was a flat 100.0 %. An analysis of that export and of a second one
+with 60 days (TASK-0066) found one cause, not the slot selection, the decay
+weighting, the lag between the counters or PV in the export: the standby
+*statistic* in the recorder holds 233 W for 679 slots (and values between 25 and
+184 W for 36 slots around them), from 2026-12-06 19:25 to 2026-12-09 06:55 UTC,
+where the machine holds 1.8 W. It is the burst of Amendment 2026-12-08 (18
+intervals of 200 to 600 W, the discharge counter ticking while nothing else
+flows), which the Effy of those days counted and published; Effy has discarded
+it since 2026-12-09, and a replay of today's machine over the same window holds
+1.8 W. The recorder keeps what was published, and the history recalculation does
+not rewrite it (README, standby power). The efficiency machine nets the standby
+energy of a slot off its input (ADR-023 decision 5) and the loss fit takes it as
+its virtual output (ADR-030 decision 5): 233 W is 19.4 Wh a slot, nearly the
+whole discharge of a low-power slot and more than the loss of nearly any slot,
+so the pure-run ratio of such slots (export divided by a small remainder)
+exceeded 1 and the fit could only answer with every factor at its bound.
+Everything else was ruled out by the numbers (TASK-0066, Evidence): the plain
+ratio of export to discharge over the pure discharge slots is 96.9 to 97.7 %,
+and a run's first and last slots, a lag of one slot between the counters and PV
+in the export move it by 0.1 to 0.3 points; the decay weighting by about one
+point, in the direction of the recent days.
+
+**Decision (Lead Agent, for the maintainer's review; it changes no rule of
+ADR-023 decision 7, which stays as decided: an estimate above 100 % is published
+as it is, never capped and never discarded):** a recorded standby power that
+lies more than `DRAIN_PLAUSIBLE_BAND` (50 %) away from the estimate the standby
+machine holds, above or below, is **not a standby statistic of its slot**: the
+slot is unknown for the standby, which is what a slot without the statistic
+already is. The efficiency machine does not count such a slot (ADR-023 decision
+5: no standby value, no measurement) and the loss fit leaves it out (ADR-030
+decision 5: a slot that lacks the standby statistic is unknown). It is the band
+the machine judges an interval by, so a recorded value outside it is one the
+machine could not have held: it moves by at most 5 % of an interval's
+difference, and an interval more than 50 % away is discarded. The rule does not
+look at the counters of the slot, so it selects no slot by its ratio. Without an
+estimate (before the first interval counts), or with one of 0 W, nothing judges
+the statistic. `standby_plausible` (`calculation.py`) is the rule;
+`async_read_efficiency_energy` takes the estimate as `standby_estimate`, and the
+coordinator hands the efficiency update, the efficiency rebuild (the estimate
+the standby rebuild keeps) and, through the standby state, the loss fit the
+estimate it holds. The scoring of the offset percentile (ADR-030 decision 6)
+reads its slots through the same function as the loss fit (`_read_fit_slots`,
+`history.py`), judged against the same estimate.
+
+**Consequences:**
+
+- Slots of the 2.4 days drop out of the efficiency estimates and the loss fit:
+  on the export of 2026-12-21 (28 days) the measured discharge efficiency with
+  the switch on goes from 100.74 % to 95.85 % (41 to 35 counted runs), the
+  loss-fit discharge from 100.0 % (at the bound) to 95.65 %, the charge from
+  96.51 % to 92.96 % measured and from 94.93 % to 92.09 % by the loss fit. The
+  charge was as wrong as the discharge; it had not been above 100 %.
+- A standby that really moves by more than 50 % (a stack added, a firmware
+  change) is not learned by the machine either (Amendment 2026-12-08, first
+  consequence); until the estimate is reset the slots recorded at the old level
+  do not count in the efficiency and the loss fit. After a reset the statistic
+  follows the new estimate.
+- The past of the standby statistic is not repaired. Only the current value of
+  the standby sensor is used, so the maintainer accepts its past as it is.
+
+**Decided by:** Lead Agent, approved by the maintainer (TASK-0066, Gate 2)
+
+## Amendment — 2026-12-23 (the burst slots are kept)
+
+The slots of the intervals discarded as a burst were held in memory only, so the
+loss fit lost the older ones at a restart, and the learning of the noise levels
+and the scoring of the offset percentile (ADR-030 decisions 3 and 6) replayed
+the machine to find them again.
+
+The machine keeps them as merged slot ranges (`DrainState.bursts`), saved and
+restored with the standby sensor's extra data, and pruned to `max_history_days`.
+`bursts_since` says from which slot the list is complete. Where it does not
+cover the history window (a first start, the state of an earlier Effy, a longer
+history setting, a replay after a restart that leaves a gap), one replay of the
+window fills it (`async_fill_bursts`, `history.py`). The loss fit, the noise
+levels and the scoring read this list; they replay only without a standby
+machine.
+
+The list is the live machine's, which reads activity on noise-deducted PV while
+the noise switch is on (Amendment 2026-12-19). The learning and the scoring
+therefore see those bursts with the switch on, where their own replay read the
+raw PV. With the switch off there is no difference.
+
+**Decided by:** the maintainer's request of 2026-12-23

@@ -83,6 +83,11 @@ It owns:
     charge and discharge counters and the SoC sensor, and no pair. The state lives here;
     the battery sensors restore it (restore_battery) and get it after every
     job (subscribe_battery). A history recalculation replays it (async_rebuild_battery).
+  - TASK-0061 (ADR-030 decision 5): the loss fit, fed after the standby update and the
+    noise levels (history.async_update_loss), whatever the switch says; it measures and
+    changes no value. The state lives here and in its own store (loss_state), loaded at the
+    first job, so a restart catches up from the recorder. A history recalculation replays
+    it right after the standby rebuild (async_rebuild_loss).
   - One lock that serializes the recent recalculation and the history
     recalculation (button), see "Thread safety".
   - A small, volatile, in-memory cache of each energy-family entity's
@@ -115,7 +120,8 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Any
 
@@ -127,16 +133,30 @@ from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_state_change_event,
 )
+from homeassistant.helpers.storage import Store
 
 from .calculation import (
     DrainState,
+    EfficiencyReading,
     LossDistribution,
+    LossFit,
+    LossState,
+    LossPublished,
     RunState,
     BatteryState,
     band_efficiency,
+    drain_burst_slots,
     drain_keep_estimate,
     drain_seed_estimate,
     drain_state_from_restore,
+    efficiency_reading,
+    loss_keep_state,
+    loss_pinned_fit,
+    loss_published,
+    loss_state_is_joint,
+    noise_offset_published,
+    loss_restore_data,
+    loss_state_from_restore,
     next_local_midnight,
     rebuild_summary,
     run_keep_estimates,
@@ -146,10 +166,18 @@ from .calculation import (
     capacity_result,
     CapacityResult,
     battery_state_from_restore,
+    NoiseLearned,
+    NoiseLevels,
+    OffsetScoreSlot,
+    noise_learned_from_data,
+    noise_learned_to_data,
+    noise_levels_frozen,
+    noise_refit_due,
 )
 from .const import (
     CONF_DEBUG_EXPORT,
     CONF_FORMULA_SIGNATURE,
+    CONF_NOISE_LEVELS,
     DOMAIN,
     HOUSEHOLD_CONSUMPTION_ENTITY_ID,
     HOUSEHOLD_CONSUMPTION_TODAY_ENTITY_ID,
@@ -173,8 +201,12 @@ from .inputs import (
     household_import_id,
     max_soc_id,
     min_soc_id,
+    noise_offset_percentile,
+    noise_offset_score,
+    noise_offset_search,
     output_ids,
     pv_input_ids,
+    pv_noise_deduction_on,
     signature_consumption_inputs,
     signature_pv_inputs,
     soc_id,
@@ -183,18 +215,26 @@ from .history import (
     _local_tz,
     async_derive_household_integrals,
     async_derive_pv_delta_integrals,
+    async_learn_noise_levels,
     async_probe_last_slot_ready,
+    async_push_noise_deducted_history,
     async_read_delta_bases,
     async_read_last_recorded_means,
+    async_read_offset_scoring_slots,
+    async_read_pv_scales,
+    async_fill_bursts,
     async_recalculate_history,
     async_recalculate_recent,
     async_rebuild_battery,
     async_rebuild_efficiency,
+    async_rebuild_loss,
     async_rebuild_standby,
     async_rederive_pv_combined,
     async_rewrite_hourly,
     async_update_battery,
     async_update_efficiency,
+    async_update_loss,
+    async_update_noise_deducted,
     async_update_standby,
     create_storage,
     recent_trigger_since,
@@ -233,8 +273,40 @@ StandbyCallback = Callable[[DrainState], None]
 EfficiencyCallback = Callable[[RunState], None]
 # The battery machine's state after every slot job (ADR-023 decision 9).
 BatteryCallback = Callable[[BatteryState], None]
+LossCallback = Callable[[LossPublished], None]
 # A PV delta integral after it changed: a booking, the midnight or the base (ADR-027 decision 3).
 DeltaIntegralCallback = Callable[[DeltaIntegral], None]
+# The version of the loss fit's store; ``loss_state_from_restore`` checks its own.
+_LOSS_STORE_VERSION = 1
+# How long a change waits before it is written (the slot job changes it every five minutes).
+_LOSS_SAVE_DELAY = 60.0
+
+
+@dataclass(frozen=True)
+class _OffsetRequest:
+    """The slots read under the lock and what to score them with."""
+
+    slots: list[OffsetScoreSlot]
+    algorithm: str
+    in_use: int
+    date: str
+    variant: str
+
+
+@dataclass
+class _OffsetScoring:
+    """The daily scoring of the offset percentile candidates (ADR-030 decision 6, Amendment
+    2026-12-18, TASK-0063): ``result`` is the attribute ``noise_offset_search`` of the loss
+    fit sensor, ``scored_on`` and ``scored_for`` the day and the options it was last read for,
+    ``due`` that the levels were learned again since, ``request`` what waits for the search
+    that runs after the lock, ``sequence`` the number of the last search started."""
+
+    result: dict[str, Any] | None = None
+    scored_on: date | None = None
+    scored_for: tuple[str, int, str] | None = None
+    due: bool = False
+    request: _OffsetRequest | None = None
+    sequence: int = 0
 
 
 def _next_slot_trigger_delay(
@@ -335,7 +407,12 @@ class EffyCoordinator:
         # Everything the recalculations read from the recorder goes through this one
         # storage: a cache over the recorder (ADR-025). One per config entry, in memory,
         # never persisted; the history button clears it before it reads.
-        self._storage: Any = create_storage(hass, clock=lambda: self._now(), warn=_LOGGER.warning)
+        self._storage: Any = create_storage(
+            hass,
+            clock=lambda: self._now(),
+            warn=_LOGGER.warning,
+            max_ids=self._pv_input_ids,
+        )
         # The record of an exported history run, until the rebuilds are done and it is written.
         self._pending_export: ExportRecord | None = None
         self._rebuild_summary: dict[str, dict[str, Any]] = {}
@@ -387,6 +464,44 @@ class EffyCoordinator:
         self._last_soc_limits: dict[str, float] = {}
         # Whether the estimates that were missing have been looked for in the recorder.
         self._estimates_recovered = False
+        # The noise levels of the PV inputs (ADR-030 decisions 2, 3, TASK-0054), kept in the
+        # entry's data: restored here, so a restart resumes the daily refit at once. An input
+        # that is no longer a PV input has no place in them.
+        restored_noise = noise_learned_from_data(entry.data.get(CONF_NOISE_LEVELS))
+        self._noise = NoiseLearned(
+            levels={k: v for k, v in restored_noise.levels.items() if k in self._pv_input_ids},
+            discovered=restored_noise.discovered,
+            complete=restored_noise.complete,
+        )
+        # The past of the noise-deducted series (TASK-0056): pushed at the first job after a start
+        # (a no-op when the stored series already covers the window) and again, forced, whenever
+        # a refit has changed the levels; kept until a push has succeeded.
+        self._noise_history_due = True
+        self._noise_history_force = False
+        # The loss fit (ADR-030 decision 5, TASK-0061): its sums are too large for the entry's
+        # data, so they have a store of their own. Loaded at the first job (under the lock),
+        # saved after every change; ``None`` until then.
+        self._loss_state: LossState | None = None
+        # The stage 1 fit of the loss fit (the pinned loss factors), kept with the state: the
+        # charge and discharge efficiency read it with the switch on (ADR-030 Amendment
+        # 2026-12-21). A restored state of the joint fit before the two stages cannot be split:
+        # the first job replays the history window instead (``_loss_replay_due``).
+        self._loss_pinned: LossFit | None = None
+        self._loss_replay_due = False
+        # The W per unit of each PV input (1000 for a kW sensor), read once for the loss fit
+        # sensor's noise offsets.
+        self._pv_scales: dict[str, float] | None = None
+        # What the loss fit diagnostic sensor shows (TASK-0062): computed at the first job after
+        # a start and then only as ADR-030 decision 3 schedules the levels (a refit of the noise
+        # levels, a history recalculation); ``_loss_publish_due`` is set by a refit.
+        self._loss_published: LossPublished | None = None
+        self._loss_publish_due = False
+        # advice only, nothing is applied (see _OffsetScoring)
+        self._offsets = _OffsetScoring()
+        self._loss_subscribers: list[LossCallback] = []
+        self._loss_store: Store[dict[str, Any]] = Store(
+            hass, _LOSS_STORE_VERSION, f"{DOMAIN}.loss_fit.{entry.entry_id}"
+        )
         # The PV delta integrals (ADR-027 decisions 3 to 5, TASK-0045d): the live states the
         # sensors show, the booking of every run's deltas and the reset at local midnight.
         self._delta_integrals = DeltaIntegrals()
@@ -1229,6 +1344,7 @@ class EffyCoordinator:
                 trigger_since=recent_trigger_since(self._last_recent_run, now),
                 storage=self._storage,
                 delta_skip=self._delta_skip(),
+                noise=self._noise.levels,
             )
             self._book_deltas(deltas)
             # Only reached when the cycle completed (an exception above leaves
@@ -1244,6 +1360,11 @@ class EffyCoordinator:
             await self._async_update_standby(now)
             await self._async_update_efficiency(now)
             await self._async_update_battery(now)
+            await self._async_update_noise_levels(now)
+            await self._async_update_loss(now)
+            await self._async_update_offset_scores(now)
+            await self._async_update_noise_deducted_history(now)
+            await self._async_update_noise_deducted(now, slot)
             # The closing step (ADR-012 Amendment 2026-10-18, ADR-021): the update of
             # the recalculated-from sensor tells a listener that the statistics and
             # the states of this recalculation are final, so it comes last. The hour
@@ -1251,6 +1372,8 @@ class EffyCoordinator:
             # and cannot skip it.
             if earliest is not None:
                 self.set_recalculated_from(earliest)
+        # the offset percentile search needs no recorder: it runs with the lock released
+        await self._async_score_offset_candidates()
 
     async def _async_recover_estimates(self, now: datetime) -> None:
         """Seed the estimates that are missing with the sensors' last recorded values.
@@ -1308,7 +1431,20 @@ class EffyCoordinator:
             return
         try:
             new_state = await async_update_standby(
-                self._hass, self._entry.options, state, now, storage=self._storage
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
+            )
+            new_state = await async_fill_bursts(
+                self._hass,
+                self._entry.options,
+                new_state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1318,6 +1454,29 @@ class EffyCoordinator:
         self._standby_state = new_state
         for cb in list(self._standby_subscribers):
             cb(new_state)
+
+    async def _async_burst_slots(self, now: datetime) -> frozenset[datetime] | None:
+        """The heating-burst slots the standby machine keeps, its list filled first where it does
+        not cover the history window (``async_fill_bursts``). ``None`` without a machine:
+        the reader replays it then."""
+        if self._standby_state is None or not self._bms_input_ids:
+            return None
+        self._standby_state = await async_fill_bursts(
+            self._hass,
+            self._entry.options,
+            self._standby_state,
+            now,
+            storage=self._storage,
+            noise=self._noise.levels,
+        )
+        return drain_burst_slots(self._standby_state)
+
+    def _standby_estimate(self) -> float | None:
+        """The standby power (W) the standby machine holds, ``None`` before it has one: the
+        efficiency machine and the loss fit take no recorded standby outside its plausible band
+        (``standby_plausible``)."""
+        state = self._standby_state
+        return state.estimate if state is not None else None
 
     async def _async_update_efficiency(self, now: datetime) -> None:
         """Feed the efficiency machine and tell its sensors (ADR-023).
@@ -1333,7 +1492,13 @@ class EffyCoordinator:
             return
         try:
             new_state = await async_update_efficiency(
-                self._hass, self._entry.options, state, now, storage=self._storage
+                self._hass,
+                self._entry.options,
+                state,
+                now,
+                storage=self._storage,
+                noise=self._noise.levels,
+                standby_estimate=self._standby_estimate(),
             )
         except asyncio.CancelledError:
             raise
@@ -1374,6 +1539,443 @@ class EffyCoordinator:
         for cb in list(self._battery_subscribers):
             cb(new_state)
 
+    @property
+    def loss_state(self) -> LossState | None:
+        """The loss fit's state, ``None`` until the first slot job or rebuild loaded it
+        (ADR-030 decision 5)."""
+        return self._loss_state
+
+    async def async_load_loss_state(self) -> None:
+        """Load the loss fit before the sensors are added: with the PV noise switch on the
+        efficiency sensors read its pinned factors at their first value (ADR-030 Amendment
+        2026-12-21), and would show the measured one until the first slot job."""
+        if self._bms_input_ids:
+            await self._async_loaded_loss_state()
+
+    async def _async_loaded_loss_state(self) -> LossState:
+        """The loss fit's state, restored from its store at the first use; a store that cannot
+        be read or holds unusable data starts the fit from nothing, which the next job feeds
+        from the recorder (catch-up)."""
+        if self._loss_state is None:
+            restored: LossState | None = None
+            try:
+                data = await self._loss_store.async_load()
+                restored = loss_state_from_restore(data) if isinstance(data, dict) else None
+                self._loss_replay_due = isinstance(data, dict) and loss_state_is_joint(data)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOGGER.exception("Effy: restoring the loss fit failed")
+            self._loss_state = restored if restored is not None else LossState()
+            self._loss_pinned = loss_pinned_fit(self._loss_state)
+        return self._loss_state
+
+    def _keep_loss_state(self, state: LossState) -> None:
+        self._loss_state = state
+        pinned, before = loss_pinned_fit(state), self._loss_pinned
+        self._loss_pinned = pinned
+        self._loss_store.async_delay_save(lambda: loss_restore_data(state), _LOSS_SAVE_DELAY)
+        # the charge and discharge efficiency read the pinned factors, with the switch on only
+        if (
+            pinned != before
+            and pv_noise_deduction_on(self._entry.options)
+            and self._efficiency_state is not None
+        ):
+            for cb in list(self._efficiency_subscribers):
+                cb(self._efficiency_state)
+
+    def efficiency_reading(self, kind: str, run: RunState | None = None) -> EfficiencyReading:
+        """The charge (``charging``) or discharge (``discharging``) efficiency of ``run`` (the
+        efficiency machine; the coordinator's own when ``None``) as the sensors show it: the
+        pure-run measurement with the PV noise switch off, the product of the pinned stage 1 loss
+        factors of the path with it on (the measurement where stage 1 has no fit for the path),
+        ADR-030 Amendment 2026-12-21."""
+        machine = run if run is not None else self._efficiency_state
+        charging = kind == "charging"
+        estimate = None if machine is None else machine.charge if charging else machine.discharge
+        path = (
+            (self._grid_import_id, self._charge_id)
+            if charging
+            else (self._discharge_id, self._grid_export_id)
+        )
+        return efficiency_reading(
+            estimate, self._loss_pinned, path, pv_noise_deduction_on(self._entry.options)
+        )
+
+    async def _async_update_loss(self, now: datetime) -> None:
+        """Feed the loss fit the slots it has not seen (ADR-030 decision 5).
+
+        Called with the recalculation lock held, after the standby and the noise levels: the
+        fit measures and changes no value, whatever the switch says. Does nothing without a BMS
+        input or before the standby machine restored (its bursts are what the fit leaves out).
+        A failure is logged and never fails the slot job (ADR-000 §8): the state is left as it
+        was, so the next job feeds the same slots again.
+        """
+        standby = self._standby_state
+        if standby is None or not self._bms_input_ids:
+            return
+        try:
+            state = await self._async_loaded_loss_state()
+            if self._loss_replay_due:
+                new_state = await async_rebuild_loss(
+                    self._hass,
+                    self._entry.options,
+                    now,
+                    standby,
+                    self._noise.levels,
+                    storage=self._storage,
+                )
+                self._loss_replay_due = False
+            else:
+                new_state = await async_update_loss(
+                    self._hass,
+                    self._entry.options,
+                    state,
+                    now,
+                    standby,
+                    self._noise.levels,
+                    storage=self._storage,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: updating the loss fit failed")
+            return
+        if new_state is not state:
+            self._keep_loss_state(new_state)
+        if self._loss_published is None or self._loss_publish_due:
+            await self._async_publish_loss(now)
+
+    @property
+    def loss_published(self) -> LossPublished | None:
+        """What the loss fit diagnostic sensor shows, ``None`` until the first publication
+        (TASK-0062)."""
+        return self._loss_published
+
+    def subscribe_loss(self, cb: LossCallback) -> Callable[[], None]:
+        """Register the loss fit sensor's callback; it gets every new publication."""
+        self._loss_subscribers.append(cb)
+
+        def _unsubscribe() -> None:
+            if cb in self._loss_subscribers:
+                self._loss_subscribers.remove(cb)
+
+        return _unsubscribe
+
+    async def _async_publish_loss(self, now: datetime) -> None:
+        """Compute what the loss fit sensor shows from the fit and the noise levels as they are
+        now (ADR-030 decision 5; the schedule is decision 3's, see ``__init__``). The bootstrap
+        runs in an executor. A failure is logged and never fails the job: the publication stays
+        due, so the next job tries again."""
+        state = self._loss_state
+        if state is None:
+            return
+        today = now.astimezone(_local_tz(self._hass)).date().isoformat()
+        outputs = [eid for eid in (self._charge_id, self._grid_export_id) if eid]
+        try:
+            if self._pv_scales is None:
+                self._pv_scales = await async_read_pv_scales(
+                    self._hass, self._entry.options, storage=self._storage
+                )
+            published = await self._hass.async_add_executor_job(
+                partial(
+                    loss_published,
+                    state,
+                    self._noise.levels,
+                    outputs,
+                    today,
+                    scales=self._pv_scales,
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: publishing the loss fit failed")
+            return
+        self._loss_publish_due = False
+        self._loss_published = self._with_offset_search(published)
+        for cb in list(self._loss_subscribers):
+            cb(self._loss_published)
+
+    def _with_offset_search(self, published: LossPublished) -> LossPublished:
+        """``published`` with the last scoring of the offset percentile candidates, if any."""
+        result = self._offsets.result
+        if result is None:
+            return published
+        return LossPublished(
+            published.count, {**published.attributes, "noise_offset_search": result}
+        )
+
+    async def _async_update_offset_scores(self, now: datetime) -> None:
+        """Score the offset percentile candidates once a day (ADR-030 decision 6, Amendment
+        2026-12-18).
+
+        Called with the recalculation lock held. Due at the first job of each local day, after
+        the levels were learned again (a history recalculation) and after the option of the
+        search, the scoring slots or the percentile in use changed. Reads the history window and
+        keeps the slots for ``_async_score_offset_candidates``, which runs the search once the
+        lock is released. Whatever the switch says: it only reports, a level, a
+        series or a recalculation never changes. Does nothing without a PV input or a BMS
+        input. A failure is logged and never fails the slot job (ADR-000 §8); it is not retried
+        before the next day, the scoring being the heaviest read there is.
+        """
+        if not self._pv_input_ids or not self._bms_input_ids:
+            return
+        today = now.astimezone(_local_tz(self._hass)).date()
+        algorithm = noise_offset_search(self._entry.options)
+        in_use = noise_offset_percentile(self._entry.options)
+        variant = noise_offset_score(self._entry.options)
+        scoring = self._offsets
+        if (
+            scoring.scored_on == today
+            and scoring.scored_for == (algorithm, in_use, variant)
+            and not scoring.due
+        ):
+            return
+        # a changed option is due at once (there is no update listener, ADR-019 amendment)
+        scoring.scored_on = today
+        scoring.scored_for = (algorithm, in_use, variant)
+        scoring.due = False
+        standby = self._standby_state
+        try:
+            slots = await async_read_offset_scoring_slots(
+                self._hass,
+                self._entry.options,
+                now,
+                storage=self._storage,
+                reference=None if standby is None else standby.estimate,
+                bursts=await self._async_burst_slots(now),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: reading the slots to score the offset percentile failed")
+            return
+        scoring.request = _OffsetRequest(slots, algorithm, in_use, today.isoformat(), variant)
+
+    async def _async_score_offset_candidates(self) -> None:
+        """Run the search over the slots ``_async_update_offset_scores`` read, in an executor, and
+        put every scored candidate onto the loss fit sensor's attributes.
+
+        Called after the recalculation lock was released: the search is the heaviest computation
+        there is and needs nothing of the recorder, so it must not hold the lock. A result that
+        a later search (another option) has overtaken is dropped. A failure is logged and keeps
+        the last result (ADR-000 §8).
+        """
+        scoring = self._offsets
+        request, scoring.request = scoring.request, None
+        if request is None:
+            return
+        scoring.sequence += 1
+        sequence = scoring.sequence
+        try:
+            payload = await self._hass.async_add_executor_job(
+                noise_offset_published,
+                request.slots,
+                request.algorithm,
+                request.in_use,
+                request.date,
+                request.variant,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: scoring the offset percentile candidates failed")
+            return
+        if sequence != scoring.sequence:
+            return
+        scoring.result = payload
+        if self._loss_published is not None:
+            self._loss_published = self._with_offset_search(self._loss_published)
+            for cb in list(self._loss_subscribers):
+                cb(self._loss_published)
+
+    async def _async_rebuild_loss(self) -> None:
+        """Reset the loss fit and replay it over the history window (ADR-030 decision 5).
+
+        Called by the history recalculation's caller with the recalculation lock held, after
+        the standby rebuild (whose bursts it leaves out): the statistics the recalculation
+        rewrote are what is replayed. A replay with nothing to fit keeps the old state. A
+        failure is logged and the old state stays: it never fails the history recalculation
+        (ADR-000 §8).
+        """
+        standby = self._standby_state
+        if standby is None or not self._bms_input_ids:
+            return
+        try:
+            previous = await self._async_loaded_loss_state()
+            rebuilt = await async_rebuild_loss(
+                self._hass,
+                self._entry.options,
+                self._now(),
+                standby,
+                self._noise.levels,
+                storage=self._storage,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: rebuilding the loss fit failed")
+            return
+        self._keep_loss_state(loss_keep_state(rebuilt, previous))
+        self._loss_replay_due = False
+        await self._async_publish_loss(self._now())
+
+    @property
+    def noise_levels(self) -> Mapping[str, NoiseLevels]:
+        """The noise levels learned per PV input; an input with no silent reading has none yet."""
+        return self._noise.levels
+
+    @property
+    def noise_discovered(self) -> date | None:
+        """The (local) date of the last discovery of the noise levels."""
+        return self._noise.discovered
+
+    async def _async_update_noise_levels(self, now: datetime) -> None:
+        """The daily refit of the noise levels (ADR-030 decision 3, TASK-0054).
+
+        Called with the recalculation lock held, after the machines whose bursts and activity
+        the discovery reads. Does nothing without a PV
+        input or when today's discovery is made. With the switch on (the levels are frozen until
+        Re-calculate History) or once the window reached the history days (the levels stay) it
+        runs only while a PV input has no levels, and adds those alone. It writes only the
+        entry's data: nothing Effy computes while the switch is off.
+        """
+        if not self._pv_input_ids:
+            return
+        today = now.astimezone(_local_tz(self._hass)).date()
+        switch_on = pv_noise_deduction_on(self._entry.options)
+        if not noise_refit_due(self._noise, switch_on, today, self._pv_input_ids):
+            return
+        await self.async_learn_noise_levels(
+            now, today, keep_held=noise_levels_frozen(self._noise, switch_on)
+        )
+
+    async def async_learn_noise_levels(
+        self, now: datetime, today: date | None = None, *, keep_held: bool = False
+    ) -> bool:
+        """Learn the noise levels from the recorder now and keep them in the entry's data.
+
+        The caller holds the recalculation lock. Whatever the switch says: the daily refit calls
+        it only when due, and Re-calculate History (TASK-0059) is the one other caller. With
+        ``keep_held`` the levels held (frozen) stay, and only an input without levels gets the
+        learned ones. A failure is logged and never fails the slot job (ADR-000 §8): the levels
+        stay as they were and the next job tries again. Returns whether it succeeded.
+        """
+        if today is None:
+            today = now.astimezone(_local_tz(self._hass)).date()
+        try:
+            levels, complete = await async_learn_noise_levels(
+                self._hass,
+                self._entry.options,
+                now,
+                storage=self._storage,
+                bursts=await self._async_burst_slots(now),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: learning the PV noise levels failed")
+            return False
+        learned = NoiseLearned(
+            levels={k: v for k, v in levels.items() if v is not None},
+            discovered=today,
+            complete=complete,
+        )
+        changed = True
+        if keep_held:
+            held = self._noise.levels
+            learned = replace(
+                learned,
+                levels={**learned.levels, **held},
+                complete=self._noise.complete,
+            )
+            changed = learned.levels != held
+        self._noise = learned
+        if changed:
+            self._loss_publish_due = True
+            self._offsets.due = True
+            self._noise_history_due = self._noise_history_force = True
+        try:
+            self._hass.config_entries.async_update_entry(
+                self._entry,
+                data={**self._entry.data, CONF_NOISE_LEVELS: noise_learned_to_data(learned)},
+            )
+        except Exception:
+            _LOGGER.exception("Effy: keeping the PV noise levels failed")
+            return False
+        return True
+
+    async def _async_update_noise_deducted_history(self, now: datetime) -> None:
+        """Fill the past of the noise-deducted series when it is due (ADR-030 decision 3, 7).
+
+        Called with the recalculation lock held, after the daily refit and before the live
+        slots: due at the first job after a start (the stored series is used as it is when it
+        covers the window) and after every refit, which changed the levels (forced). With the
+        switch on the levels are frozen, so after the first job nothing is due.
+        """
+        if self._noise_history_due:
+            await self.async_push_noise_deducted_history(now, force=self._noise_history_force)
+
+    async def async_push_noise_deducted_history(self, now: datetime, force: bool = False) -> bool:
+        """Push the past of the noise-deducted series with the levels held (TASK-0056).
+
+        The caller holds the recalculation lock. The slot job calls it when due; Re-calculate
+        History (TASK-0059) calls it with ``force`` after it has learned the new levels. It
+        writes only ``sensor.effy_<slug>_noise_deducted``: no stored effective row, no entity
+        and not the recalculated-from sensor change. A failure is logged and never fails the
+        caller (ADR-000 §8): the series stays as it was. Returns whether it succeeded.
+        """
+        if not self._pv_input_ids:
+            return True
+        try:
+            await async_push_noise_deducted_history(
+                self._hass,
+                self._entry.options,
+                self._noise.levels,
+                now,
+                storage=self._storage,
+                force=force,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: pushing the past of the noise-deducted series failed")
+            return False
+        if force or not self._noise_history_force:
+            self._noise_history_due = self._noise_history_force = False
+        return True
+
+    async def _async_update_noise_deducted(self, now: datetime, slot: datetime | None) -> None:
+        """Write the live noise-deducted series and push its last value (ADR-030 decision 7).
+
+        Called with the recalculation lock held, after the daily refit, whatever the switch
+        says: it needs only the levels held and the raw states. It writes only the series
+        ``sensor.effy_<slug>_noise_deducted`` (and its hour when ``slot`` completes one), moves
+        no other Effy entity and not the recalculated-from sensor. A failure is logged and never
+        fails the slot job (ADR-000 §8); the next job writes the same slots again.
+        """
+        if not self._pv_input_ids:
+            return
+        try:
+            last_values = await async_update_noise_deducted(
+                self._hass,
+                self._entry.options,
+                self._noise.levels,
+                now,
+                storage=self._storage,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Effy: writing the noise-deducted series failed")
+            return
+        if not last_values:
+            return
+        self.notify_updated(last_values, last_values)
+        if slot is not None and (slot + timedelta(minutes=SLOT_MINUTES)).minute == 0:
+            await self._async_rewrite_hour(slot, last_values)
+
     async def _async_rewrite_hour(
         self, slot: datetime, last_values: dict[str, tuple[float, str]]
     ) -> None:
@@ -1394,6 +1996,7 @@ class EffyCoordinator:
                 hour_start,
                 storage=self._storage,
                 entry_options=dict(self._entry.options),  # the PV share's hour is recomputed
+                noise=self._noise.levels,
             )
         except Exception:
             _LOGGER.exception("Effy: rewriting the hourly statistics of %s failed", hour_start)
@@ -1407,19 +2010,40 @@ class EffyCoordinator:
         number of slots written. Exceptions propagate to the caller.
         """
         async with self._recorder_job_lock():
-            return await self._async_recalculate_history_locked()
+            return await self._async_recalculate_history_locked(relearn_noise=True)
 
-    async def _async_recalculate_history_locked(self) -> int:
+    async def _async_relearn_noise_levels(self) -> None:
+        """Re-calculate History relearns the noise levels first (ADR-030 decisions 3, 9).
+
+        The button is the one moment the levels change once the switch is on, and it relearns
+        them with the switch on or off, from the window the recorder has. It comes before the
+        history run, so a run with the switch on rewrites the stored slots with the new levels
+        and books the difference once (a negative PV delta step, ADR-027 decision 1). The
+        implicit recalculation after a change of the formula is not the human's press and leaves
+        the levels alone. The caller holds the recorder lock and has cleared the storage. A
+        failure is logged inside and leaves the levels as they were: it never fails the
+        recalculation (ADR-000 §8).
+        """
+        if not self._pv_input_ids:
+            return
+        await self.async_learn_noise_levels(self._now())
+
+    async def _async_recalculate_history_locked(self, *, relearn_noise: bool = False) -> int:
         """The full history recalculation of the button; the caller holds the recorder lock.
 
         The button and the implicit recalculation after a change of the formula
-        (``async_run_formula_recalculation``) are this one body, so that they cannot differ.
+        (``async_run_formula_recalculation``) are this one body, so that they cannot differ;
+        only the button's press relearns the noise levels (``relearn_noise``, ADR-030 decision 3).
         """
         # The button reads fresh (ADR-025 decision 8): what is held may predate a purge,
         # an edit of the recorder's history or a changed unit. What this run reads
         # then fills the cache for the slot jobs that follow.
         self._storage.clear()
         self._pending_export = None
+        if relearn_noise:
+            # before the run: with the switch on it rewrites the stored slots with these levels.
+            # What the learning read stays in the cache; every write of the run forgets its ids.
+            await self._async_relearn_noise_levels()
         # With the debug export on, the cache of this run is the export (TASK-0037):
         # the lock keeps other recalculations out.
         export_kwargs: dict[str, Any] = {}
@@ -1440,9 +2064,16 @@ class EffyCoordinator:
             energy_reading_cache=self.last_valid_energy_readings,
             storage=self._storage,
             delta_skip=self._delta_skip(),
+            noise=self._noise.levels,
             **export_kwargs,
         )
         self._book_deltas(deltas)
+        if self._pending_export is not None:
+            # before the rebuilds move the standby estimate: the export's replay takes these
+            self._pending_export.noise_levels = noise_learned_to_data(self._noise)
+            self._pending_export.standby_reference = (
+                None if self._standby_state is None else self._standby_state.estimate
+            )
         if touched:
             self.notify_updated(touched, last_values)
         # The standby, efficiency and battery machines are rebuilt over the rewritten
@@ -1451,6 +2082,9 @@ class EffyCoordinator:
         # reads the standby statistic the recorder holds, not the machine.
         self._rebuild_summary = {}
         await self._async_rebuild_standby()
+        # The loss fit follows the standby, whose bursts it leaves out, and the noise levels
+        # (relearned by ``async_recalculate_history_and_report`` before this run).
+        await self._async_rebuild_loss()
         await self._async_rebuild_efficiency()
         await self._async_rebuild_battery()
         self._estimates_recovered = False
@@ -1560,6 +2194,7 @@ class EffyCoordinator:
                 self._now(),
                 storage=self._storage,
                 reference=self._standby_state.estimate,
+                noise=self._noise.levels,
             )
         except asyncio.CancelledError:
             raise
@@ -1584,7 +2219,12 @@ class EffyCoordinator:
             return
         try:
             rebuilt = await async_rebuild_efficiency(
-                self._hass, self._entry.options, self._now(), storage=self._storage
+                self._hass,
+                self._entry.options,
+                self._now(),
+                storage=self._storage,
+                noise=self._noise.levels,
+                standby_estimate=self._standby_estimate(),
             )
         except asyncio.CancelledError:
             raise

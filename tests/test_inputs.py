@@ -296,3 +296,33 @@ class TestMigrateLegacyInputOptions:
         dropped = _inputs.legacy_inputs_were_moved({LEGACY: ["sensor.old"], PV: ["sensor.pv"]})
         assert moved is True
         assert dropped is False
+
+
+class TestNoiseOptionAccessors:
+    """TASK-0053: the noise switch and the offset percentile (ADR-030 decisions 2, 8)."""
+
+    def test_an_entry_without_them_reads_as_off_and_20(self) -> None:
+        assert _inputs.pv_noise_deduction_on({}) is False
+        assert _inputs.noise_offset_percentile({}) == 20
+
+    def test_saved_values_are_read(self) -> None:
+        options = {_const.CONF_PV_NOISE_DEDUCTION: True, _const.CONF_NOISE_OFFSET_PERCENTILE: 35.0}
+        assert _inputs.pv_noise_deduction_on(options) is True
+        assert _inputs.noise_offset_percentile(options) == 35
+        assert isinstance(_inputs.noise_offset_percentile(options), int)
+
+    def test_the_offset_scoring_slots_are_pv_slots_unless_saved_as_one_of_the_choices(
+        self,
+    ) -> None:
+        assert _inputs.noise_offset_score({}) == "pv_slots"
+        assert _inputs.noise_offset_score({"noise_offset_score": "all_slots"}) == "all_slots"
+        assert _inputs.noise_offset_score({"noise_offset_score": "pv_slots"}) == "pv_slots"
+        assert _inputs.noise_offset_score({"noise_offset_score": "nonsense"}) == "pv_slots"
+        assert _inputs.noise_offset_score({"noise_offset_score": None}) == "pv_slots"
+
+    def test_the_offset_search_is_wider_gap_unless_saved_as_one_of_the_choices(self) -> None:
+        assert _inputs.noise_offset_search({}) == "wider_gap"
+        assert _inputs.noise_offset_search({"noise_offset_search": "two_best"}) == "two_best"
+        assert _inputs.noise_offset_search({"noise_offset_search": "wider_gap"}) == "wider_gap"
+        assert _inputs.noise_offset_search({"noise_offset_search": "nonsense"}) == "wider_gap"
+        assert _inputs.noise_offset_search({"noise_offset_search": None}) == "wider_gap"

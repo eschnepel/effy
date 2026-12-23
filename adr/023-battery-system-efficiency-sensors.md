@@ -163,8 +163,10 @@ for charge and discharge efficiency; the battery efficiency reads raw states
 A **pure charge slot** has only the grid import and charge counters active; a
 **pure discharge slot** only the discharge and grid export counters. An active
 PV input or EPS sensor (a value that is not zero, in either direction) makes a
-slot impure; they are not one of the four counters, so the 5 % rule below does
-not apply to them, and EPS energy is never subtracted from the BMS side
+slot impure **with the PV noise switch of ADR-030 off (the default); with it on,
+a PV input is active only when its noise-deducted value is above 0 W (ADR-030
+decision 10)**; they are not one of the four counters, so the 5 % rule below
+does not apply to them, and EPS energy is never subtracted from the BMS side
 (ADR-026). A **pure run** is a series of consecutive pure slots of one kind
 **without its first and its last slot**, which may be incomplete (human). So a
 run needs at least 3 slots to count anything. Any impure slot, any slot without
@@ -377,10 +379,10 @@ too.
 
 ### 12. The loss model is not changed
 
-The waterfall, the effective series and every `effy_*` series stay as they are
-(ADR-001, ADR-005, ADR-018 decision 7). A regression test asserts they are
-identical with and without the new sensors, the capacity sensor of decision 15
-included.
+With the PV noise switch of ADR-030 off (the default), the waterfall, the
+effective series and every `effy_*` series stay as they are (ADR-001, ADR-005,
+ADR-018 decision 7). A regression test asserts they are identical with and
+without the new sensors, the capacity sensor of decision 15 included.
 
 ### 13. Tests
 
@@ -611,3 +613,18 @@ energy as the decay weight (decision 7); for decision 15, the weight of a band
 (its counted kWh moved), the decay by kWh moved, the weighting of the bounds,
 the published values, the installed level at the slot's start, the absence of a
 threshold, and the constants (`CROSSING_TOLERANCE`, `CAPACITY_MIN_CROSSINGS`).
+
+## Amendment — 2026-12-19 (ADR-030, the PV noise switch)
+
+**Reason:** ADR-030 decision 10 amends decision 4, and the statement of decision
+12 that nothing changes holds only for the switch (off by default) that ADR-030
+adds.
+
+**Decision:** Decision 4: with the switch off, any non-zero PV or EPS reading
+makes a slot impure, no tolerance, as before; with it on, a PV input counts as
+active only when its noise-deducted value is above 0 W, so a slot whose only PV
+reading is a string toggling at or below its noise level gate is pure, and a
+string above the gate keeps it impure. The EPS rule is unchanged. Decision 12
+holds "with the switch off". The history of the efficiency machines follows the
+switch when the human presses Re-calculate History (ADR-030 decision 9;
+TASK-0058, TASK-0059). **Decided by:** human (ADR-030, accepted 2026-12-14)

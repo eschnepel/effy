@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from tests.test_history_recent_equivalence import _MODULES
+
 _path = Path(__file__).resolve().parent.parent / "utils" / "import_debug_export.py"
 _spec = importlib.util.spec_from_file_location("effy_import_debug_export", _path)
 assert _spec is not None and _spec.loader is not None
@@ -35,6 +37,10 @@ def _document() -> dict[str, Any]:
             "max_history_days": 28.0,
             "debug_export": True,
             "owner": "Jane Doe",
+            "pv_noise_deduction": True,
+            "noise_offset_percentile": 20,
+            "noise_offset_score": "all_slots",
+            "noise_offset_search": "two_best",
         },
         "inputs": {"ran_at": "2026-11-04T08:17:36.728261+00:00", "energy_reading_cache": {}},
         "result": {"rebuilds": {}},
@@ -49,6 +55,7 @@ def _document() -> dict[str, Any]:
                     ]
                 },
                 "sensor.effy_standby_power": {"rows": []},
+                "sensor.effy_effective_pv_sum_now": {"rows": []},
                 "sensor.someone_elses_thing": {"rows": []},
             },
             "observed": {
@@ -115,8 +122,17 @@ class TestAnonymize:
     def test_effys_own_statistic_stays_and_a_foreign_entity_becomes_numbered(self) -> None:
         out, report = self._run()
         assert "sensor.effy_standby_power" in out["cache"]["stats"]
+        assert "sensor.effy_effective_pv_sum_now" in out["cache"]["stats"]
         assert "sensor.entity_1" in out["cache"]["stats"]
         assert report["entities"]["sensor.someone_elses_thing"] == "sensor.entity_1"
+
+    def test_the_kept_statistics_are_all_the_fixed_ids_of_effy(self) -> None:
+        fixed = {
+            value
+            for name, value in vars(_MODULES["effy_exports"]).items()
+            if name.startswith("EFFY_") and name.endswith("_ENTITY_ID")
+        }
+        assert tool.KEEP_IDS == fixed
 
     def test_the_times_move_by_whole_days_to_the_anchor(self) -> None:
         out, report = self._run(anchor=date(2026, 3, 15))
@@ -127,6 +143,12 @@ class TestAnonymize:
         assert out["cache"]["stats"]["sensor.effy_pv_string_1_power_smoothed"]["rows"][0][
             "end"
         ] == pytest.approx(1793743500.0 - 234 * 86400)
+
+    def test_the_day_the_noise_levels_were_learned_moves_with_the_times(self) -> None:
+        document = _document()
+        document["inputs"]["noise_levels"] = {"discovered": "2026-11-04", "levels": {}}
+        out, _report = tool.anonymize(document, anchor=date(2026, 3, 15))
+        assert out["inputs"]["noise_levels"]["discovered"] == "2026-03-15"
 
     def test_without_an_anchor_the_times_are_kept(self) -> None:
         out, report = self._run(anchor=None)
@@ -148,6 +170,43 @@ class TestAnonymize:
         assert out["config"]["debug_export"] is True
         assert out["config"]["owner"] == "anonymized"
         assert report["redacted_config_keys"] == ["owner"]
+
+    def test_the_offered_choices_of_the_noise_options_are_kept(self) -> None:
+        out, report = self._run()
+        assert out["config"]["noise_offset_score"] == "all_slots"
+        assert out["config"]["noise_offset_search"] == "two_best"
+        assert out["config"]["pv_noise_deduction"] is True
+        assert out["config"]["noise_offset_percentile"] == 20
+        assert report["kept_config_options"] == ["noise_offset_score", "noise_offset_search"]
+
+    def test_another_value_of_a_noise_option_is_still_redacted_and_reported(self) -> None:
+        document = _document()
+        document["config"]["noise_offset_score"] = "Jane's own mode"
+        out, report = tool.anonymize(document)
+        assert out["config"]["noise_offset_score"] == "anonymized"
+        assert out["config"]["noise_offset_search"] == "two_best"
+        assert report["redacted_config_keys"] == ["owner", "noise_offset_score"]
+        assert report["kept_config_options"] == ["noise_offset_search"]
+
+    def test_the_kept_values_are_the_choices_the_integration_offers(self) -> None:
+        const = _MODULES["const"]
+        assert tool.KEEP_OPTION_VALUES == {
+            const.CONF_NOISE_OFFSET_SEARCH: const.NOISE_OFFSET_SEARCH_CHOICES,
+            const.CONF_NOISE_OFFSET_SCORE: const.NOISE_OFFSET_SCORE_CHOICES,
+        }
+
+    def test_the_anonymized_options_are_read_by_the_integration_as_the_original_ones(self) -> None:
+        inputs = _MODULES["inputs"]
+        original = _document()["config"]
+        out, _report = self._run()
+        for read in (
+            inputs.noise_offset_score,
+            inputs.noise_offset_search,
+            inputs.noise_offset_percentile,
+            inputs.pv_noise_deduction_on,
+        ):
+            assert read(out["config"]) == read(original)
+        assert inputs.noise_offset_score(out["config"]) == "all_slots"  # not the default
 
     def test_the_statistics_units_key_is_sorted_again_and_unchanged_rows_dropped(self) -> None:
         out, _report = self._run()
@@ -219,6 +278,8 @@ class TestFiles:
                 r"(effy_)?(pv_string_\d_power|additional_sensor_\d_power|eps_power|"
                 r"(grid|household)_(import|export)_energy|"
                 r"battery_(charge|discharge)_energy|battery_soc|battery_(installed_)?capacity)"
-                r"(_power|_smoothed)?|effy_standby_power"
+                r"(_power|_smoothed)?|effy_standby_power|entity_\d+"
             )
-            assert all(generic.fullmatch(name.split(".", 1)[1]) for name in found), found
+            assert all(
+                name in tool.KEEP_IDS or generic.fullmatch(name.split(".", 1)[1]) for name in found
+            ), found

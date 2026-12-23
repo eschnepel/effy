@@ -18,8 +18,9 @@ What is replaced:
 - the entity IDs of the configuration, by role (``sensor.pv_string_1_power``,
   ``sensor.grid_import_energy``, ...), in every string and key of the file, which also
   renames the statistics Effy derives from them (``sensor.effy_<generic>_power``); any other
-  entity ID that is left becomes ``sensor.entity_<n>``. ``sensor.effy_standby_power`` is
-  Effy's own and stays;
+  entity ID that is left becomes ``sensor.entity_<n>``. Effy's own fixed statistics
+  (``sensor.effy_standby_power``, ``sensor.effy_effective_pv_sum_now``,
+  ``sensor.effy_pv_share_now``, ...) stay;
 - all times, shifted by a whole number of days so that the run's date becomes ``--anchor``
   (slot alignment and the time of day are kept, which the machines depend on);
 - the time zone (``UTC``);
@@ -27,7 +28,8 @@ What is replaced:
   which no rename survives) and the order of the IDs in ``observed.statistics_units`` keys.
   An anonymized fixture therefore replays the standby, efficiency and battery rebuilds, not
   the history recalculation itself;
-- configuration values that are not entity IDs, numbers or flags (``anonymized``).
+- configuration values that are not entity IDs, numbers, flags or one of the offered choices
+  of ``noise_offset_search`` / ``noise_offset_score`` (``anonymized``).
 
 What is kept, because the replay needs it: all numbers (counter values, power, SoC), the
 versions and the structure. The counter totals still tell how much energy the system has
@@ -55,8 +57,38 @@ DEFAULT_OUT = FIXTURE_DIR / "curated"
 DEFAULT_ANCHOR = date(2026, 3, 15)
 GENERIC_TIME_ZONE = "UTC"
 
-# Effy's own statistics: no part of them identifies an installation.
-KEEP_IDS = frozenset({"sensor.effy_standby_power"})
+# Effy's own statistics (``EFFY_*_ENTITY_ID`` of ``effy_exports.py``, kept in step by a test):
+# fixed names of the integration, no part of them identifies an installation, and the rows Effy
+# wrote under them (the export's ``written`` section) can only be compared under their own name.
+KEEP_IDS = frozenset(
+    {
+        "sensor.effy_recalculated_from",
+        "sensor.effy_standby_power",
+        "sensor.effy_charge_efficiency",
+        "sensor.effy_discharge_efficiency",
+        "sensor.effy_battery_efficiency",
+        "sensor.effy_roundtrip_efficiency",
+        "sensor.effy_battery_capacity_calculated",
+        "sensor.effy_loss_fit",
+        "sensor.effy_effective_pv_sum_now",
+        "sensor.effy_pv_deltasum_integral_today",
+        "sensor.effy_pv_deltasum_integral_total",
+        "sensor.effy_pv_share_now",
+        "sensor.effy_household_consumption_now",
+        "sensor.effy_household_consumption_today",
+        "sensor.effy_household_consumption_total",
+    }
+)
+
+# The options of Effy that are text and not an entity ID, with the values the options form offers
+# (``NOISE_OFFSET_SEARCH_CHOICES`` and ``NOISE_OFFSET_SCORE_CHOICES`` in ``const.py``; a test
+# keeps the two in step). A fixed vocabulary of the integration says nothing about an
+# installation, and the replay reads both (ADR-030, TASK-0063); any other value of these keys is
+# still redacted. The other options are entity IDs (renamed), numbers or flags (kept).
+KEEP_OPTION_VALUES: dict[str, tuple[str, ...]] = {
+    "noise_offset_search": ("wider_gap", "two_best"),
+    "noise_offset_score": ("pv_slots", "all_slots"),
+}
 
 _ENTITY = re.compile(r"\b(?:sensor|number|input_number|binary_sensor|switch)\.[a-z0-9_]+")
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\+00:00")
@@ -200,6 +232,15 @@ def _shift_epochs(value: Any, seconds: float) -> Any:
     return value
 
 
+def _shift_discovery_date(inputs: dict[str, Any], days: int) -> None:
+    """The day the noise levels were learned is a date without a time, which ``_shifter``
+    does not see: left as it is it would give away the run's date and with it the shift."""
+    levels = inputs.get("noise_levels")
+    if isinstance(levels, dict) and isinstance(levels.get("discovered"), str):
+        discovered = date.fromisoformat(levels["discovered"]) + timedelta(days=days)
+        levels["discovered"] = discovered.isoformat()
+
+
 def _fix_observed(cache: dict[str, Any]) -> None:
     """What the cache keys by a property of the names or the times that a rename or a shift
     breaks. ``statistics_units`` is keyed by the sorted, comma-joined IDs: sorted again.
@@ -217,12 +258,18 @@ def _fix_observed(cache: dict[str, Any]) -> None:
 
 
 def _redact_config(config: dict[str, Any], renamed: dict[str, str]) -> list[str]:
-    """Strings in the configuration that are not entity IDs are not known to be harmless."""
+    """Strings in the configuration that are not entity IDs are not known to be harmless, except
+    the values ``KEEP_OPTION_VALUES`` lists for their key: the replay reads those options."""
     redacted: list[str] = []
     for key, value in list(config.items()):
         items = value if isinstance(value, list) else [value]
         for item in items:
-            if isinstance(item, str) and item not in renamed and not _ENTITY.fullmatch(item):
+            if (
+                isinstance(item, str)
+                and item not in renamed
+                and not _ENTITY.fullmatch(item)
+                and item not in KEEP_OPTION_VALUES.get(key, ())
+            ):
                 config[key] = "anonymized"
                 redacted.append(key)
                 break
@@ -242,6 +289,7 @@ def anonymize(
     out = _map_all(out, lambda text: shift(rename(text)))
     if days:
         out = _shift_epochs(out, days * 86400.0)
+        _shift_discovery_date(out["inputs"], days)
     _fix_observed(out["cache"])
     meta = out["meta"]
     meta["time_zone"] = GENERIC_TIME_ZONE
@@ -255,6 +303,9 @@ def anonymize(
         "entities": dict(sorted(mapping.items())),
         "date_shift_days": days,
         "redacted_config_keys": redacted,
+        "kept_config_options": sorted(
+            key for key in KEEP_OPTION_VALUES if key in document["config"] and key not in redacted
+        ),
         "time_zone": f"{document['meta'].get('time_zone')} -> {GENERIC_TIME_ZONE}",
     }
     return out, report

@@ -152,6 +152,7 @@ class TestSetupEntry:
             ("EffyPvDeltaIntegralSensor", SOURCE),  # the PV input's own (TASK-0045d)
             ("EffyPvDeltaIntegralSensor", None),  # combined today
             ("EffyPvDeltaIntegralSensor", None),  # combined total
+            ("EffyNoiseDeductedSensor", SOURCE),  # the PV input's noise-deducted series (TASK-0055)
         ]
         assert tracker.calls == [] and entry.unloads == []  # nothing is waiting
         assert platform.coordinator.refreshes == 1  # one recalculation on first load
@@ -177,6 +178,7 @@ class TestSetupEntry:
             ("EffyPvDeltaIntegralSensor", SOURCE),  # the PV input's own (TASK-0045d)
             ("EffyPvDeltaIntegralSensor", None),  # combined today
             ("EffyPvDeltaIntegralSensor", None),  # combined total
+            ("EffyNoiseDeductedSensor", SOURCE),  # the PV input's noise-deducted series (TASK-0055)
         ]
         ((hass, waiting_for, callback),) = tracker.calls
         assert hass is platform.hass
@@ -219,6 +221,7 @@ class TestEpsSensorSetup:
             ("EffyPvDeltaIntegralSensor", SOURCE),  # the PV input's own (TASK-0045d)
             ("EffyPvDeltaIntegralSensor", None),  # combined today
             ("EffyPvDeltaIntegralSensor", None),  # combined total
+            ("EffyNoiseDeductedSensor", SOURCE),  # the PV input's noise-deducted series (TASK-0055)
         ]
         assert tracker.calls == []
 
@@ -255,6 +258,7 @@ class TestEpsSensorSetup:
             ("EffyPvDeltaIntegralSensor", SOURCE),  # the PV input's own (TASK-0045d)
             ("EffyPvDeltaIntegralSensor", None),  # combined today
             ("EffyPvDeltaIntegralSensor", None),  # combined total
+            ("EffyNoiseDeductedSensor", SOURCE),  # the PV input's noise-deducted series (TASK-0055)
         ]
 
     def test_the_names_follow_the_other_series_sensors(self) -> None:

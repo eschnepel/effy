@@ -226,3 +226,6 @@ tests/fixtures/debug_export/_generated/
 /debug.json
 /debug.yaml
 effy-export-*.json
+
+# git worktrees of agent workers, created inside the workspace (see AGENTS.md)
+/.worktrees/

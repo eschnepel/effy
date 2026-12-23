@@ -124,6 +124,20 @@ _FIXTURE_BANDS = {
         (19, 9.61, 63.4),
         (5, 0.77, 96.4),
     ],
+    # Exported by an Effy that read the raw SoC states (the export of 2026-12-21, in the
+    # December of the real system: the battery never went above 90 %).
+    "history_20261221.json.gz": [
+        (0, 0.0, None),
+        (8, 0.54, 73.9),
+        (10, 3.39, 82.9),
+        (11, 4.46, 89.3),
+        (12, 4.91, 79.7),
+        (14, 7.20, 81.2),
+        (18, 4.98, 72.9),
+        (11, 2.76, 83.8),
+        (4, 2.03, 40.0),
+        (0, 0.0, None),
+    ],
 }
 
 

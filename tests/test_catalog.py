@@ -86,7 +86,7 @@ def _attributes(descriptor: dict[str, Any]) -> list[Any]:
 
 
 class TestDescribeSourceSeries:
-    @pytest.mark.parametrize("series", ["effective", "derived", "smoothed"])
+    @pytest.mark.parametrize("series", ["effective", "derived", "smoothed", "noise_deducted"])
     def test_a_pv_input_is_an_input_of_role_and_function_pv(self, series: str) -> None:
         descriptor = _describe("sensor.effy_x", series, PV[0])
         assert _attributes(descriptor) == [
@@ -240,6 +240,29 @@ class TestSystemDescriptors:
         ]
         assert descriptor["source_entity_id"] is None
         assert descriptor["entity_id"] == "sensor.effy_battery_capacity_calculated"
+
+    def test_the_loss_fit_is_an_output_of_the_system_counted_in_elements(self) -> None:
+        descriptor = catalog.describe_loss_fit("sensor.effy_loss_fit")
+        assert _attributes(descriptor) == [
+            "loss",
+            "count",
+            "system",
+            "slot",
+            "bms",
+            "output",
+            "loss_fit",
+            ["mean", "min", "max"],
+        ]
+        assert descriptor["source_entity_id"] is None
+        assert descriptor["entity_id"] == "sensor.effy_loss_fit"
+
+    def test_the_recalculated_from_sensor_lists_the_loss_fit_in_its_own_group(self) -> None:
+        attributes = catalog.published_attributes(
+            [catalog.describe_loss_fit("sensor.effy_loss_fit")], 10
+        )
+        [group] = attributes["sensors"]
+        assert group["series"] == "loss" and group["sensors"] == ["sensor.effy_loss_fit"]
+        assert attributes["sources"] == {}
 
     def test_the_recalculated_from_sensor_lists_the_capacity_in_its_own_group(self) -> None:
         # the ``sensors`` attribute of sensor.effy_recalculated_from is the registered

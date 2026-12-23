@@ -23,11 +23,12 @@ apart from PV strings.
    and `CONF_BMS_INPUT_SENSORS` (`bms_input_sensors`) replace
    `CONF_INPUT_SENSORS`, which is removed. Both are multi-selects in the config
    and options flow; outputs are unchanged.
-1. **The calculation does not change (human).** The waterfall treats PV and BMS
-   inputs as one mixed pool exactly as before the split; entity names, unique
-   IDs and every `effy_*` series stay as they are. ADR-001/005 are untouched.
-   The two lists are merged only to build that pool; the result does not depend
-   on their order (equal values get equal shares).
+1. **The calculation does not change (human), with the PV noise switch of
+   ADR-030 off (the default).** The waterfall treats PV and BMS inputs as one
+   mixed pool exactly as before the split; entity names, unique IDs and every
+   `effy_*` series stay as they are. ADR-001/005 are untouched. The two lists
+   are merged only to build that pool; the result does not depend on their order
+   (equal values get equal shares).
 1. **Validation.** At least one input sensor in total (error
    `at_least_one_input` as today); a sensor may not be in both lists (new error
    key); no BMS input is required, so PV-only systems stay possible.
@@ -132,3 +133,12 @@ the reverse; so is the same sensor as both. A household export needs a household
 import. Both join the formula signature.
 
 **Decided by:** human (2026-11-13), formalized by the Lead Agent
+
+## Amendment — 2026-12-19 (ADR-030, the PV noise switch)
+
+**Reason:** ADR-030 adds a switch, off by default, for the PV noise.
+
+**Decision:** Decision 2 holds "with the switch off". With it on, the waterfall
+still treats PV and BMS inputs as one mixed pool, but a PV input enters it with
+its noise-deducted value (ADR-030 decisions 4 and 8); everything else of
+decision 2 stands. **Decided by:** human (ADR-030, accepted 2026-12-14)

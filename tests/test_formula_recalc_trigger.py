@@ -88,6 +88,13 @@ class TestStartsWhenTheSignatureDiffers:
             "async_create_background_task"
         )
 
+    def test_the_loss_fit_is_loaded_before_the_platforms_are_set_up(self) -> None:
+        """The efficiency sensors read its pinned factors at their first value."""
+        _setup(_options())
+        assert _CALLS.index("coordinator.async_load_loss_state") < _CALLS.index(
+            "async_forward_entry_setups"
+        )
+
     def test_an_entry_without_a_pv_input_starts_it_too(self) -> None:
         options = _options()
         del options[_const.CONF_PV_INPUT_SENSORS]

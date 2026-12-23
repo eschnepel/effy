@@ -25,6 +25,9 @@ EffyHouseholdConsumptionSensor (TASK-0049, ADR-029 decision 3) is the PV sum's s
 household consumption: the power the household used in the last completed slot, in W. It only
 receives the live push after a recalculation and restores its state; it exists only while a
 household import sensor is configured, and is published (TASK-0045f, ADR-029).
+EffyNoiseDeductedSensor (TASK-0055, ADR-030 decision 7) is the smoothed sensor's sibling for a PV
+input: its readings gated by the noise level gate and deducted by the noise level offset, per slot,
+written by Effy itself whatever the noise switch says; it gets the live push of its last slot.
 EffyDeltaIntegralSensor (TASK-0045d, ADR-027 decision 3; TASK-0050, ADR-029 decision 5) is the
 delta integral: for PV, per PV input and combined (its subclass EffyPvDeltaIntegralSensor, the
 name CAP-13 knows); for the household consumption, its *today* and *total* energy sensors.
@@ -48,7 +51,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
@@ -57,13 +60,18 @@ from homeassistant.util import slugify
 from .calculation import (
     DrainState,
     EffEstimate,
+    EfficiencyReading,
+    EFF_BASIS_LOSS_FIT,
     LossDistribution,
+    LossPublished,
     RunState,
     BatteryState,
     band_fit,
     band_label,
     drain_restore_data,
     effective_in_original_unit,
+    noise_deducted,
+    parse_reading,
     run_restore_data,
     battery_restore_data,
 )
@@ -73,6 +81,7 @@ from .catalog import (
     describe_capacity,
     describe_efficiency,
     describe_household_consumption,
+    describe_loss_fit,
     describe_pv_energy,
     describe_pv_share,
     describe_pv_sum,
@@ -100,6 +109,9 @@ from .const import (
     CONF_MAX_HISTORY_DAYS,
     DEFAULT_MAX_HISTORY_DAYS,
     DOMAIN,
+    LOSS_FIT_KEY,
+    NOISE_DEDUCTED_SUFFIX,
+    NOISE_DEDUCTED_TRANSLATION_KEY,
     PV_DELTA_INPUT_TRANSLATION_KEY,
     PV_DELTA_INTEGRAL_TODAY_SUFFIX,
     PV_DELTA_TODAY_ENTITY_ID,
@@ -129,6 +141,7 @@ from .effy_exports import (
     EFFY_BATTERY_EFFICIENCY_ENTITY_ID,
     EFFY_CHARGE_EFFICIENCY_ENTITY_ID,
     EFFY_DISCHARGE_EFFICIENCY_ENTITY_ID,
+    EFFY_LOSS_FIT_ENTITY_ID,
     EFFY_QUANTITY_ENERGY,
     EFFY_QUANTITY_POWER,
     EFFY_RECALCULATED_FROM_ENTITY_ID,
@@ -138,6 +151,7 @@ from .effy_exports import (
     EFFY_SERIES_DERIVED,
     EFFY_SERIES_DISCHARGE,
     EFFY_SERIES_EFFECTIVE,
+    EFFY_SERIES_NOISE_DEDUCTED,
     EFFY_SERIES_ROUNDTRIP,
     EFFY_SERIES_SMOOTHED,
     EFFY_SPAN_SLOT,
@@ -322,10 +336,12 @@ async def async_setup_entry(
     entities.extend(_pv_share_entities(hass, entry, coordinator))
     entities.extend(_household_consumption_entities(hass, entry, coordinator))
     entities.extend(_pv_delta_entities(hass, entry, coordinator))
+    entities.extend(_noise_deducted_entities(hass, entry, coordinator))
     entities.extend(_household_consumption_integral_entities(hass, entry, coordinator))
     entities.extend(_standby_entities(hass, entry, coordinator))
     entities.extend(_efficiency_entities(hass, entry, coordinator))
     entities.extend(_battery_efficiency_entities(hass, entry, coordinator))
+    entities.extend(_loss_fit_entities(hass, entry, coordinator))
 
     async_add_entities(entities, update_before_add=False)
 
@@ -397,6 +413,33 @@ def _household_consumption_entities(
     if stale is not None:
         registry.async_remove(stale)
     return []
+
+
+def _noise_deducted_entities(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: EffyCoordinator
+) -> list[SensorEntity]:
+    """The noise-deducted series of each PV input (ADR-030 decision 7), whatever the switch says.
+
+    A PV input is a power-family sensor; one whose state says it is an energy counter has none.
+    Every such entity in the registry whose input is gone (or is an energy counter) is removed
+    from the registry; the statistics stay.
+    """
+    entities: list[SensorEntity] = []
+    for source in coordinator.pv_input_ids:
+        meta = get_sensor_meta(hass, source)
+        if meta and is_energy_family(meta.get("state_class"), meta.get("unit", "W")):
+            continue
+        entities.append(EffyNoiseDeductedSensor(hass, entry, coordinator, source))
+    wanted = {str(entity.unique_id) for entity in entities}
+    registry = er.async_get(hass)
+    for registered in list(er.async_entries_for_config_entry(registry, entry.entry_id)):
+        unique_id = registered.unique_id
+        is_series = unique_id.startswith(f"{entry.entry_id}_") and unique_id.endswith(
+            NOISE_DEDUCTED_SUFFIX
+        )
+        if registered.domain == "sensor" and is_series and unique_id not in wanted:
+            registry.async_remove(registered.entity_id)
+    return entities
 
 
 def _pv_delta_entities(
@@ -534,6 +577,26 @@ def _battery_efficiency_entities(
         if stale is not None:
             registry.async_remove(stale)
     return entities
+
+
+def _loss_fit_unique_id(entry: ConfigEntry) -> str:
+    return f"{entry.entry_id}_{LOSS_FIT_KEY}"
+
+
+def _loss_fit_entities(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: EffyCoordinator
+) -> list[SensorEntity]:
+    """The loss fit diagnostic sensor, only with a BMS input (ADR-030 decision 5): the fit has
+    the standby of ADR-018 as its virtual output, which exists only then. Without one an
+    entity registered earlier is removed from the registry, so it does not linger as an orphan.
+    """
+    if coordinator.standby_enabled:
+        return [EffyLossFitSensor(hass, entry, coordinator)]
+    registry = er.async_get(hass)
+    stale = registry.async_get_entity_id("sensor", DOMAIN, _loss_fit_unique_id(entry))
+    if stale is not None:
+        registry.async_remove(stale)
+    return []
 
 
 def _remove_dropped_marked_entities(
@@ -1133,6 +1196,143 @@ class EffySmoothedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
         if unit is not None:
             self._attr_native_unit_of_measurement = unit
         self.async_write_ha_state()
+
+
+class EffyNoiseDeductedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
+    """The noise-deducted series of one PV input (ADR-030 decision 7, TASK-0055).
+
+    The input's raw readings, each gated by its noise level gate (at or below it counts as 0) and
+    deducted by its noise level offset (above it), aggregated per 5-minute slot, time-weighted,
+    by Effy itself from the PV sensor's raw states: the recorder's late compilation does not
+    matter (``history.async_update_noise_deducted``). An input with no levels yet has its source
+    reading. It exists whatever the noise switch says, and with the switch off no other Effy
+    entity changes. Its live state is the source's current reading gated and deducted, on every
+    change of the source (not the last slot's mean, which Home Assistant records through the
+    5-minute series); a slot push or a new set of levels recalculates it from the source's
+    current state. It restores its last state and is published (series ``noise_deducted``,
+    ADR-029); Home Assistant records it, so its statistics exist.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_translation_key = NOISE_DEDUCTED_TRANSLATION_KEY
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        coordinator: EffyCoordinator,
+        source_entity_id: str,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._coordinator = coordinator
+        self._source_entity_id = source_entity_id
+        self._slug = slugify(source_entity_id.split(".")[-1])
+        self._attr_unique_id = f"{entry.entry_id}_{self._slug}{NOISE_DEDUCTED_SUFFIX}"
+        self._attr_native_value: float | None = None
+        self._attr_native_unit_of_measurement: str | None = None
+        self._unsub_updates: Callable[[], None] | None = None
+        self._unsub_source: Callable[[], None] | None = None
+        self._unregister_published: Callable[[], None] | None = None
+
+    @property
+    def unique_id(self) -> str:
+        return self._attr_unique_id or ""
+
+    @property
+    def entity_id(self) -> str:
+        return f"sensor.effy_{self._slug}{NOISE_DEDUCTED_SUFFIX}"
+
+    @entity_id.setter
+    def entity_id(self, value: str) -> None:
+        pass
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return _device_info(self._entry)
+
+    @property
+    def translation_placeholders(self) -> dict[str, str]:
+        """The source's name, like the other per-source sensors."""
+        state = self._hass.states.get(self._source_entity_id)
+        friendly = state.attributes.get("friendly_name", self._slug) if state else self._slug
+        return {"source_name": str(friendly)}
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the last state (ADR-021 §6; provisional, ADR-016), subscribe to the push after
+        a recalculation and register the published descriptor (ADR-021 §5)."""
+        await super().async_added_to_hass()
+        value, unit, _attrs = await _async_restore_measurement(self)
+        if value is not None:
+            self._attr_native_value = value
+            if unit is not None:
+                self._attr_native_unit_of_measurement = unit
+        self._unsub_updates = self._coordinator.subscribe_updates(self.entity_id, self._on_updated)
+        self._unsub_source = async_track_state_change_event(
+            self._hass, [self._source_entity_id], self._on_source_changed
+        )
+        self._refresh_live()
+        self._unregister_published = self._coordinator.register_published(
+            _source_descriptor(
+                self._entry,
+                self._coordinator,
+                self.entity_id,
+                EFFY_SERIES_NOISE_DEDUCTED,
+                self._source_entity_id,
+            )
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_updates is not None:
+            self._unsub_updates()
+            self._unsub_updates = None
+        if self._unsub_source is not None:
+            self._unsub_source()
+            self._unsub_source = None
+        if self._unregister_published is not None:
+            self._unregister_published()
+            self._unregister_published = None
+
+    def _refresh_live(self) -> bool:
+        """Set the live value from the source's current state; False when nothing changed.
+
+        The source's reading, gated and deducted with the levels held (the source reading itself
+        while the input has none). A source with no number as state (``unavailable``,
+        ``unknown``) makes the value unknown; the unit is the source's. A source with no state
+        yet changes nothing, so a restored value stays.
+        """
+        state = self._hass.states.get(self._source_entity_id)
+        if state is None:
+            return False
+        unit: str | None = state.attributes.get("unit_of_measurement")
+        reading = parse_reading(state.state)
+        levels = self._coordinator.noise_levels.get(self._source_entity_id)
+        value = None if reading is None else round(noise_deducted(reading, levels), 3)
+        changed = value != self._attr_native_value
+        self._attr_native_value = value
+        if unit is not None and unit != self._attr_native_unit_of_measurement:
+            self._attr_native_unit_of_measurement = unit
+            changed = True
+        return changed
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_source_changed(self, _event: Any) -> None:
+        """Every change of the source is a new live value (ADR-030 decision 7)."""
+        if self._refresh_live():
+            self.async_write_ha_state()
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_updated(self, _value: float | None, _unit: str | None) -> None:
+        """A slot was written or the levels may have changed: recalculate the live value.
+
+        The pushed value is the last slot's mean, which is not the live state; the live value
+        comes from the source's current reading (ADR-016 is kept for the other series).
+        """
+        if self._refresh_live():
+            self.async_write_ha_state()
 
 
 class EffyPvSumSensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
@@ -1936,43 +2136,59 @@ class EffyEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignore[misc]
             return None
         return self._machine.charge if self._kind == "charging" else self._machine.discharge
 
+    def _reading(self) -> EfficiencyReading:
+        return self._coordinator.efficiency_reading(self._kind, self._machine)
+
     @property
     def available(self) -> bool:
-        estimate = self._estimate()
         standby = self._coordinator.standby_state
         return (
-            estimate is not None
-            and estimate.value is not None
+            self._reading().value is not None
             and standby is not None
             and standby.estimate is not None
         )
 
     @property
     def native_value(self) -> float | None:
-        estimate = self._estimate()
-        if estimate is None or estimate.value is None:
+        value = self._reading().value
+        if value is None:
             return None
-        return round(estimate.value * 100.0, 1)
+        return round(value * 100.0, 1)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        """Provenance of the estimate (ADR-023 §2); the values are on the state's scale."""
+        """Provenance of the estimate (ADR-023 §2); the values are on the state's scale. ``basis``
+        says where the state comes from: ``measured`` (the pure runs the other attributes
+        describe) or, with the PV noise switch on, ``loss_fit`` (the product of the pinned stage 1
+        loss factors ``loss_factors`` of the path, on ``loss_fit_slots`` slots; ADR-030 Amendment
+        2026-12-21), then ``measured_value`` is the pure-run estimate for comparison."""
+        reading = self._reading()
         estimate = self._estimate()
-        if estimate is None or estimate.value is None or self._machine is None:
+        if reading.value is None or self._machine is None:
             return None
         processed = self._machine.last_slot
-        return {
+        attributes: dict[str, Any] = {
+            "basis": reading.basis,
             "last_counted_value": round(estimate.last_value * 100.0, 1)
-            if estimate.last_value is not None
+            if estimate is not None and estimate.last_value is not None
             else None,
-            "last_counted_end": estimate.last_end.isoformat() if estimate.last_end else None,
-            "counted_kwh": round(estimate.counted_kwh, 3),
-            "counted_runs": estimate.counted_runs,
+            "last_counted_end": estimate.last_end.isoformat()
+            if estimate is not None and estimate.last_end
+            else None,
+            "counted_kwh": round(estimate.counted_kwh, 3) if estimate is not None else 0.0,
+            "counted_runs": estimate.counted_runs if estimate is not None else 0,
             "first_processed_slot": self._machine.first_slot.isoformat()
             if self._machine.first_slot
             else None,
             "last_processed_slot": processed.isoformat() if processed else None,
         }
+        if reading.basis == EFF_BASIS_LOSS_FIT:
+            attributes["measured_value"] = (
+                None if reading.measured is None else round(reading.measured * 100.0, 1)
+            )
+            attributes["loss_factors"] = {e: round(a, 4) for e, a in reading.factors.items()}
+            attributes["loss_fit_slots"] = reading.slots
+        return attributes
 
     @property
     def extra_restore_state_data(self) -> _EfficiencyExtraData | None:
@@ -2330,22 +2546,19 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         run = self._run_machine
         battery = self._battery_machine
         standby = self._standby
-        if (
-            run is None
-            or battery is None
-            or run.charge.value is None
-            or run.discharge.value is None
-            or standby is None
-            or standby.estimate is None
-        ):
+        if run is None or battery is None or standby is None or standby.estimate is None:
+            return None
+        charge = self._coordinator.efficiency_reading("charging", run).value
+        discharge = self._coordinator.efficiency_reading("discharging", run).value
+        if charge is None or discharge is None:
             return None
         battery_value = self._coordinator.battery_efficiency(battery)
         if battery_value is None:
             return None
         return (
-            round(run.charge.value * 100.0, 1),
+            round(charge * 100.0, 1),
             round(battery_value * 100.0, 1),
-            round(run.discharge.value * 100.0, 1),
+            round(discharge * 100.0, 1),
         )
 
     @property
@@ -2374,6 +2587,15 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
         ]
         return {
             "last_counted_value": round(charge * battery_value * discharge / 10000.0, 1),
+            # where charge and discharge efficiency come from: ``measured`` (pure runs) or
+            # ``loss_fit`` (pinned stage 1 loss factors, PV noise switch on; ADR-030 Amendment
+            # 2026-12-21); the battery efficiency is always measured
+            "charge_basis": self._coordinator.efficiency_reading(
+                "charging", self._run_machine
+            ).basis,
+            "discharge_basis": self._coordinator.efficiency_reading(
+                "discharging", self._run_machine
+            ).basis,
             # the product is only complete from the later of the two machines' first slots
             "first_processed_slot": max(firsts).isoformat() if len(firsts) == 2 else None,
             "last_processed_slot": battery.last_slot.isoformat() if battery.last_slot else None,
@@ -2441,4 +2663,84 @@ class EffyRoundtripEfficiencySensor(RestoreEntity, SensorEntity):  # type: ignor
     @callback  # type: ignore[untyped-decorator]
     def _on_standby(self, state: DrainState) -> None:
         self._standby = state
+        self.async_write_ha_state()
+
+
+class EffyLossFitSensor(SensorEntity):  # type: ignore[misc]
+    """The loss fit diagnostic sensor (ADR-030 decision 5, TASK-0062).
+
+    The state is the number of elements (inputs and outputs) with a fit; the attributes hold,
+    per input, ``a``, ``c``, the slots it rests on, the interval of each and whether it sits at
+    its bound, per output the same for ``a``, and for a PV string its noise level gate and
+    offset and the histogram the gate was read from. The coordinator computes it, on the
+    schedule of the noise levels (decision 3); the sensor only shows the last publication,
+    which it takes from the coordinator when it is added. The fit is never applied to a value.
+    It is unavailable until the first publication, and recorded like the other Effy sensors.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_translation_key = LOSS_FIT_KEY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        coordinator: EffyCoordinator,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._coordinator = coordinator
+        self._published: LossPublished | None = None
+        self._unsub_coordinator: Callable[[], None] | None = None
+        self._unregister_published: Callable[[], None] | None = None
+
+    @property
+    def unique_id(self) -> str:
+        return _loss_fit_unique_id(self._entry)
+
+    @property
+    def entity_id(self) -> str:
+        return EFFY_LOSS_FIT_ENTITY_ID
+
+    @entity_id.setter
+    def entity_id(self, value: str) -> None:
+        pass
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return _device_info(self._entry)
+
+    @property
+    def available(self) -> bool:
+        return self._published is not None
+
+    @property
+    def native_value(self) -> int | None:
+        return None if self._published is None else self._published.count
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        return None if self._published is None else dict(self._published.attributes)
+
+    async def async_added_to_hass(self) -> None:
+        self._published = self._coordinator.loss_published
+        self._unsub_coordinator = self._coordinator.subscribe_loss(self._on_loss)
+        self._unregister_published = self._coordinator.register_published(
+            describe_loss_fit(self.entity_id)
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_coordinator is not None:
+            self._unsub_coordinator()
+            self._unsub_coordinator = None
+        if self._unregister_published is not None:
+            self._unregister_published()
+            self._unregister_published = None
+
+    @callback  # type: ignore[untyped-decorator]
+    def _on_loss(self, published: LossPublished) -> None:
+        self._published = published
         self.async_write_ha_state()

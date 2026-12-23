@@ -46,6 +46,9 @@ class _FakeCoordinator:
     def async_setup(self) -> None:
         _CALLS.append("coordinator.async_setup")
 
+    async def async_load_loss_state(self) -> None:
+        _CALLS.append("coordinator.async_load_loss_state")
+
     async def async_run_formula_recalculation(self, signature: Any) -> bool:
         _CALLS.append("coordinator.async_run_formula_recalculation")
         return True

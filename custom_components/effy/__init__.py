@@ -73,6 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.async_setup()
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
+    await coordinator.async_load_loss_state()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Started after the platforms: the sensors have restored their states, so the base the

@@ -38,6 +38,17 @@ def role_options(
     return options
 
 
+class ExecutorHass:
+    """A ``hass`` with nothing but the executor: the job runs at once, and is counted."""
+
+    def __init__(self) -> None:
+        self.jobs = 0
+
+    async def async_add_executor_job(self, func: Callable[..., Any], *args: Any) -> Any:
+        self.jobs += 1
+        return func(*args)
+
+
 # ---------------------------------------------------------------------------
 # A recorder that behaves like Home Assistant's where Effy's writes meet it (TASK-0035)
 # ---------------------------------------------------------------------------

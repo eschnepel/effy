@@ -78,6 +78,27 @@ _stub(
     async_track_point_in_utc_time=MagicMock(),
     async_track_state_change_event=MagicMock(),
 )
+
+# The store of the loss fit (TASK-0061): what it holds, what was saved (data, delay) and the
+# failure the next load raises.
+_loss_store: dict[str, Any] = {"data": None, "saves": [], "raise": False}
+
+
+class _FakeStore:
+    def __init__(self, hass: Any, version: int, key: str) -> None:
+        self.version, self.key = version, key
+
+    async def async_load(self) -> Any:
+        if _loss_store["raise"]:
+            _loss_store["raise"] = False
+            raise OSError("the store cannot be read")
+        return _loss_store["data"]
+
+    def async_delay_save(self, data_func: Callable[[], Any], delay: float = 0) -> None:
+        _loss_store["saves"].append((data_func(), delay))
+
+
+_stub("homeassistant.helpers.storage", Store=_FakeStore)
 _stub("homeassistant.components")
 
 
@@ -157,7 +178,13 @@ class _FakeStorage:
         return {"version": 1, "raw": {}, "stats": {}, "anchors": [], "observed": {}}
 
 
-def _fake_create_storage(hass: Any, *, clock: Any, warn: Any = None) -> _FakeStorage:
+_created_storage_max_ids: list[Any] = []
+
+
+def _fake_create_storage(
+    hass: Any, *, clock: Any, warn: Any = None, max_ids: Any = ()
+) -> _FakeStorage:
+    _created_storage_max_ids.append(list(max_ids))
     return _FakeStorage()
 
 
@@ -168,6 +195,11 @@ _Delta = dict[str, tuple[float, str]]
 _RecalcResult = tuple[int, datetime | None, set[str], dict[str, tuple[float, str]], _Delta | None]
 _deltas_return: list[_Delta | None] = [{}]
 _delta_skip_seen: list[tuple[str, frozenset[str]]] = []
+# The noise levels (ADR-030 decision 8) each recalculation of the coordinator was given.
+_noise_seen: list[tuple[str, Any]] = []
+# The standby estimate (W) the efficiency update and rebuild were given (ADR-018 Amendment
+# 2026-12-21).
+_standby_estimates_seen: list[tuple[str, Any]] = []
 
 
 async def _fake_async_recalculate_recent(
@@ -178,9 +210,11 @@ async def _fake_async_recalculate_recent(
     trigger_since: Any = None,
     storage: Any = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Any = None,
 ) -> _RecalcResult:
     _storage_seen.append(("recalculate_recent", storage))
     _delta_skip_seen.append(("recent", delta_skip))
+    _noise_seen.append(("recent", noise))
     _history_calls.append((hass, entry_options, now, energy_reading_cache))
     _history_trigger_since.append(trigger_since)
     if _job_hook[0] is not None:
@@ -232,10 +266,12 @@ async def _fake_async_recalculate_history(
     energy_reading_cache: Any = None,
     storage: Any = None,
     delta_skip: frozenset[str] = frozenset(),
+    noise: Any = None,
     **extra: Any,
 ) -> _RecalcResult:
     _storage_seen.append(("recalculate_history", storage))
     _delta_skip_seen.append(("history", delta_skip))
+    _noise_seen.append(("history", noise))
     _delta_step("recalculate")
     _history_full_calls.append((hass, entry_options, energy_reading_cache))
     _storage_events.append("history")
@@ -265,9 +301,11 @@ async def _fake_async_rewrite_hourly(
     hour_start: datetime,
     storage: Any = None,
     entry_options: Any = None,
+    noise: Any = None,
 ) -> int:
     """Records the call and whether the recalculation lock was held at that moment."""
     _options_seen.append(entry_options)
+    _noise_seen.append(("hourly", noise))
     _storage_seen.append(("rewrite_hourly", storage))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _hourly_calls.append((dict(units), hour_start, lock_held))
@@ -292,9 +330,12 @@ async def _fake_async_update_standby(
     state: Any,
     now: datetime,
     storage: Any = None,
+    window: Any = None,
+    noise: Any = None,
 ) -> Any:
     """Records the call and whether the lock was held; returns a state that moved on."""
     _storage_seen.append(("update_standby", storage))
+    _noise_seen.append(("update_standby", noise))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _standby_calls.append((entry_options, state, now, lock_held))
     if _job_hook[0] is not None:
@@ -316,9 +357,13 @@ async def _fake_async_update_efficiency(
     state: Any,
     now: datetime,
     storage: Any = None,
+    noise: Any = None,
+    standby_estimate: Any = None,
 ) -> Any:
     """Records the call and whether the lock was held; returns a state that moved on."""
     _storage_seen.append(("update_efficiency", storage))
+    _noise_seen.append(("update_efficiency", noise))
+    _standby_estimates_seen.append(("update_efficiency", standby_estimate))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _efficiency_calls.append((entry_options, state, now, lock_held))
     if _job_hook[0] is not None:
@@ -337,9 +382,16 @@ _rebuild_raise_next: list[bool] = [False]
 
 
 async def _fake_async_rebuild_efficiency(
-    hass: Any, entry_options: Any, now: datetime, storage: Any = None
+    hass: Any,
+    entry_options: Any,
+    now: datetime,
+    storage: Any = None,
+    noise: Any = None,
+    standby_estimate: Any = None,
 ) -> Any:
     _storage_seen.append(("rebuild_efficiency", storage))
+    _noise_seen.append(("rebuild_efficiency", noise))
+    _standby_estimates_seen.append(("rebuild_efficiency", standby_estimate))
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _rebuild_calls.append((entry_options, now, lock_held))
     if _job_hook[0] is not None:
@@ -359,9 +411,15 @@ _rebuild_standby_references: list[Any] = []  # the ``reference`` each rebuild wa
 
 
 async def _fake_async_rebuild_standby(
-    hass: Any, entry_options: Any, now: datetime, storage: Any = None, reference: Any = None
+    hass: Any,
+    entry_options: Any,
+    now: datetime,
+    storage: Any = None,
+    reference: Any = None,
+    noise: Any = None,
 ) -> Any:
     _storage_seen.append(("rebuild_standby", storage))
+    _noise_seen.append(("rebuild_standby", noise))
     _rebuild_standby_references.append(reference)
     lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
     _rebuild_standby_calls.append((entry_options, now, lock_held))
@@ -523,6 +581,178 @@ async def _fake_async_read_last_recorded_means(
 
 
 _history_stub = ModuleType("effy.history")
+
+
+# The learning of the noise levels (TASK-0054): (options, now, reference, lock_held) per call, the
+# levels and the fill it returns, and the failure the next call raises.
+_noise_calls: list[tuple[Any, datetime, Any, bool]] = []
+_noise_return: list[tuple[dict[str, Any], bool]] = [({}, False)]
+_noise_raise_next: list[bool] = [False]
+
+
+async def _fake_async_learn_noise_levels(
+    hass: Any, entry_options: Any, now: datetime, storage: Any = None, bursts: Any = None
+) -> Any:
+    _storage_seen.append(("learn_noise_levels", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _noise_calls.append((entry_options, now, bursts, lock_held))
+    if _noise_raise_next[0]:
+        _noise_raise_next[0] = False
+        raise RuntimeError("noise exploded")
+    levels, complete = _noise_return[0]
+    return dict(levels), complete
+
+
+_history_stub.async_learn_noise_levels = _fake_async_learn_noise_levels  # type: ignore[attr-defined]
+
+
+# The loss fit (TASK-0061): (options, state, now, standby, levels, lock_held) per feed and
+# (options, now, standby, levels, lock_held) per rebuild.
+_loss_calls: list[tuple[Any, Any, datetime, Any, Any, bool]] = []
+_loss_rebuild_calls: list[tuple[Any, datetime, Any, Any, bool]] = []
+_loss_raise_next: list[bool] = [False]
+_loss_rebuild_empty_next: list[bool] = [False]  # the next replay has nothing to fit
+
+
+async def _fake_async_update_loss(
+    hass: Any,
+    entry_options: Any,
+    state: Any,
+    now: datetime,
+    standby: Any,
+    levels: Any,
+    window: Any = None,
+    storage: Any = None,
+) -> Any:
+    _storage_seen.append(("update_loss", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _loss_calls.append((entry_options, state, now, standby, levels, lock_held))
+    if _loss_raise_next[0]:
+        _loss_raise_next[0] = False
+        raise RuntimeError("loss exploded")
+    return _calc_mod.LossState(non_pv=_loss_gross(state.non_pv.gross + 1.0), last_slot=now)
+
+
+def _loss_gross(gross: float, **sums: Any) -> Any:
+    """A stage 1 of the loss fit with nothing but ``gross`` (and ``sums``)."""
+    return _calc_mod.LossStage(gross=gross, **sums)
+
+
+async def _fake_async_rebuild_loss(
+    hass: Any, entry_options: Any, now: datetime, standby: Any, levels: Any, storage: Any = None
+) -> Any:
+    _storage_seen.append(("rebuild_loss", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _loss_rebuild_calls.append((entry_options, now, standby, levels, lock_held))
+    if _loss_raise_next[0]:
+        _loss_raise_next[0] = False
+        raise RuntimeError("loss rebuild exploded")
+    calc = _calc_mod
+    if _loss_rebuild_empty_next[0]:
+        _loss_rebuild_empty_next[0] = False
+        return calc.LossState(last_slot=_ts(1, 0))
+    stage = _loss_gross(99.0, gram={("a:x", "a:x"): 1.0})
+    return calc.LossState(non_pv=stage, last_slot=_ts(1, 0))
+
+
+# The slots of the offset scoring (TASK-0063): (options, now, reference, lock_held) per call, the
+# slots it returns and the failure the next call raises.
+_offset_slot_calls: list[tuple[Any, datetime, Any, bool]] = []
+_offset_slot_return: list[list[Any]] = [[]]
+_offset_slot_raise_next: list[bool] = [False]
+
+
+async def _fake_async_read_offset_scoring_slots(
+    hass: Any,
+    entry_options: Any,
+    now: datetime,
+    storage: Any = None,
+    reference: Any = None,
+    bursts: Any = None,
+) -> list[Any]:
+    _storage_seen.append(("read_offset_scoring_slots", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _offset_slot_calls.append((entry_options, now, reference, lock_held))
+    if _offset_slot_raise_next[0]:
+        _offset_slot_raise_next[0] = False
+        raise RuntimeError("offset slots exploded")
+    return list(_offset_slot_return[0])
+
+
+async def _fake_async_read_pv_scales(
+    hass: Any, entry_options: Any, storage: Any = None
+) -> dict[str, float]:
+    return dict(_pv_scales_return[0])
+
+
+_pv_scales_return: list[dict[str, float]] = [{}]
+_history_stub.async_read_pv_scales = _fake_async_read_pv_scales  # type: ignore[attr-defined]
+
+
+async def _fake_async_fill_bursts(
+    hass: Any, entry_options: Any, state: Any, now: datetime, storage: Any = None, noise: Any = None
+) -> Any:
+    return state
+
+
+_history_stub.async_fill_bursts = _fake_async_fill_bursts  # type: ignore[attr-defined]
+_history_stub.async_read_offset_scoring_slots = _fake_async_read_offset_scoring_slots  # type: ignore[attr-defined]
+_history_stub.async_update_loss = _fake_async_update_loss  # type: ignore[attr-defined]
+_history_stub.async_rebuild_loss = _fake_async_rebuild_loss  # type: ignore[attr-defined]
+
+
+# The live noise-deducted series (TASK-0055): (options, levels, now, lock_held) per call, the last
+# values it returns and the failure the next call raises.
+_noise_deducted_calls: list[tuple[Any, dict[str, Any], datetime, bool]] = []
+_noise_deducted_return: list[dict[str, tuple[float, str]]] = [{}]
+_noise_deducted_raise_next: list[bool] = [False]
+_noise_deducted_hook: list[Any] = [None]  # awaited with the call's name, for the order of a job
+
+
+async def _fake_async_update_noise_deducted(
+    hass: Any, entry_options: Any, levels: Any, now: datetime, storage: Any = None
+) -> dict[str, tuple[float, str]]:
+    _storage_seen.append(("update_noise_deducted", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _noise_deducted_calls.append((entry_options, dict(levels), now, lock_held))
+    if _noise_deducted_hook[0] is not None:
+        await _noise_deducted_hook[0]("noise_deducted")
+    if _noise_deducted_raise_next[0]:
+        _noise_deducted_raise_next[0] = False
+        raise RuntimeError("noise deducted exploded")
+    return dict(_noise_deducted_return[0])
+
+
+_history_stub.async_update_noise_deducted = _fake_async_update_noise_deducted  # type: ignore[attr-defined]
+
+
+# The push of the past of that series (TASK-0056): (options, levels, now, force, lock_held) per
+# call, and the failure the next call raises.
+_noise_push_calls: list[tuple[Any, dict[str, Any], datetime, bool, bool]] = []
+_noise_push_raise_next: list[bool] = [False]
+
+
+async def _fake_async_push_noise_deducted_history(
+    hass: Any,
+    entry_options: Any,
+    levels: Any,
+    now: datetime,
+    storage: Any = None,
+    *,
+    force: bool = False,
+) -> int:
+    _storage_seen.append(("push_noise_deducted_history", storage))
+    lock_held = _lock_probe[0]() if _lock_probe[0] is not None else False
+    _noise_push_calls.append((entry_options, dict(levels), now, force, lock_held))
+    if _noise_deducted_hook[0] is not None:
+        await _noise_deducted_hook[0]("noise_push")
+    if _noise_push_raise_next[0]:
+        _noise_push_raise_next[0] = False
+        raise RuntimeError("noise push exploded")
+    return 0
+
+
+_history_stub.async_push_noise_deducted_history = _fake_async_push_noise_deducted_history  # type: ignore[attr-defined]
 _history_stub.async_read_last_recorded_means = _fake_async_read_last_recorded_means  # type: ignore[attr-defined]
 _history_stub.async_read_delta_bases = _fake_async_read_delta_bases  # type: ignore[attr-defined]
 _history_stub.async_derive_pv_delta_integrals = _fake_async_derive_pv_delta_integrals  # type: ignore[attr-defined]
@@ -1078,6 +1308,14 @@ class TestEffyCoordinatorShell:
 _EVENT = "recorder_5min_statistics_generated"
 
 
+@pytest.fixture
+def fresh_slot_job() -> Any:
+    """Fresh slot-job fakes for one test; a module takes it with ``usefixtures``."""
+    _reset_slot_job_fakes()
+    yield
+    _lock_probe[0] = None
+
+
 def _reset_slot_job_fakes() -> None:
     _storage_seen.clear()
     _storage_events.clear()
@@ -1102,10 +1340,28 @@ def _reset_slot_job_fakes() -> None:
     _rebuild_battery_calls.clear()
     _rebuild_battery_raise_next[0] = False
     _rebuild_battery_returns[0] = None
-    _lock_probe[0] = None
+    _noise_calls.clear()
+    _noise_return[0] = ({}, False)
+    _noise_raise_next[0] = False
+    _offset_slot_calls.clear()
+    _offset_slot_return[0] = []
+    _offset_slot_raise_next[0] = False
+    _loss_calls.clear()
+    _loss_rebuild_calls.clear()
+    _loss_raise_next[0] = False
+    _loss_rebuild_empty_next[0] = False
+    _loss_store.update({"data": None, "saves": [], "raise": False})
+    _noise_deducted_calls.clear()
+    _noise_deducted_return[0] = {}
+    _noise_deducted_raise_next[0] = False
+    _noise_deducted_hook[0] = None
+    _noise_push_calls.clear()
+    _noise_push_raise_next[0] = False
     _history_calls.clear()
     _history_full_calls.clear()
     _delta_skip_seen.clear()
+    _noise_seen.clear()
+    _standby_estimates_seen.clear()
     _deltas_return[0] = {}
     _delta_flow.clear()
     _delta_lock.clear()
@@ -1542,6 +1798,19 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
         assert _options_seen == [coord._entry.options]
 
     @pytest.mark.asyncio
+    async def test_the_rewrite_is_given_the_noise_levels_of_the_entry(self) -> None:
+        """ADR-030 decision 8: the hour of the share follows the noise-deducted values too."""
+        coord = self._prepare()
+        coord._entry.options["pv_noise_deduction"] = True  # the levels are frozen: no refit
+        coord._noise = _calc_mod.NoiseLearned(
+            levels={"sensor.pv": _calc_mod.NoiseLevels(17.0, 12.0)}
+        )
+        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
+        coord._on_recorder_statistics(None)
+        await self._drain(coord)
+        assert _noise_seen == [("recent", coord.noise_levels), ("hourly", coord.noise_levels)]
+
+    @pytest.mark.asyncio
     async def test_the_rewrite_comes_after_the_recent_recalculation(self) -> None:
         coord = self._prepare()
         order: list[str] = []
@@ -1849,6 +2118,12 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
         assert state.last_slot is None
         assert coord.efficiency_state is not None
         assert coord.efficiency_state.last_slot == _ts(12, 0, 10)
+
+    @pytest.mark.asyncio
+    async def test_the_efficiency_update_is_given_the_standby_estimate_just_updated(self) -> None:
+        coord = self._eff_coordinator()
+        await self._job(coord, _ts(12, 0, 10))
+        assert _standby_estimates_seen == [("update_efficiency", 12.0)]
 
     @pytest.mark.asyncio
     async def test_the_next_job_continues_from_the_state_of_the_last(self) -> None:
@@ -2942,6 +3217,11 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
 
 
 class TestTheCoordinatorOwnsOneStorage(_SlotCoordinatorBase):
+    def test_the_storage_reads_max_for_the_pv_inputs_only(self) -> None:
+        _created_storage_max_ids.clear()
+        self._coordinator()
+        assert _created_storage_max_ids == [["sensor.pv"]]  # not the grid export
+
     @pytest.mark.asyncio
     async def test_the_slot_job_hands_the_same_storage_to_everything_it_reads_with(self) -> None:
         coord = self._coordinator()
@@ -3075,6 +3355,27 @@ class TestTheDebugExportOfTheButton(_BatteryBase):
             "count": 99,
             "estimate_w": 7.0,
         }
+
+    @pytest.mark.asyncio
+    async def test_the_file_records_the_levels_and_the_standby_estimate_the_rebuilds_took(
+        self, tmp_path: Any
+    ) -> None:
+        import effy.debug_export as debug_export
+
+        coord = self._battery_coordinator()
+        coord._entry.options["debug_export"] = True
+        coord._hass.config.directory = str(tmp_path)
+        # the button relearns the levels before the run: what the file holds is what it learned
+        _noise_return[0] = ({"sensor.pv": _calc_mod.NoiseLevels(gate=5.0, offset=2.0)}, True)
+        assert coord._standby_state is not None
+        coord._standby_state = replace(coord._standby_state, estimate=3.5)
+        await coord.async_recalculate_history_and_report()
+        [path] = (tmp_path / "effy_debug").glob("effy-export-*.json")
+        inputs = debug_export.loads(path.read_bytes())["inputs"]
+        # the held estimate, not the 7.0 the rebuild then left
+        assert inputs["standby_reference"] == 3.5 == _rebuild_standby_references[-1]
+        assert inputs["noise_levels"] == _calc_mod.noise_learned_to_data(coord._noise)
+        assert inputs["noise_levels"]["levels"]["sensor.pv"]["gate"] == 5.0
 
     @pytest.mark.asyncio
     async def test_the_cache_is_cleared_before_and_dumped_with_the_lock_held(
@@ -3319,6 +3620,17 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         self._full_result()
         await coord.async_recalculate_history_and_report()
         assert _rebuild_standby_references == [1.8]
+
+    @pytest.mark.asyncio
+    async def test_the_efficiency_rebuild_is_given_the_estimate_the_standby_rebuild_keeps(
+        self,
+    ) -> None:
+        coord = self._battery_coordinator()
+        coord._standby_state = _calc_mod.DrainState(estimate=1.8, count=3)
+        _rebuild_standby_empty_next[0] = True  # the replay counts nothing: the held estimate stays
+        self._full_result()
+        await coord.async_recalculate_history_and_report()
+        assert ("rebuild_efficiency", 1.8) in _standby_estimates_seen
 
     @pytest.mark.asyncio
     async def test_a_replay_that_counts_nothing_leaves_no_estimate_without_an_earlier_one(

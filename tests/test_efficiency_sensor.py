@@ -129,6 +129,9 @@ def _load() -> tuple[ModuleType, ModuleType]:
         TOTAL = "total"
         MEASUREMENT = "measurement"
 
+    class _EntityCategory:
+        DIAGNOSTIC = "diagnostic"
+
     try:
         stub("homeassistant")
         stub("homeassistant.core", HomeAssistant=object, callback=lambda f: f)
@@ -142,7 +145,7 @@ def _load() -> tuple[ModuleType, ModuleType]:
             SensorStateClass=_StateClass,
         )
         stub("homeassistant.helpers")
-        stub("homeassistant.helpers.entity", DeviceInfo=dict)
+        stub("homeassistant.helpers.entity", DeviceInfo=dict, EntityCategory=_EntityCategory)
         stub("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
         stub(
             "homeassistant.helpers.entity_registry",
@@ -234,6 +237,31 @@ class _FakeCoordinator:
         self.soc_limits_unsubscribed = 0
         self.published: list[dict[str, Any]] = []
         self.unpublished = 0
+        self.standby_enabled = True
+        self.loss_published: Any = None
+        self.loss_subscribers: list[Callable[[Any], None]] = []
+        self.loss_unsubscribed = 0
+        self.pinned: Any = None
+        self.switch_on = False
+
+    def efficiency_reading(self, kind: str, run: Any = None) -> Any:
+        machine = run if run is not None else self.efficiency_state
+        charging = kind == "charging"
+        estimate = None if machine is None else machine.charge if charging else machine.discharge
+        path = (
+            (self.grid_import_id, self.charge_id)
+            if charging
+            else (self.discharge_id, self.grid_export_id)
+        )
+        return _calc.efficiency_reading(estimate, self.pinned, path, self.switch_on)
+
+    def subscribe_loss(self, cb: Callable[[Any], None]) -> Callable[[], None]:
+        self.loss_subscribers.append(cb)
+
+        def unsubscribe() -> None:
+            self.loss_unsubscribed += 1
+
+        return unsubscribe
 
     def register_published(self, descriptor: dict[str, Any]) -> Callable[[], None]:
         self.published.append(dict(descriptor))
@@ -434,6 +462,7 @@ class TestEntityShape:
         entity = _entity()
         entity._machine = _machine()
         assert entity.extra_state_attributes == {
+            "basis": "measured",
             "last_counted_value": 94.3,
             "last_counted_end": "2026-01-11T03:00:00+00:00",
             "counted_kwh": 12.346,
@@ -672,6 +701,8 @@ class TestBatteryAndRoundtripSensors:
         entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
         assert entity.extra_state_attributes == {
             "last_counted_value": 75.3,
+            "charge_basis": "measured",
+            "discharge_basis": "measured",
             "first_processed_slot": "2026-01-10T05:00:00+00:00",
             "last_processed_slot": "2026-01-11T05:00:00+00:00",
         }
@@ -781,6 +812,106 @@ class TestBatteryAndRoundtripSensors:
         await entity.async_will_remove_from_hass()
         assert coordinator.unsubscribed == 1 and coordinator.battery_unsubscribed == 1
         assert coordinator.standby_unsubscribed == 1 and coordinator.unpublished == 1
+
+
+def _pinned(charge: float = 0.9, discharge: float = 0.96) -> Any:
+    """A stage 1 fit of the loss fit with the factors of the four counters; the product of the
+    grid import and the charge is ``charge``, that of the discharge and the export ``discharge``."""
+    return _calc.LossFit(
+        parameters={
+            "a:sensor.grid_in": charge,
+            "a:sensor.charge": 1.0,
+            "a:sensor.discharge": discharge / 0.98,
+            "a:sensor.grid_out": 0.98,
+        },
+        at_bound=frozenset(),
+        residual=0.0,
+        slots={
+            "sensor.grid_in": 400,
+            "sensor.charge": 380,
+            "sensor.discharge": 300,
+            "sensor.grid_out": 310,
+        },
+        stages={},
+    )
+
+
+class TestChargeAndDischargeBasis:
+    @staticmethod
+    def _coordinator(switch_on: bool, pinned: Any = None) -> _FakeCoordinator:
+        coordinator = _FakeCoordinator()
+        coordinator.switch_on = switch_on
+        coordinator.pinned = _pinned() if pinned is None else pinned
+        coordinator.efficiency_state = _machine()
+        return coordinator
+
+    def test_with_the_switch_off_the_sensors_show_the_pure_run_measurement(self) -> None:
+        coordinator = self._coordinator(False)
+        charge = _entity("charging", coordinator)
+        charge._machine = coordinator.efficiency_state
+        assert charge.native_value == 95.1
+        attributes = charge.extra_state_attributes
+        assert attributes["basis"] == "measured" and "loss_factors" not in attributes
+
+    def test_with_the_switch_on_the_sensors_show_the_product_of_the_pinned_factors(self) -> None:
+        coordinator = self._coordinator(True)
+        charge, discharge = _entity("charging", coordinator), _entity("discharging", coordinator)
+        charge._machine = discharge._machine = coordinator.efficiency_state
+        assert charge.native_value == 90.0 and discharge.native_value == 96.0
+        attributes = charge.extra_state_attributes
+        assert attributes["basis"] == "loss_fit"
+        assert attributes["measured_value"] == 95.1  # the pure-run estimate, for comparison
+        assert attributes["loss_factors"] == {"sensor.grid_in": 0.9, "sensor.charge": 1.0}
+        assert attributes["loss_fit_slots"] == 380
+        assert attributes["counted_runs"] == 4  # the provenance of the measurement stays
+        assert discharge.extra_state_attributes["loss_factors"] == {
+            "sensor.discharge": 0.9796,
+            "sensor.grid_out": 0.98,
+        }
+
+    def test_with_the_switch_on_and_no_stage_one_fit_the_sensor_shows_the_measurement(self) -> None:
+        coordinator = self._coordinator(True)
+        coordinator.pinned = _calc.LossFit({"a:other": 0.9}, frozenset(), 0.0, {"other": 5})
+        charge = _entity("charging", coordinator)
+        charge._machine = coordinator.efficiency_state
+        assert charge.native_value == 95.1
+        assert charge.extra_state_attributes["basis"] == "measured"
+
+    def test_the_loss_fit_makes_the_sensor_available_before_a_pure_run_was_measured(self) -> None:
+        coordinator = self._coordinator(True)
+        coordinator.efficiency_state = _machine(charge=None)
+        charge = _entity("charging", coordinator)
+        charge._machine = coordinator.efficiency_state
+        assert charge.available and charge.native_value == 90.0
+        assert charge.extra_state_attributes["measured_value"] is None
+        coordinator.switch_on = False
+        assert charge.available is False
+
+    def test_the_sensor_without_a_standby_estimate_stays_unavailable_on_either_basis(self) -> None:
+        coordinator = self._coordinator(True)
+        coordinator.standby_state = _calc.DrainState(estimate=None)
+        charge = _entity("charging", coordinator)
+        charge._machine = coordinator.efficiency_state
+        assert charge.available is False
+
+    def test_roundtrip_takes_the_loss_fit_charge_and_discharge_with_the_switch_on(self) -> None:
+        coordinator = self._coordinator(True)
+        coordinator.battery_state = _battery()
+        entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
+        assert entity.native_value == round(90.0 * 90.0 * 96.0 / 10000.0, 1)  # 77.8
+        attributes = entity.extra_state_attributes
+        assert (attributes["charge_basis"], attributes["discharge_basis"]) == (
+            "loss_fit",
+            "loss_fit",
+        )
+
+    def test_roundtrip_keeps_the_measured_values_with_the_switch_off(self) -> None:
+        coordinator = self._coordinator(False)
+        coordinator.battery_state = _battery()
+        entity = _sensor.EffyRoundtripEfficiencySensor(object(), _Entry(), coordinator)
+        assert entity.native_value == 75.3
+        assert entity.extra_state_attributes["charge_basis"] == "measured"
+        assert entity.extra_state_attributes["discharge_basis"] == "measured"
 
 
 def _created(coordinator: _FakeCoordinator) -> list[str]:
@@ -966,3 +1097,64 @@ class TestBatteryCapacitySensor:
         assert entity.native_value == 5.0 and writes == [1]
         coordinator.soc_limit_subscribers[0]()
         assert writes == [1, 1]
+
+
+class TestLossFitSensor:
+    """TASK-0062 (ADR-030 decision 5): the loss fit diagnostic sensor."""
+
+    PUBLISHED = _calc.LossPublished(3, {"fitted_on": "2026-12-16", "inputs": {}, "outputs": {}})
+
+    def test_it_is_a_diagnostic_measurement_unavailable_before_the_first_publication(self) -> None:
+        entity = _sensor.EffyLossFitSensor(object(), _Entry(), _FakeCoordinator())
+        assert entity.entity_id == "sensor.effy_loss_fit"
+        assert entity.unique_id == "entry1_loss_fit"
+        assert entity._attr_translation_key == "loss_fit"
+        assert entity._attr_entity_category == "diagnostic"
+        assert entity._attr_state_class == "measurement"
+        assert entity.available is False and entity.native_value is None
+        assert entity.extra_state_attributes is None
+
+    def test_its_entity_id_is_fixed_and_it_belongs_to_the_effy_device(self) -> None:
+        entry = _Entry()
+        entity = _sensor.EffyLossFitSensor(object(), entry, _FakeCoordinator())
+        entity.entity_id = "sensor.something_else"  # a rename by the registry changes nothing
+        assert entity.entity_id == "sensor.effy_loss_fit"
+        assert entity.device_info == _sensor._device_info(entry)
+
+    @pytest.mark.asyncio
+    async def test_its_state_is_the_number_of_elements_and_its_attributes_are_the_fit(self) -> None:
+        coordinator = _FakeCoordinator()
+        coordinator.loss_published = self.PUBLISHED
+        entity = _sensor.EffyLossFitSensor(object(), _Entry(), coordinator)
+        await entity.async_added_to_hass()  # takes what was published before it was added
+        assert entity.available and entity.native_value == 3
+        assert entity.extra_state_attributes == self.PUBLISHED.attributes
+        assert entity.extra_state_attributes is not self.PUBLISHED.attributes
+
+    @pytest.mark.asyncio
+    async def test_it_subscribes_publishes_its_descriptor_and_cleans_up(self) -> None:
+        coordinator = _FakeCoordinator()
+        entity = _sensor.EffyLossFitSensor(object(), _Entry(), coordinator)
+        writes: list[int] = []
+        entity.async_write_ha_state = lambda: writes.append(1)
+        await entity.async_added_to_hass()
+        descriptor = coordinator.published[0]
+        assert descriptor["entity_id"] == "sensor.effy_loss_fit"
+        assert descriptor["series"] == "loss" and descriptor["quantity"] == "count"
+        assert descriptor["function"] == "loss_fit" and descriptor["scope"] == "system"
+        assert descriptor["aggregations"] == ["mean", "min", "max"]
+        coordinator.loss_subscribers[0](self.PUBLISHED)
+        assert entity.native_value == 3 and writes == [1]
+        await entity.async_will_remove_from_hass()
+        await entity.async_will_remove_from_hass()  # twice is harmless
+        assert coordinator.loss_unsubscribed == 1 and coordinator.unpublished == 1
+
+    def test_it_exists_only_with_a_bms_input_and_is_removed_otherwise(self) -> None:
+        _registry[0] = _Registry({})
+        entities = _sensor._loss_fit_entities(object(), _Entry(), _FakeCoordinator())
+        assert [e.entity_id for e in entities] == ["sensor.effy_loss_fit"]
+        _registry[0] = _Registry({("sensor", "effy", "entry1_loss_fit"): "sensor.effy_loss_fit"})
+        gone = _FakeCoordinator()
+        gone.standby_enabled = False
+        assert _sensor._loss_fit_entities(object(), _Entry(), gone) == []
+        assert _registry[0].removed == ["sensor.effy_loss_fit"]
