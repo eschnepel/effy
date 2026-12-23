@@ -495,38 +495,51 @@ class TestTheFitOfEveryDay:
 
 class TestUnitsOfTheInputs:
     """The levels are learned and deducted in the unit of the input, like the live path, and
-    taken to W for the fit afterwards."""
+    taken to W for the fit afterwards; the gate is binned in W for any unit."""
 
     @staticmethod
     def _kilowatts(slots: list[Any]) -> list[Any]:
-        return [replace(s, pv_scale=dict.fromkeys(s.pv_means, 1000.0)) for s in slots]
+        return [
+            replace(
+                s,
+                pv_means={pv: value / 1000.0 for pv, value in s.pv_means.items()},
+                pv_maxima={pv: value / 1000.0 for pv, value in s.pv_maxima.items()},
+                pv_scale=dict.fromkeys(s.pv_means, 1000.0),
+            )
+            for s in slots
+        ]
 
-    def test_the_levels_are_the_levels_of_the_native_readings_whatever_the_scale(self) -> None:
+    def test_a_kilowatt_input_has_the_levels_of_the_same_readings_in_watts(self) -> None:
         slots = _site(12)
         native = offset_scorer(slots).levels(20)
         scaled = offset_scorer(self._kilowatts(slots)).levels(20)
-        assert native == scaled
         for pv, levels in native.items():
             pairs = [
                 (s.pv_maxima[pv], s.pv_means[pv])
                 for s in slots
                 if s.silent and s.pv_maxima.get(pv, 0.0) > 0.0
             ]
-            expected = _calculation.noise_levels(pairs, 20)
-            assert levels == expected and levels is not None
+            assert levels == _calculation.noise_levels(pairs, 20) and levels is not None
+            kilowatts = scaled[pv]
+            assert kilowatts.gate == levels.gate / 1000.0
+            assert kilowatts.offset == pytest.approx(levels.offset / 1000.0)
+            expected = _calculation.noise_levels(
+                [(maximum / 1000.0, mean / 1000.0) for maximum, mean in pairs], 20, 1000.0
+            )
+            assert kilowatts == expected
 
-    def test_a_scale_takes_the_deducted_reading_to_w_for_the_fit_and_nothing_else(self) -> None:
-        # a string in kW: noise of 0.2 kW (ceiling 0.4 kW, so the gate is 1 kW), real flow of 2 to
-        # 4 kW, and a charge in W that is exactly what the fit explains with the reading in W
+    def test_a_scale_takes_the_deducted_reading_to_w_for_the_fit_and_the_gate(self) -> None:
+        # a string in kW: noise of 0.02 kW (ceiling 0.04 kW), real flow of 2 to 4 kW, and a
+        # charge in W that is exactly what the fit explains with the reading in W
         def slots(scale: dict[str, float]) -> list[Any]:
             return [
                 OffsetScoreSlot(
                     T0 + timedelta(days=day) + k * SLOT,
                     k < 10,
                     {},
-                    {"pv": 0.2 if k < 10 else 2.0 + 0.1 * k},
-                    {"pv": 0.4 if k < 10 else 5.0},
-                    {} if k < 10 else {"c": (2.0 + 0.1 * k - 0.2) * 1000.0 - 2.0},
+                    {"pv": 0.02 if k < 10 else 2.0 + 0.1 * k},
+                    {"pv": 0.04 if k < 10 else 5.0},
+                    {} if k < 10 else {"c": (2.0 + 0.1 * k - 0.02) * 1000.0 - 2.0},
                     2.0,
                     scale,
                 )
@@ -535,12 +548,11 @@ class TestUnitsOfTheInputs:
             ]
 
         scaled = offset_scorer(slots({"pv": 1000.0}))
-        assert scaled.levels(20)["pv"] == _calculation.NoiseLevels(1.0, 0.2)
+        assert scaled.levels(20)["pv"] == _calculation.NoiseLevels(0.04, 0.02)
         first = scaled.day_scores(20)[0]
         # the 10 noise-only slots keep the standby (4 W²) each, the 10 real ones are explained
         assert first.slots == 20 and first.score == pytest.approx(10 * 4.0, abs=1e-3)
         assert offset_scorer(slots({})).day_scores(20)[0].score > 1e6  # in kW the fit cannot
-        assert offset_scorer(slots({})).levels(20) == scaled.levels(20)  # same levels
 
 
 class TestVariants:

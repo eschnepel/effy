@@ -226,6 +226,7 @@ from .calculation import (
     integral_rows,
     interpolate_slot_gaps,
     loss_feed,
+    loss_prune,
     noise_deducted,
     noise_deducted_slot_means,
     noise_input_slots,
@@ -3672,8 +3673,12 @@ async def async_learn_noise_levels(
     )
     rows = await storage.statistics(pv_ids, start, end)
     d = noise_offset_percentile(entry_options)
+    scales = await async_read_pv_scales(hass, entry_options, storage=storage)
     levels = {
-        pv_id: noise_levels(noise_input_slots(silent, rows.get(pv_id, [])), d) for pv_id in pv_ids
+        pv_id: noise_levels(
+            noise_input_slots(silent, rows.get(pv_id, [])), d, scales.get(pv_id, 1.0)
+        )
+        for pv_id in pv_ids
     }
     earliest = min((row["start"] for pv_rows in rows.values() for row in pv_rows), default=None)
     return levels, noise_window_complete(earliest, start)
@@ -4038,7 +4043,9 @@ async def async_update_loss(
         inputs = {eid: pv_known.get(eid, 0.0) for eid in pv_ids}
         inputs.update(bms_inputs)
         slots.append(LossSlot(slot, inputs, outputs, standby_w, frozenset(pv_ids)))
-    return loss_feed(state, slots)
+    history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
+    # one day more: a window of N days starts and ends within a day
+    return loss_prune(loss_feed(state, slots), history_days + 1)
 
 
 async def async_read_pv_scales(

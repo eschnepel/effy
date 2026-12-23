@@ -241,10 +241,13 @@ nothing more is read. While the switch is off and the recorder holds fewer days
 than the history days, the daily refit of the noise levels is followed by the
 same write for the whole available window, so the series stays consistent with
 the current levels; with the switch on the levels are frozen and nothing is
-written again. Only this series is written: stored effective rows, the Loss, the
-PV share and every other series stay as they are and change only on Re-calculate
-History. Before the recorder's retention there is nothing to read, and the
-smoothed series stand.
+written again until **Re-calculate History** learns them anew. A PV input that
+has no levels yet (the switch set on at setup, an added or renamed input) is
+learned once a day until it has them, whatever the switch says and even after
+the window is full; the levels of the other inputs do not change. Only this
+series is written: stored effective rows, the Loss, the PV share and every other
+series stay as they are and change only on Re-calculate History. Before the
+recorder's retention there is nothing to read, and the smoothed series stand.
 
 ### PV share now
 
@@ -875,9 +878,9 @@ cannot be split by stage).
 The state is the number of elements (inputs and outputs) with a fit; the sensor
 is unavailable until the first fit. The attributes are `fitted_on` (the date the
 intervals were drawn for), `stage_1_slots` and `stage_2_slots` (the slots of
-each stage), `stage_2_pinned` (the counters stage 2 held at their stage 1
-values), `inputs` and `outputs`, each keyed by the entity ID of the source
-sensor:
+each stage in the days the intervals are drawn from, at most the history days
+plus one), `stage_2_pinned` (the counters stage 2 held at their stage 1 values),
+`inputs` and `outputs`, each keyed by the entity ID of the source sensor:
 
 - per input: `a`, `c` (not for a PV string), `slots` (the slots of its stage it
   rests on), `stage` (1: fitted without PV and pinned; 2: a PV string, or a

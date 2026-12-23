@@ -237,9 +237,10 @@ the loss is distributed (`effy_*_power`).
 **Smoothed series**: A power-family input with short gaps bridged by
 interpolation (`effy_*_smoothed`). _Avoid_: Smoothing (for redistribution)
 
-**Noise level gate**: Per PV input, the most frequent value (the modal 1 W bin)
-of the maxima of its raw readings per silent slot in which the input is awake,
-heating bursts excluded. A reading at or below it counts as 0.
+**Noise level gate**: Per PV input, the most frequent value (the modal 1 W bin,
+1 W whatever the unit of the sensor) of the maxima of its raw readings per
+silent slot in which the input is awake, heating bursts excluded. A reading at
+or below it counts as 0.
 
 **Noise level offset**: Per PV input, a percentile (a setting, default 20) of
 the means of its raw readings per slot, over the same slots as the noise level

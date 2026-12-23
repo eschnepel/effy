@@ -923,3 +923,27 @@ migrated; the fitted offset is a recommendation and replaces nothing; the offset
 range is 0 to the gate; the efficiency excludes `c` and the standby; the
 measurement is the fallback of the switch-on efficiency; the scorer of decision
 6 keeps its `c`.
+
+## Amendment 2026-12-23 (branch review)
+
+The review of the branch against its base found three defects (TASK-0067).
+
+- **The 1 W bins are 1 W for any sensor** (decisions 2 and 6). The histogram
+  binned the maxima in the unit of the sensor, so a kW sensor got bins of 1 kW,
+  a gate of 1 kW, and every reading up to it counted as 0. The maxima are now
+  binned in W; the gate, the offset and the deduction stay in the unit of the
+  sensor. Levels already saved for a kW sensor are not converted: **Re-calculate
+  History** learns them again.
+- **An input without levels is learned even when the levels are frozen**
+  (decision 3). With the switch on at setup no level was ever learned, and an
+  input added or renamed after the window was full got none. The daily discovery
+  now also runs while a PV input has no levels, and adds those alone: the frozen
+  levels of the other inputs do not change. Levels learned this way freeze at
+  once with the switch on.
+- **The sums per day are bounded** (decision 5). The loss fit state kept one
+  entry per day since its last rebuild. Each stage now keeps at most its newest
+  history days plus one; the accumulated sums keep every slot, so the fitted
+  values do not change, only the intervals are bootstrapped over fewer days.
+  `stage_1_slots` and `stage_2_slots` count the slots of those days. Days are
+  counted per stage, so a stage that got no slot for a while keeps its
+  intervals.

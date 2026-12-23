@@ -326,6 +326,25 @@ class TestRestartAndCatchUp:
         assert storage.written_calls == []
 
 
+class TestOnlyTheNewestDaysAreKept:
+    async def test_each_stage_keeps_its_newest_days_and_the_sums_keep_every_slot(self) -> None:
+        before = [
+            _slot(start)
+            for day in range(10, 0, -1)
+            for start in _span(FIRST - timedelta(days=day), FIRST - timedelta(days=day, hours=-1))
+        ]
+        held = _calc.loss_feed(_calc.LossState(), before)
+        assert len(held.days) == len(held.pv_days) == 10
+        state = await _update(_storage(), held)
+        full = _calc.loss_feed(held, [_slot(start) for start in _span(FIRST, SETTLED)])
+        # two history days: three calendar days of each stage
+        assert [d.date for d in state.days] == ["2026-12-14", "2026-12-15", "2026-12-16"]
+        assert [d.date for d in state.pv_days] == [d.date for d in state.days]
+        assert state.gram == pytest.approx(full.gram) and state.counts == full.counts
+        assert state.pv_gram == pytest.approx(full.pv_gram)
+        assert _calc.loss_prune(state, 3) is state
+
+
 class TestRebuild:
     async def test_the_rebuild_replays_from_empty_over_the_history_window(self) -> None:
         storage = _storage()

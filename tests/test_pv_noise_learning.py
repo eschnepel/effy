@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -96,7 +97,30 @@ class TestRefitDue:
 
     def test_the_switch_on_freezes_the_levels_at_any_fill_level(self) -> None:
         assert _calc.noise_refit_due(self.LEARNED, True, TODAY) is False
-        assert _calc.noise_refit_due(NoiseLearned(), True, TODAY) is False
+        assert _calc.noise_refit_due(self.LEARNED, True, TODAY, ["sensor.pv"]) is False
+
+    @pytest.mark.parametrize("switch_on", [False, True])
+    def test_an_input_without_levels_is_due_once_a_day_even_when_frozen(
+        self, switch_on: bool
+    ) -> None:
+        full = replace(self.LEARNED, complete=True)
+        assert _calc.noise_refit_due(NoiseLearned(), switch_on, TODAY, ["sensor.pv"]) is True
+        assert _calc.noise_refit_due(full, switch_on, TODAY, ["sensor.pv", "sensor.new"]) is True
+        tried = replace(full, discovered=TODAY)
+        assert _calc.noise_refit_due(tried, switch_on, TODAY, ["sensor.new"]) is False
+
+
+class TestKilowattInput:
+    def test_the_gate_of_a_kilowatt_input_is_binned_in_watts(self) -> None:
+        levels = _calc.noise_levels([(0.016, 0.009)] * 3, scale=1000.0)
+        assert levels == NoiseLevels(0.016, 0.009)
+        assert levels.histogram[16] == 3
+        assert _calc.noise_deducted(0.016, levels) == 0.0
+        assert _calc.noise_deducted(0.8, levels) == pytest.approx(0.791)
+
+    def test_a_scaled_maximum_on_a_bin_edge_stays_in_its_bin(self) -> None:
+        # 0.057 * 1000 is 57.00000000000001
+        assert _calc.noise_levels([(0.057, 0.03)], scale=1000.0).gate == 0.057
 
 
 class TestStoredData:

@@ -120,6 +120,7 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Any
@@ -170,6 +171,7 @@ from .calculation import (
     OffsetScoreSlot,
     noise_learned_from_data,
     noise_learned_to_data,
+    noise_levels_frozen,
     noise_refit_due,
 )
 from .const import (
@@ -1798,24 +1800,31 @@ class EffyCoordinator:
         """The daily refit of the noise levels (ADR-030 decision 3, TASK-0054).
 
         Called with the recalculation lock held, last of the machines. Does nothing without a PV
-        input, with the switch on (the levels are frozen until Re-calculate History), once the
-        window reached the history days (the levels stay), or when today's discovery is made.
-        It writes only the entry's data: nothing Effy computes while the switch is off.
+        input or when today's discovery is made. With the switch on (the levels are frozen until
+        Re-calculate History) or once the window reached the history days (the levels stay) it
+        runs only while a PV input has no levels, and adds those alone. It writes only the
+        entry's data: nothing Effy computes while the switch is off.
         """
         if not self._pv_input_ids:
             return
         today = now.astimezone(_local_tz(self._hass)).date()
-        if not noise_refit_due(self._noise, pv_noise_deduction_on(self._entry.options), today):
+        switch_on = pv_noise_deduction_on(self._entry.options)
+        if not noise_refit_due(self._noise, switch_on, today, self._pv_input_ids):
             return
-        await self.async_learn_noise_levels(now, today)
+        await self.async_learn_noise_levels(
+            now, today, keep_held=noise_levels_frozen(self._noise, switch_on)
+        )
 
-    async def async_learn_noise_levels(self, now: datetime, today: date | None = None) -> bool:
+    async def async_learn_noise_levels(
+        self, now: datetime, today: date | None = None, *, keep_held: bool = False
+    ) -> bool:
         """Learn the noise levels from the recorder now and keep them in the entry's data.
 
         The caller holds the recalculation lock. Whatever the switch says: the daily refit calls
-        it only when due, and Re-calculate History (TASK-0059) is the one other caller. A failure
-        is logged and never fails the slot job (ADR-000 §8): the levels stay as they were and
-        the next job tries again. Returns whether it succeeded.
+        it only when due, and Re-calculate History (TASK-0059) is the one other caller. With
+        ``keep_held`` the levels held (frozen) stay, and only an input without levels gets the
+        learned ones. A failure is logged and never fails the slot job (ADR-000 §8): the levels
+        stay as they were and the next job tries again. Returns whether it succeeded.
         """
         if today is None:
             today = now.astimezone(_local_tz(self._hass)).date()
@@ -1837,10 +1846,20 @@ class EffyCoordinator:
             discovered=today,
             complete=complete,
         )
+        changed = True
+        if keep_held:
+            held = self._noise.levels
+            learned = replace(
+                learned,
+                levels={**learned.levels, **held},
+                complete=self._noise.complete,
+            )
+            changed = learned.levels != held
         self._noise = learned
-        self._loss_publish_due = True
-        self._offset_scores_due = True
-        self._noise_history_due = self._noise_history_force = True
+        if changed:
+            self._loss_publish_due = True
+            self._offset_scores_due = True
+            self._noise_history_due = self._noise_history_force = True
         try:
             self._hass.config_entries.async_update_entry(
                 self._entry,

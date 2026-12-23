@@ -206,6 +206,10 @@ class TestUnits:
         the same sensor: in its own unit, kW or W alike."""
         storage = _with_maxima(_storage())
         storage.units[PV] = unit
+        if unit == "kW":  # the same readings, as a kW sensor reports them
+            for start, (row, visible) in list(storage.rows[PV].items()):
+                scaled = {**row, "mean": row["mean"] / 1000.0, "max": row["max"] / 1000.0}
+                storage.rows[PV][start] = (scaled, visible)
         options = {**OPTIONS, "noise_offset_percentile": percentile}
         slots = await _read(storage, options)
         learned, _complete = await _history.async_learn_noise_levels(

@@ -169,12 +169,32 @@ class TestFullWindowAndFreeze:
         assert coord.noise_levels == LEVELS
         assert coord._hass.config_entries.updates == []
 
-    async def test_with_the_switch_on_and_no_levels_there_are_none_until_the_recalculation(
-        self,
-    ) -> None:
-        coord = _coordinator(switch=True)
+    async def test_with_the_switch_on_and_no_levels_they_are_learned_once(self) -> None:
+        coord = _coordinator(switch=True)  # a fresh install with the switch set up as on
+        _noise_return[0] = (dict(LEVELS), False)
         await _job(coord)
-        assert _noise_calls == [] and coord.noise_levels == {}
+        assert coord.noise_levels == LEVELS
+        assert coord.noise_discovered == date(2026, 12, 16)
+        for day in range(1, 3):
+            await _job(coord, NOW + timedelta(days=day))
+        assert len(_noise_calls) == 1
+
+    @pytest.mark.parametrize(("switch", "complete"), [(True, False), (False, True)])
+    async def test_a_new_input_is_learned_and_the_frozen_levels_stay(
+        self, switch: bool, complete: bool
+    ) -> None:
+        held = {PV_A: {"gate": 17.0, "offset": 12.5}}
+        coord = _coordinator({KEY: {**STORED, "complete": complete, "levels": held}}, switch=switch)
+        _noise_return[0] = ({PV_A: NoiseLevels(1.0, 0.5), PV_B: None}, not complete)
+        await _job(coord)  # nothing to read for the new input yet
+        assert coord.noise_levels == {PV_A: LEVELS[PV_A]}
+        assert coord.noise_discovered == date(2026, 12, 16)
+        await _job(coord, NOW + timedelta(hours=1))
+        assert len(_noise_calls) == 1
+        _noise_return[0] = ({PV_A: NoiseLevels(1.0, 0.5), PV_B: LEVELS[PV_B]}, not complete)
+        await _job(coord, NOW + timedelta(days=1))
+        assert coord.noise_levels == LEVELS
+        assert _stored(coord)["complete"] is complete
 
     async def test_the_switch_turned_on_between_two_days_freezes_the_levels_of_the_first(
         self,

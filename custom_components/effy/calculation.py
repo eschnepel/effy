@@ -1563,7 +1563,8 @@ def noise_histogram(maxima: Iterable[float]) -> tuple[int, ...]:
     and the last index the maxima above ``NOISE_HISTOGRAM_MAX_W``."""
     counts = [0] * (NOISE_HISTOGRAM_MAX_W + 2)
     for value in maxima:
-        index = min(max(math.ceil(value), 0), NOISE_HISTOGRAM_MAX_W + 1)
+        # rounded first: 0.057 kW is 57.00000000000001 W, not the 58 W bin
+        index = min(max(math.ceil(round(value, 6)), 0), NOISE_HISTOGRAM_MAX_W + 1)
         counts[index] += 1
     return tuple(counts)
 
@@ -1597,20 +1598,23 @@ def percentile_of_sorted(ordered: Sequence[float] | NDArray[np.float64], d: floa
 
 
 def noise_levels(
-    slots: Iterable[tuple[float, float]], d: float = NOISE_DEFAULT_PERCENTILE
+    slots: Iterable[tuple[float, float]], d: float = NOISE_DEFAULT_PERCENTILE, scale: float = 1.0
 ) -> NoiseLevels | None:
     """The noise levels of one PV input from its silent slots, heating bursts already
     excluded by the caller: ``(maximum, mean)`` of its raw readings per slot. A slot with a
     maximum of 0 or less is a slot where the string is asleep and does not count. The gate is
     read from the histogram of the maxima, the offset is the ``d``-th percentile of the means.
-    ``None`` when no awake slot is left: there is no minimum number of readings."""
+    ``None`` when no awake slot is left: there is no minimum number of readings.
+
+    The readings and the levels are in the unit of the sensor, the histogram in W: ``scale`` is
+    the W per unit (1000 for a kW sensor), so that the gate's bin is 1 W wide for any sensor."""
     awake = [(maximum, mean) for maximum, mean in slots if maximum > 0.0]
-    histogram = noise_histogram(maximum for maximum, _mean in awake)
+    histogram = noise_histogram(maximum * scale for maximum, _mean in awake)
     gate = noise_gate(histogram)
     offset = percentile([mean for _maximum, mean in awake], d)
     if gate is None or offset is None:
         return None
-    return NoiseLevels(gate, offset, histogram)
+    return NoiseLevels(gate / scale, offset, histogram)
 
 
 def noise_deducted(reading: float, levels: NoiseLevels | None) -> float:
@@ -1702,10 +1706,22 @@ def noise_window_complete(earliest: datetime | None, window_start: datetime) -> 
     return earliest is not None and earliest <= window_start + NOISE_WINDOW_TOLERANCE
 
 
-def noise_refit_due(learned: NoiseLearned, switch_on: bool, today: date) -> bool:
-    """Whether the daily refit runs now: the switch is off, the last discovery did not find the
-    window full and none was made today. With the switch on the levels are frozen."""
-    return not switch_on and not learned.complete and learned.discovered != today
+def noise_levels_frozen(learned: NoiseLearned, switch_on: bool) -> bool:
+    """Whether the daily refit leaves the levels held alone: the switch is on, or the last
+    discovery found the window full."""
+    return switch_on or learned.complete
+
+
+def noise_refit_due(
+    learned: NoiseLearned, switch_on: bool, today: date, pv_inputs: Collection[str] = ()
+) -> bool:
+    """Whether a discovery runs now: none was made today, and either the levels are not frozen
+    or one of ``pv_inputs`` has none yet (a fresh install with the switch on, an added or a
+    renamed input). Frozen levels stay as they are; only the missing ones are added."""
+    if learned.discovered == today:
+        return False
+    missing = any(pv not in learned.levels for pv in pv_inputs)
+    return missing or not noise_levels_frozen(learned, switch_on)
 
 
 def noise_learned_to_data(learned: NoiseLearned) -> dict[str, Any]:
@@ -2503,7 +2519,6 @@ def loss_step(state: LossState, slot: LossSlot) -> LossState:
     row = _loss_columns(slot)
     if not any(column.startswith("a:") for column in row):
         return replace(state, last_slot=slot.start)
-        return replace(state, last_slot=slot.start)
     if slot.pv_contribution:
         stage = _loss_stage_add(_loss_stage_two(state), state.decay, slot, row)
         return replace(
@@ -2573,6 +2588,17 @@ def loss_feed(state: LossState, slots: Iterable[LossSlot]) -> LossState:
     for slot in slots:
         state = loss_step(state, slot)
     return state
+
+
+def loss_prune(state: LossState, max_days: int) -> LossState:
+    """``state`` with the sums per day of at most the newest ``max_days`` days of each stage, so
+    that the saved state does not grow without end; only the intervals read them, the
+    accumulated sums keep every slot. Days are counted per stage, not by the calendar: a
+    stage that got no slot for a while keeps its days."""
+    keep = max(max_days, 1)
+    if len(state.days) <= keep and len(state.pv_days) <= keep:
+        return state
+    return replace(state, days=state.days[-keep:], pv_days=state.pv_days[-keep:])
 
 
 def _loss_system(
@@ -3569,15 +3595,17 @@ class OffsetScorer:
             counts = np.zeros(NOISE_HISTOGRAM_MAX_W + 2, dtype=np.int64)
             gates: list[float | None] = []
             means: list[NDArray[np.float64]] = []
+            scale = self._scale[pv]
             for day in range(days):
                 gates.append(noise_gate(counts.tolist()))
                 rows = slice(int(self._first[day]), int(self._first[day + 1]))
                 awake = silent[rows] & (peak[pv][rows] > 0.0)
-                bins = np.minimum(np.ceil(peak[pv][rows][awake]), NOISE_HISTOGRAM_MAX_W + 1)
+                peak_w = np.round(peak[pv][rows][awake] * scale, 6)
+                bins = np.minimum(np.ceil(peak_w), NOISE_HISTOGRAM_MAX_W + 1)
                 counts += np.bincount(bins.astype(np.int64), minlength=NOISE_HISTOGRAM_MAX_W + 2)
                 means.append(self._mean[pv][rows][awake])
             gates.append(noise_gate(counts.tolist()))
-            self._gates[pv] = gates
+            self._gates[pv] = [None if gate is None else gate / scale for gate in gates]
             self._awake_means[pv] = means
 
     def _walk(
