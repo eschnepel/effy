@@ -418,7 +418,8 @@ the statistic. `standby_plausible` (`calculation.py`) is the rule;
 coordinator hands the efficiency update, the efficiency rebuild (the estimate
 the standby rebuild keeps) and, through the standby state, the loss fit the
 estimate it holds. The scoring of the offset percentile (ADR-030 decision 6)
-reads its own standby with its own reference and is not changed.
+reads its slots through the same function as the loss fit (`_read_fit_slots`,
+`history.py`), judged against the same estimate.
 
 **Consequences:**
 
@@ -433,8 +434,7 @@ reads its own standby with its own reference and is not changed.
   consequence); until the estimate is reset the slots recorded at the old level
   do not count in the efficiency and the loss fit. After a reset the statistic
   follows the new estimate.
-- The past of the standby statistic is still not repaired. Rewriting it from the
-  replayed machine would need a per-slot series of the estimate the machine does
-  not keep; it is an open question of TASK-0066.
+- The past of the standby statistic is not repaired. Only the current value of
+  the standby sensor is used, so the maintainer accepts its past as it is.
 
-**Decided by:** Lead Agent, pending the maintainer (TASK-0066, Gate 2)
+**Decided by:** Lead Agent, approved by the maintainer (TASK-0066, Gate 2)

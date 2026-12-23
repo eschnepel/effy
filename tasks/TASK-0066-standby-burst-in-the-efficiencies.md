@@ -1,14 +1,14 @@
 # Task: Discharge efficiency above 100 %: a recorded standby the machine could not hold
 
 - **Status:** done (2026-12-21, Lead Agent; the rule of ADR-018 Amendment
-  2026-12-21 awaits the maintainer's review)
+  2026-12-21 approved by the maintainer on 2026-12-23)
 - **Capability:** CAP-16
 - **Related ADRs:** \[ADR-018 (Amendment 2026-12-08, Amendment 2026-12-21),
   ADR-023 (decisions 5 and 7), ADR-030 (decision 5, Amendment 2026-12-21)\]
 - **Dependencies:** [TASK-0065-two-stage-loss-fit-and-efficiencies]
 - **Gate:** requested by the maintainer on 2026-12-21 (find where a discharge
-  efficiency of 100.7 % comes from); the rule in ADR-018 Amendment 2026-12-21 is
-  the Lead Agent's and awaits Gate 2.
+  efficiency came from); the rule in ADR-018 Amendment 2026-12-21 passed Gate 2
+  on 2026-12-23.
 
 ## Goal
 
@@ -123,24 +123,24 @@ The charge efficiency was inflated by the same burst by 3.5 points (96.5 to 93.0
 
 ## Decisions of the human
 
-- Pending: the rule of ADR-018 Amendment 2026-12-21 (a recorded standby outside
-  the 50 % band of the held estimate is unknown for the efficiency and the loss
-  fit). Alternatives the Lead Agent weighed and did not take: capping the
-  standby at the slot's loss (input less output; it changes the healthy slots by
-  0.3 point and hides the error that ADR-023 decision 7 wants shown), dropping
-  slots whose export exceeds their discharge (a selection by the ratio), and
-  flagging a `loss_fit` reading that sits at its bound (it would flag the
-  symptom).
+- Approved by the maintainer (2026-12-23): the rule of ADR-018 Amendment
+  2026-12-21 (a recorded standby outside the 50 % band of the held estimate is
+  unknown for the efficiency and the loss fit). Alternatives the Lead Agent
+  weighed and did not take: capping the standby at the slot's loss (input less
+  output; it changes the healthy slots by 0.3 point and hides the error that
+  ADR-023 decision 7 wants shown), dropping slots whose export exceeds their
+  discharge (a selection by the ratio), and flagging a `loss_fit` reading that
+  sits at its bound (it would flag the symptom).
+- 2026-12-23: the past of `sensor.effy_standby_power` needs no repair, since
+  only its current value is used.
+- 2026-12-23: the standby of a slot is read in one place; the offset scoring
+  takes its slots from the same function as the loss fit, judged against the
+  same estimate. On the 28-day fixture the 715 slots of the burst leave the
+  scoring too: its residual falls from 1.4e6 to 7.3e4 and the best percentile
+  moves from p9 to p32 (p20 in use, 0.26 % worse).
 
 ## Open questions
 
-- The past of `sensor.effy_standby_power` is still the burst's. Repairing it
-  would mean rewriting the statistic from the replayed machine, which keeps no
-  per-slot series of its estimate; the rule above makes the repair unnecessary
-  for the efficiency and the loss fit, not for the sensor's own history.
-- The scoring of the offset percentile (ADR-030 decision 6) reads its own
-  standby and is not changed; it scores PV slots, where the burst changes its
-  fit little, but it has not been checked against the 60-day export.
 - With the standby judged, the stage 1 factors of the output ports (charge,
   export) still sit at their bound 1.0: only the product of an input's and an
   output's factor is identified (ADR-030 Amendment 2026-12-21), so this is not a

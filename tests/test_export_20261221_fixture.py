@@ -511,24 +511,26 @@ class TestTheOffsetScoring:
     Amendment 2026-12-18), "wider gap" on the PV slots."""
 
     def test_the_slots_it_works_on(self) -> None:
+        # without the 715 slots of the standby burst, like the loss fit (ADR-018 Amendment
+        # 2026-12-21)
         slots = _computed().offset_slots
-        assert len(slots) == 7840
-        assert sum(slot.silent for slot in slots) == 2941
+        assert len(slots) == 7125
+        assert sum(slot.silent for slot in slots) == 2755
         assert {pv for slot in slots for pv in slot.pv_maxima} == set(PV)
 
-    def test_the_search_ends_at_p9_and_the_percentile_in_use_scores_almost_as_well(self) -> None:
+    def test_the_search_ends_at_p32_and_the_percentile_in_use_scores_almost_as_well(self) -> None:
         offset = _computed().offset
         assert (offset["algorithm"], offset["score_slots"]) == ("wider_gap", "pv_slots")
-        assert (offset["in_use"], offset["best"]) == (20, 9)
-        assert (offset["days"], offset["slots"]) == (18, 1111)
+        assert (offset["in_use"], offset["best"]) == (20, 32)
+        assert (offset["days"], offset["slots"]) == (16, 1086)
         scores = dict(offset["candidates"])
-        assert list(scores) == [0, 6, 7, 8, 9, 10, 12, 15, 18, 20, 25, 37, 50, 100]
-        assert scores[9] == min(scores.values()) == pytest.approx(1417149.9, rel=1e-6)
-        assert scores[20] == pytest.approx(1418422.7, rel=1e-6)
-        assert scores[100] == pytest.approx(1657884.8, rel=1e-6)
-        # p6 to p50 differ by less than 0.3 %: December cannot tell them apart
-        spread = max(scores[d] for d in (6, 7, 8, 9, 10, 12, 15, 18, 20, 25, 37, 50))
-        assert spread < 1.003 * scores[9]
+        assert list(scores) == [0, 20, 25, 31, 32, 33, 34, 35, 37, 43, 50, 75, 100]
+        assert scores[32] == min(scores.values()) == pytest.approx(72793.0, rel=1e-6)
+        assert scores[20] == pytest.approx(72981.5, rel=1e-6)
+        assert scores[100] == pytest.approx(300659.8, rel=1e-6)
+        # p20 to p50 differ by less than 0.3 %: December cannot tell them apart
+        spread = max(scores[d] for d in (20, 25, 31, 32, 33, 34, 35, 37, 43, 50))
+        assert spread < 1.003 * scores[32]
 
 
 class TestTheCost:

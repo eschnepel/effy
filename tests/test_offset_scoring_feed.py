@@ -99,6 +99,14 @@ class TestSlots:
         assert burst not in {slot.start for slot in slots}
         assert FIRST + 2 * SLOT in {slot.start for slot in slots}
 
+    async def test_a_standby_implausible_for_the_held_estimate_is_left_out(self) -> None:
+        storage = _with_maxima(_storage())
+        burst = FIRST + 3 * SLOT
+        row, visible = storage.rows[STANDBY_ID][burst]
+        storage.rows[STANDBY_ID][burst] = ({**row, "mean": 100 * STANDBY_W}, visible)
+        assert burst not in {s.start for s in await _read(storage, reference=STANDBY_W)}
+        assert burst in {s.start for s in await _read(storage)}
+
     async def test_a_slot_without_the_standby_or_a_counter_is_left_out(self) -> None:
         storage = _with_maxima(_storage())
         lost_standby, lost_counter = FIRST + 4 * SLOT, FIRST + 6 * SLOT

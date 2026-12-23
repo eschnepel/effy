@@ -3371,6 +3371,43 @@ async def async_read_efficiency_energy(
     return energy, standby
 
 
+async def _read_fit_slots(
+    hass: HomeAssistant,
+    entry_options: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    *,
+    bursts: Collection[datetime],
+    standby_estimate: float | None,
+    storage: Storage | None,
+) -> list[tuple[datetime, dict[str, float], dict[str, float], float]]:
+    """The slots of ``[start, end)`` a loss fit can work on, in time order, each with the power
+    (W) of its BMS inputs and of its outputs and its standby (W): the one rule of the loss fit
+    and of the offset scoring. A slot needs the statistic of every configured counter and a
+    standby statistic plausible for ``standby_estimate`` (``async_read_efficiency_energy``) and
+    is none of the heating ``bursts``."""
+    energy, standby = await async_read_efficiency_energy(
+        hass, entry_options, start, end, standby_estimate=standby_estimate, storage=storage
+    )
+    roles = efficiency_roles(entry_options)
+    bms_inputs = [eid for eid in (roles.grid_import, roles.discharge) if eid]
+    outputs = [eid for eid in (roles.charge, roles.grid_export) if eid]
+    slots: list[tuple[datetime, dict[str, float], dict[str, float], float]] = []
+    for slot in sorted(standby):
+        known = energy.get(slot, {})
+        if slot in bursts or any(eid not in known for eid in [*bms_inputs, *outputs]):
+            continue
+        slots.append(
+            (
+                slot,
+                {eid: _slot_watts(known[eid]) for eid in bms_inputs},
+                {eid: _slot_watts(known[eid]) for eid in outputs},
+                _slot_watts(standby[slot]),
+            )
+        )
+    return slots
+
+
 async def async_read_counter_resolution(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
@@ -3637,22 +3674,17 @@ async def async_read_offset_scoring_slots(
                 float(mean),
                 float(peak if peak is not None else 0.0),
             )
-    energy, standby_kwh = await async_read_efficiency_energy(
-        hass, entry_options, start, end, storage=storage
-    )
-    roles = efficiency_roles(entry_options)
-    configured = [
-        eid for eid in (roles.grid_import, roles.discharge, roles.charge, roles.grid_export) if eid
-    ]
     slots: list[OffsetScoreSlot] = []
-    for slot in sorted(standby_kwh):
-        known = energy.get(slot, {})
-        if slot in bursts or any(eid not in known for eid in configured):
-            continue
+    for slot, bms_inputs, outputs, standby_w in await _read_fit_slots(
+        hass,
+        entry_options,
+        start,
+        end,
+        bursts=bursts,
+        standby_estimate=reference,
+        storage=storage,
+    ):
         pv_slot = readings.get(slot, {})
-        bms_inputs = {
-            eid: _slot_watts(known[eid]) for eid in (roles.grid_import, roles.discharge) if eid
-        }
         slots.append(
             OffsetScoreSlot(
                 start=slot,
@@ -3660,10 +3692,8 @@ async def async_read_offset_scoring_slots(
                 bms_inputs=bms_inputs,
                 pv_means={eid: values[0] for eid, values in pv_slot.items()},
                 pv_maxima={eid: values[1] for eid, values in pv_slot.items()},
-                outputs={
-                    eid: _slot_watts(known[eid]) for eid in (roles.charge, roles.grid_export) if eid
-                },
-                standby=_slot_watts(standby_kwh[slot]),
+                outputs=outputs,
+                standby=standby_w,
                 pv_scale=scale,
             )
         )
@@ -3939,29 +3969,23 @@ async def async_update_loss(
     if first > last:
         return state
     end = last + slot_width
-    energy, standby_kwh = await async_read_efficiency_energy(
-        hass, entry_options, first, end, standby_estimate=standby.estimate, storage=storage
+    fit_slots = await _read_fit_slots(
+        hass,
+        entry_options,
+        first,
+        end,
+        bursts=drain_burst_slots(standby),
+        standby_estimate=standby.estimate,
+        storage=storage,
     )
     pv = await async_read_loss_pv(hass, entry_options, first, end, levels, storage)
-    roles = efficiency_roles(entry_options)
-    configured = [
-        eid for eid in (roles.grid_import, roles.discharge, roles.charge, roles.grid_export) if eid
-    ]
     pv_ids = pv_input_ids(entry_options)
-    bursts = drain_burst_slots(standby)
     slots: list[LossSlot] = []
-    for slot in sorted(standby_kwh):
-        known, pv_known = energy.get(slot, {}), pv.get(slot, {})
-        if slot in bursts or any(eid not in known for eid in configured):
-            continue
+    for slot, bms_inputs, outputs, standby_w in fit_slots:
+        pv_known = pv.get(slot, {})
         inputs = {eid: pv_known.get(eid, 0.0) for eid in pv_ids}
-        inputs.update(
-            (eid, _slot_watts(known[eid])) for eid in (roles.grid_import, roles.discharge) if eid
-        )
-        outputs = {eid: _slot_watts(known[eid]) for eid in (roles.charge, roles.grid_export) if eid}
-        slots.append(
-            LossSlot(slot, inputs, outputs, _slot_watts(standby_kwh[slot]), frozenset(pv_ids))
-        )
+        inputs.update(bms_inputs)
+        slots.append(LossSlot(slot, inputs, outputs, standby_w, frozenset(pv_ids)))
     return loss_feed(state, slots)
 
 
