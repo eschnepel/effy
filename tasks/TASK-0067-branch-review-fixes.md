@@ -51,3 +51,8 @@ points"):
 Left as it is, by the maintainer's choice: `calculation.py` is not split, and
 the ADR-000 comment and test docstring rules are not applied. Also left: the
 parameter names `reference` / `standby_estimate` and `noise` / `levels`.
+
+## Comments
+
+- 2026-12-23, maintainer: `calculation.py` was left unsplit on purpose; the
+  split happens in TASK-0069-calculation-package.

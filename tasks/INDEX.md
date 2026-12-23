@@ -82,6 +82,19 @@
 | TASK-0065-two-stage-loss-fit-and-efficiencies | Two-stage loss fit (non-PV ports on slots without PV, pinned; PV ports with the pins, no constant loss, optimised noise offset published as a recommendation); charge and discharge efficiency from the pinned factors with the switch on (CAP-16, ADR-030 Amendment 2026-12-21) | done (2026-12-21) | TASK-0062-loss-fit-diagnostic-sensor, TASK-0063-walk-forward-offset-scoring | — |
 | TASK-0066-standby-burst-in-the-efficiencies | The discharge efficiency above 100 %: a standby statistic the machine could not hold (233 W for 2.4 days, a counted burst) no longer enters the efficiency machine or the loss fit (CAP-16, ADR-018 Amendment 2026-12-21) | done (2026-12-21; the rule approved 2026-12-23) | TASK-0065-two-stage-loss-fit-and-efficiencies | — |
 | TASK-0067-branch-review-fixes | Branch review fixes: 1 W noise bins for kW sensors, levels for inputs that have none, bounded day sums of the loss fit, UI texts (CAP-16, ADR-030 Amendment 2026-12-23) | done (2026-12-23) | TASK-0065-two-stage-loss-fit-and-efficiencies | — |
+| TASK-0068-shared-test-harness | One test harness (loader, stubs, fakes); split `test_coordinator_slot.py`; prefactor for the module splits | todo — pending Gate 1 | — | — |
+| TASK-0069-calculation-package | Split `calculation.py` into a pure sub-package (left open by TASK-0067 for this task) | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
+| TASK-0070-history-recorder-seam | Recorder reads behind the storage; writer, timings and IDs out of `history.py` | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
+| TASK-0071-history-package | One module per history topic | todo — pending Gate 1 | TASK-0070-history-recorder-seam | — |
+| TASK-0072-sensor-base-class-and-package | Abstract `EffyEntity`, then a `sensor` package per entity family | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
+| TASK-0073-coordinator-collaborators | Coordinator deepened into collaborators behind the same interface | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
+| TASK-0074-adr-amendment-merge-rule | Rule for merging ADR amendments, proven on ADR-000 | todo — pending Gate 1 | — | — |
+| TASK-0075-merge-amendments-slot-pipeline | Merge amendments: ADR-002, 003, 006, 007, 010 to 016 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
+| TASK-0076-merge-amendments-recorder-and-storage | Merge amendments: ADR-004, 017, 020, 024, 025 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
+| TASK-0077-merge-amendments-standby-and-efficiencies | Merge amendments: ADR-018, 023 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
+| TASK-0078-merge-amendments-published-contract | Merge amendments: ADR-019, 021, 027, 028, 029 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
+| TASK-0079-merge-amendments-adr-030 | Merge amendments: ADR-030 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
+| TASK-0080-amendment-references-and-summaries | References and summaries follow the merged ADRs | todo — pending Gate 1 | TASK-0075-merge-amendments-slot-pipeline, TASK-0076-merge-amendments-recorder-and-storage, TASK-0077-merge-amendments-standby-and-efficiencies, TASK-0078-merge-amendments-published-contract, TASK-0079-merge-amendments-adr-030 | — |
 
 CAP-16 tasks (TASK-0052 to TASK-0064, proposed 2026-12-14 from the accepted
 ADR-030; Gate 1 and Gate 2 approved by the human on 2026-12-15; all done, with
@@ -209,6 +222,12 @@ amendments the same day it was reviewed again: gates re-run, the quoted
 prototype numbers re-derived from the tests, no file under `custom_components/`
 changed.
 
+TASK-0068 to TASK-0080 (split and cleanup, proposed 2026-12-23): two independent
+groups. Python: 0068 first; then 0069, 0070 with 0071, 0072 and 0073 can follow
+in any order, 0073 best last (riskiest). Markdown: 0074 first; 0075 to 0079 are
+independent; 0080 last. Shared files: 0069, 0071 and 0074 all edit ADR-000 §3,
+so merge 0074 before the code tasks touch it.
+
 ## Refinement Log
 
 | Date | Trigger task | Action | Reason |
@@ -309,6 +328,8 @@ changed.
 | 2026-12-21 | TASK-0066-standby-burst-in-the-efficiencies | done: the discharge efficiency above 100 % (100.7 % on, 101.8 % off, loss fit flat at 100.0 %) is the standby statistic of the recorder: 233 W for 679 slots (25 to 184 W for 36 more), 2026-12-06 19:25 to 2026-12-09 06:55 UTC, the burst of ADR-018 Amendment 2026-12-08 counted by the Effy of those days; the efficiency machine nets it off the input and the loss fit takes it as the virtual output. Run edges, decay weighting, thresholds, lag, PV in the export and the battery feeding the house were checked with numbers and ruled out (the plain pure-slot ratio is 96.9 to 97.7 %). ADR-018 Amendment 2026-12-21: a recorded standby outside `DRAIN_PLAUSIBLE_BAND` of the held estimate is unknown for the efficiency machine and the loss fit (`standby_plausible`, `async_read_efficiency_energy(standby_estimate=)`, handed on by the coordinator); ADR-023 decision 7 unchanged. 28-day fixture: discharge 100.74 % to 95.85 % measured, 100.0 % to 95.65 % by the loss fit; charge 96.51 % to 92.96 % and 94.93 % to 92.09 %; 60-day export (not committed): 96.61 % and 95.74 % discharge, 92.97 % and 92.09 % charge. The stored rebuilds of `history_20261221` were regenerated by the fixture workflow. 2026-12-23: the offset scoring takes its slots from the loss fit's function (`_read_fit_slots`), with the same judgement; on the 28-day fixture the 715 burst slots leave the scoring too, its residual falls from 1.4e6 to 7.3e4 and the best percentile moves from p9 to p32 (p20 in use, 0.26 % worse) | the maintainer's request of 2026-12-21 (find the cause of the 100.7 %); the rule approved by the maintainer on 2026-12-23 (Gate 2); the past of the standby statistic needs no repair (only the current value is used) |
 | 2026-12-23 | TASK-0067-branch-review-fixes | done: the noise histogram is binned in W for any sensor unit (`noise_levels(scale=)`, the offset scorer the same); `noise_refit_due` also runs while a PV input has no levels and then adds only those (`keep_held`); `loss_prune` keeps the newest history days plus one of each stage's day sums; translation run-ons and an unreachable `return` removed | the review of the branch against `helper_sensors`; the maintainer's "proceed" |
 | 2026-12-23 | TASK-0067-branch-review-fixes | done: the remaining review findings (EPS slots left out of the loss fit, scorer levels from every silent reading, loss fit in an executor and loaded at setup, discovery date anonymised, docs, small smells, `LossState` as two stages); module split and ADR-000 comment rules skipped | the maintainer's "fix the remaining points"; the split and the comment rules declined by the maintainer |
+| 2026-12-23 | TASK-0068 to TASK-0080 | proposed: six split tasks for the large Python modules (test harness first) and seven tasks that merge ADR amendments into the main text; all pending Gate 1, nothing changed in code or ADRs | the human's request of 2026-12-23 for split and cleanup candidates, one task file per group |
+| 2026-12-23 | TASK-0067, TASK-0069, TASK-0074 | clarified: TASK-0067 left `calculation.py` unsplit on purpose, the split happens in TASK-0069; a change to an ADR edits its main text (rule 6 of TASK-0074). Gates unchanged | the human's answers of 2026-12-23 |
 
 ## Audit Groups
 
