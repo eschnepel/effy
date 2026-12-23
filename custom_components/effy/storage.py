@@ -50,13 +50,11 @@ class Storage(Protocol):
         The latest state strictly before ``start`` first, stamped ``start`` (if the
         recorder holds one that old), then every change with ``start < time < end``.
         """
-        ...
 
     async def last_valid_state_before(
         self, entity_id: str, before: datetime, max_history_days: int
     ) -> RawState | None:
         """The most recent numeric state strictly before ``before`` (ADR-013, ADR-014)."""
-        ...
 
     async def statistics(
         self, entity_ids: list[str], start: datetime, end: datetime
@@ -67,11 +65,9 @@ class Storage(Protocol):
         row and whichever read asks for them first. An id with no row in the range is absent
         from the result.
         """
-        ...
 
     async def statistics_units(self, entity_ids: list[str]) -> dict[str, str]:
         """The unit the recorder's statistics are stored in, per id (metadata)."""
-        ...
 
     async def stored_means(
         self, statistic_id: str, start: datetime, end: datetime
@@ -82,7 +78,6 @@ class Storage(Protocol):
         (ADR-027 decision 5), which is no part of a recorded history run; ``({}, {})`` for a
         series with no rows.
         """
-        ...
 
     async def stored_integral(
         self, statistic_id: str, start: datetime, end: datetime
@@ -94,7 +89,6 @@ class Storage(Protocol):
         and for the base of a sensor whose statistics exist (ADR-027 decisions 5, 6 and 9),
         which are no part of a recorded history run.
         """
-        ...
 
     async def unchanged_rows(
         self,
@@ -113,7 +107,6 @@ class Storage(Protocol):
         has ``"stored"``, the stored 5-minute value of each row to write, in ``unit``; a
         storage that cannot say leaves it out, and the run then has no PV delta.
         """
-        ...
 
     def written(self, statistic_ids: list[str], start: datetime, end: datetime) -> None:
         """Effy has written rows of ``statistic_ids`` in ``[start, end)``.
@@ -121,20 +114,15 @@ class Storage(Protocol):
         Whatever a storage holds for these ids is stale. Called after every write,
         because the standby and efficiency readers read back what Effy wrote.
         """
-        ...
 
     def unit(self, entity_id: str) -> str:
         """The live unit of the entity (the state machine, not the recorder)."""
-        ...
 
     def state_class(self, entity_id: str) -> str | None:
         """The live state class of the entity (the state machine)."""
-        ...
 
     def retention_days(self) -> int:
         """The recorder's short-term retention in days."""
-        ...
 
     def set_timing(self, timings: Any) -> None:
         """The timing record of the run that holds the recorder-job lock (ADR-022)."""
-        ...

@@ -48,10 +48,12 @@ class Base(Protocol):
     """What the derivation hands over per series (``history.DeltaBase``)."""
 
     @property
-    def state(self) -> float: ...
+    def state(self) -> float:
+        """The running total the series continues from."""
 
     @property
-    def last_reset(self) -> datetime | None: ...
+    def last_reset(self) -> datetime | None:
+        """When that total last started from zero."""
 
 
 @dataclass

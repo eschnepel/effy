@@ -407,9 +407,13 @@ class EffyCoordinator:
         # Everything the recalculations read from the recorder goes through this one
         # storage: a cache over the recorder (ADR-025). One per config entry, in memory,
         # never persisted; the history button clears it before it reads.
+        def clock() -> datetime:
+            # Looked up per call: tests replace ``_now`` on the instance.
+            return self._now()
+
         self._storage: Any = create_storage(
             hass,
-            clock=lambda: self._now(),
+            clock=clock,
             warn=_LOGGER.warning,
             max_ids=self._pv_input_ids,
         )
