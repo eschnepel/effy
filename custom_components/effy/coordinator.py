@@ -120,7 +120,7 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Any
@@ -222,7 +222,7 @@ from .history import (
     async_read_last_recorded_means,
     async_read_offset_scoring_slots,
     async_read_pv_scales,
-    async_fill_burst_cache,
+    async_fill_bursts,
     async_recalculate_history,
     async_recalculate_recent,
     async_rebuild_battery,
@@ -280,6 +280,33 @@ DeltaIntegralCallback = Callable[[DeltaIntegral], None]
 _LOSS_STORE_VERSION = 1
 # How long a change waits before it is written (the slot job changes it every five minutes).
 _LOSS_SAVE_DELAY = 60.0
+
+
+@dataclass(frozen=True)
+class _OffsetRequest:
+    """The slots read under the lock and what to score them with."""
+
+    slots: list[OffsetScoreSlot]
+    algorithm: str
+    in_use: int
+    date: str
+    variant: str
+
+
+@dataclass
+class _OffsetScoring:
+    """The daily scoring of the offset percentile candidates (ADR-030 decision 6, Amendment
+    2026-12-18, TASK-0063): ``result`` is the attribute ``noise_offset_search`` of the loss
+    fit sensor, ``scored_on`` and ``scored_for`` the day and the options it was last read for,
+    ``due`` that the levels were learned again since, ``request`` what waits for the search
+    that runs after the lock, ``sequence`` the number of the last search started."""
+
+    result: dict[str, Any] | None = None
+    scored_on: date | None = None
+    scored_for: tuple[str, int, str] | None = None
+    due: bool = False
+    request: _OffsetRequest | None = None
+    sequence: int = 0
 
 
 def _next_slot_trigger_delay(
@@ -469,17 +496,8 @@ class EffyCoordinator:
         # levels, a history recalculation); ``_loss_publish_due`` is set by a refit.
         self._loss_published: LossPublished | None = None
         self._loss_publish_due = False
-        # The daily scoring of the offset percentile candidates (ADR-030 decision 6, Amendment
-        # 2026-12-18, TASK-0063): its result is the attribute ``noise_offset_search`` of the
-        # loss fit sensor. Scored at the first job of each local day and at the first job after
-        # the levels were learned again (a recalculation); advice only, nothing is applied.
-        self._offset_search: dict[str, Any] | None = None
-        self._offset_scored_on: date | None = None
-        self._offset_scored_for: tuple[str, int, str] | None = None
-        self._offset_scores_due = False
-        # slots read under the lock, waiting for the search that runs after it
-        self._offset_pending: tuple[list[OffsetScoreSlot], str, int, str, str] | None = None
-        self._offset_score_seq = 0
+        # advice only, nothing is applied (see _OffsetScoring)
+        self._offsets = _OffsetScoring()
         self._loss_subscribers: list[LossCallback] = []
         self._loss_store: Store[dict[str, Any]] = Store(
             hass, _LOSS_STORE_VERSION, f"{DOMAIN}.loss_fit.{entry.entry_id}"
@@ -1420,7 +1438,7 @@ class EffyCoordinator:
                 storage=self._storage,
                 noise=self._noise.levels,
             )
-            new_state = await async_fill_burst_cache(
+            new_state = await async_fill_bursts(
                 self._hass,
                 self._entry.options,
                 new_state,
@@ -1439,11 +1457,11 @@ class EffyCoordinator:
 
     async def _async_burst_slots(self, now: datetime) -> frozenset[datetime] | None:
         """The heating-burst slots the standby machine keeps, its list filled first where it does
-        not cover the history window (``async_fill_burst_cache``). ``None`` without a machine:
+        not cover the history window (``async_fill_bursts``). ``None`` without a machine:
         the reader replays it then."""
         if self._standby_state is None or not self._bms_input_ids:
             return None
-        self._standby_state = await async_fill_burst_cache(
+        self._standby_state = await async_fill_bursts(
             self._hass,
             self._entry.options,
             self._standby_state,
@@ -1526,6 +1544,13 @@ class EffyCoordinator:
         """The loss fit's state, ``None`` until the first slot job or rebuild loaded it
         (ADR-030 decision 5)."""
         return self._loss_state
+
+    async def async_load_loss_state(self) -> None:
+        """Load the loss fit before the sensors are added: with the PV noise switch on the
+        efficiency sensors read its pinned factors at their first value (ADR-030 Amendment
+        2026-12-21), and would show the measured one until the first slot job."""
+        if self._bms_input_ids:
+            await self._async_loaded_loss_state()
 
     async def _async_loaded_loss_state(self) -> LossState:
         """The loss fit's state, restored from its store at the first use; a store that cannot
@@ -1674,10 +1699,11 @@ class EffyCoordinator:
 
     def _with_offset_search(self, published: LossPublished) -> LossPublished:
         """``published`` with the last scoring of the offset percentile candidates, if any."""
-        if self._offset_search is None:
+        result = self._offsets.result
+        if result is None:
             return published
         return LossPublished(
-            published.count, {**published.attributes, "noise_offset_search": self._offset_search}
+            published.count, {**published.attributes, "noise_offset_search": result}
         )
 
     async def _async_update_offset_scores(self, now: datetime) -> None:
@@ -1699,16 +1725,17 @@ class EffyCoordinator:
         algorithm = noise_offset_search(self._entry.options)
         in_use = noise_offset_percentile(self._entry.options)
         variant = noise_offset_score(self._entry.options)
+        scoring = self._offsets
         if (
-            self._offset_scored_on == today
-            and self._offset_scored_for == (algorithm, in_use, variant)
-            and not self._offset_scores_due
+            scoring.scored_on == today
+            and scoring.scored_for == (algorithm, in_use, variant)
+            and not scoring.due
         ):
             return
         # a changed option is due at once (there is no update listener, ADR-019 amendment)
-        self._offset_scored_on = today
-        self._offset_scored_for = (algorithm, in_use, variant)
-        self._offset_scores_due = False
+        scoring.scored_on = today
+        scoring.scored_for = (algorithm, in_use, variant)
+        scoring.due = False
         standby = self._standby_state
         try:
             slots = await async_read_offset_scoring_slots(
@@ -1724,7 +1751,7 @@ class EffyCoordinator:
         except Exception:
             _LOGGER.exception("Effy: reading the slots to score the offset percentile failed")
             return
-        self._offset_pending = (slots, algorithm, in_use, today.isoformat(), variant)
+        scoring.request = _OffsetRequest(slots, algorithm, in_use, today.isoformat(), variant)
 
     async def _async_score_offset_candidates(self) -> None:
         """Run the search over the slots ``_async_update_offset_scores`` read, in an executor, and
@@ -1735,21 +1762,29 @@ class EffyCoordinator:
         a later search (another option) has overtaken is dropped. A failure is logged and keeps
         the last result (ADR-000 §8).
         """
-        pending, self._offset_pending = self._offset_pending, None
-        if pending is None:
+        scoring = self._offsets
+        request, scoring.request = scoring.request, None
+        if request is None:
             return
-        self._offset_score_seq += 1
-        sequence = self._offset_score_seq
+        scoring.sequence += 1
+        sequence = scoring.sequence
         try:
-            payload = await self._hass.async_add_executor_job(noise_offset_published, *pending)
+            payload = await self._hass.async_add_executor_job(
+                noise_offset_published,
+                request.slots,
+                request.algorithm,
+                request.in_use,
+                request.date,
+                request.variant,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
             _LOGGER.exception("Effy: scoring the offset percentile candidates failed")
             return
-        if sequence != self._offset_score_seq:
+        if sequence != scoring.sequence:
             return
-        self._offset_search = payload
+        scoring.result = payload
         if self._loss_published is not None:
             self._loss_published = self._with_offset_search(self._loss_published)
             for cb in list(self._loss_subscribers):
@@ -1799,7 +1834,8 @@ class EffyCoordinator:
     async def _async_update_noise_levels(self, now: datetime) -> None:
         """The daily refit of the noise levels (ADR-030 decision 3, TASK-0054).
 
-        Called with the recalculation lock held, last of the machines. Does nothing without a PV
+        Called with the recalculation lock held, after the machines whose bursts and activity
+        the discovery reads. Does nothing without a PV
         input or when today's discovery is made. With the switch on (the levels are frozen until
         Re-calculate History) or once the window reached the history days (the levels stay) it
         runs only while a PV input has no levels, and adds those alone. It writes only the
@@ -1858,7 +1894,7 @@ class EffyCoordinator:
         self._noise = learned
         if changed:
             self._loss_publish_due = True
-            self._offset_scores_due = True
+            self._offsets.due = True
             self._noise_history_due = self._noise_history_force = True
         try:
             self._hass.config_entries.async_update_entry(

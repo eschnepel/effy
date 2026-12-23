@@ -555,6 +555,28 @@ class TestUnitsOfTheInputs:
         assert offset_scorer(slots({})).day_scores(20)[0].score > 1e6  # in kW the fit cannot
 
 
+class TestSlotsThatTeachTheLevelsOnly:
+    def test_they_move_the_levels_and_are_neither_fitted_nor_scored(self) -> None:
+        slots = _days(10)
+        # as many readings again, far hotter: a gate and an offset of their own
+        extra = [
+            replace(
+                s,
+                start=s.start + 100 * SLOT,
+                pv_means={"pv": 25.0},
+                pv_maxima={"pv": 30.0},
+                fit=False,
+            )
+            for s in slots
+            if s.silent
+        ]
+        both = offset_scorer(slots + extra)
+        assert both.levels(100)["pv"] == _calculation.NoiseLevels(30.0, 25.0)
+        assert offset_scorer(slots).levels(100)["pv"].gate == 17.0
+        scored = both(100)
+        assert scored is not None and scored.slots == offset_scorer(slots)(100).slots
+
+
 class TestVariants:
     def test_the_default_is_pv_slots_and_an_unknown_variant_is_too(self) -> None:
         slots = _days(10)

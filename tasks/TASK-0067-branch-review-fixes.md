@@ -2,7 +2,7 @@
 
 - **Status:** done (2026-12-23, Lead Agent)
 - **Capability:** CAP-16
-- **Related ADRs:** \[ADR-030 (decisions 2, 3, 5, 6, Amendment 2026-12-23)\]
+- **Related ADRs:** [ADR-030 (decisions 2, 3, 5, 6, Amendment 2026-12-23)]
 - **Dependencies:** [TASK-0065-two-stage-loss-fit-and-efficiencies]
 - **Gate:** the maintainer's "proceed" on 2026-12-23 to the fixes recommended by
   the review of the branch against `helper_sensors`.
@@ -33,8 +33,21 @@ an unreachable line).
 
 ## Review
 
-Findings of the review left open: EPS slots are not left out of the loss fit;
-the loss fit replay runs on the event loop; an anonymised export keeps the noise
-discovery date; after a restart with the switch on an efficiency can show the
-measured value until the next job; ADR-029 lacks the loss fit's contract values;
-further code smells.
+The other findings of the review, fixed on 2026-12-23 ("fix the remaining
+points"):
+
+- a slot with flow at the EPS port is left out of the loss fit and the offset
+  scoring;
+- the offset scoring learns the levels from every silent reading, like the live
+  learning (best percentile of the 2026-12-21 fixture p22, was p32);
+- the loss fit is fed in an executor and loaded before the sensors are added;
+- an anonymised export shifts the noise discovery date;
+- README (percentile change), ADR-029 (loss fit contract values), stale comments
+  and the TASK-0063 entries of the Refinement Log;
+- small code smells: constants defined once, `loss_fit(bounded=False)` removed,
+  duplicated helpers merged, `LossState` as two `LossStage`s and the
+  coordinator's offset scoring state in one class.
+
+Left as it is, by the maintainer's choice: `calculation.py` is not split, and
+the ADR-000 comment and test docstring rules are not applied. Also left: the
+parameter names `reference` / `standby_estimate` and `noise` / `levels`.

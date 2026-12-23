@@ -630,7 +630,12 @@ async def _fake_async_update_loss(
     if _loss_raise_next[0]:
         _loss_raise_next[0] = False
         raise RuntimeError("loss exploded")
-    return _calc_mod.LossState(gross=state.gross + 1.0, last_slot=now)
+    return _calc_mod.LossState(non_pv=_loss_gross(state.non_pv.gross + 1.0), last_slot=now)
+
+
+def _loss_gross(gross: float, **sums: Any) -> Any:
+    """A stage 1 of the loss fit with nothing but ``gross`` (and ``sums``)."""
+    return _calc_mod.LossStage(gross=gross, **sums)
 
 
 async def _fake_async_rebuild_loss(
@@ -646,7 +651,8 @@ async def _fake_async_rebuild_loss(
     if _loss_rebuild_empty_next[0]:
         _loss_rebuild_empty_next[0] = False
         return calc.LossState(last_slot=_ts(1, 0))
-    return calc.LossState(gram={("a:x", "a:x"): 1.0}, gross=99.0, last_slot=_ts(1, 0))
+    stage = _loss_gross(99.0, gram={("a:x", "a:x"): 1.0})
+    return calc.LossState(non_pv=stage, last_slot=_ts(1, 0))
 
 
 # The slots of the offset scoring (TASK-0063): (options, now, reference, lock_held) per call, the
@@ -683,13 +689,13 @@ _pv_scales_return: list[dict[str, float]] = [{}]
 _history_stub.async_read_pv_scales = _fake_async_read_pv_scales  # type: ignore[attr-defined]
 
 
-async def _fake_async_fill_burst_cache(
+async def _fake_async_fill_bursts(
     hass: Any, entry_options: Any, state: Any, now: datetime, storage: Any = None, noise: Any = None
 ) -> Any:
     return state
 
 
-_history_stub.async_fill_burst_cache = _fake_async_fill_burst_cache  # type: ignore[attr-defined]
+_history_stub.async_fill_bursts = _fake_async_fill_bursts  # type: ignore[attr-defined]
 _history_stub.async_read_offset_scoring_slots = _fake_async_read_offset_scoring_slots  # type: ignore[attr-defined]
 _history_stub.async_update_loss = _fake_async_update_loss  # type: ignore[attr-defined]
 _history_stub.async_rebuild_loss = _fake_async_rebuild_loss  # type: ignore[attr-defined]
@@ -1300,6 +1306,14 @@ class TestEffyCoordinatorShell:
 # ---------------------------------------------------------------------------
 
 _EVENT = "recorder_5min_statistics_generated"
+
+
+@pytest.fixture
+def fresh_slot_job() -> Any:
+    """Fresh slot-job fakes for one test; a module takes it with ``usefixtures``."""
+    _reset_slot_job_fakes()
+    yield
+    _lock_probe[0] = None
 
 
 def _reset_slot_job_fakes() -> None:

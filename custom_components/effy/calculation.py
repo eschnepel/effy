@@ -1626,6 +1626,19 @@ def noise_deducted(reading: float, levels: NoiseLevels | None) -> float:
     return 0.0 if reading <= levels.gate else max(0.0, reading - levels.offset)
 
 
+def _noise_deducted_array(
+    readings: NDArray[np.float64], levels: NoiseLevels
+) -> NDArray[np.float64]:
+    """``noise_deducted`` of an array of readings."""
+    return np.where(readings <= levels.gate, 0.0, np.maximum(0.0, readings - levels.offset))
+
+
+def parse_reading(state: str) -> float | None:
+    """The finite number of a state string, ``None`` for anything else."""
+    value = _parse_energy_state(state)
+    return value if value is not None and math.isfinite(value) else None
+
+
 def noise_deducted_slot_means(
     states: Sequence[tuple[datetime, str]],
     levels: NoiseLevels | None,
@@ -1648,8 +1661,8 @@ def noise_deducted_slot_means(
     weights: dict[datetime, float] = {}
     sums: dict[datetime, float] = {}
     for index, (begin, state) in enumerate(states):
-        reading = _parse_energy_state(state)
-        if reading is None or not math.isfinite(reading):
+        reading = parse_reading(state)
+        if reading is None:
             continue
         value = noise_deducted(reading, levels)
         held_until = states[index + 1][0] if index + 1 < len(states) else end
@@ -2348,25 +2361,14 @@ class LossStage:
 class LossState:
     """The whole state of the machine; every field is plain data. Columns are named
     ``a:<id>`` and ``c:<id>`` for an input, ``b:<id>`` (``1 / a``) and ``c:<id>`` for an
-    output. ``gram``, ``moment``, ``zz``, ``counts``, ``gross`` and ``days`` are the sums of
-    stage 1 (the slots without a PV contribution); the ``pv_`` fields are the same sums of
-    stage 2 (the slots with one), over all columns of those slots. ``decay`` is the factor per
-    kWh of gross input (1 fades nothing)."""
+    output. ``non_pv`` holds the sums of stage 1 (the slots without a PV contribution), ``pv``
+    those of stage 2 (the slots with one), over all columns of those slots. ``decay`` is the
+    factor per kWh of gross input (1 fades nothing)."""
 
-    gram: Mapping[LossPair, float] = field(default_factory=dict)
-    moment: Mapping[str, float] = field(default_factory=dict)
-    zz: float = 0.0
-    counts: Mapping[str, int] = field(default_factory=dict)
-    gross: float = 0.0
-    days: tuple[LossDay, ...] = ()
+    non_pv: LossStage = field(default_factory=LossStage)
+    pv: LossStage = field(default_factory=LossStage)
     last_slot: datetime | None = None
     decay: float = LOSS_DECAY_PER_KWH
-    pv_gram: Mapping[LossPair, float] = field(default_factory=dict)
-    pv_moment: Mapping[str, float] = field(default_factory=dict)
-    pv_zz: float = 0.0
-    pv_counts: Mapping[str, int] = field(default_factory=dict)
-    pv_gross: float = 0.0
-    pv_days: tuple[LossDay, ...] = ()
     pv_inputs: tuple[str, ...] = ()
 
 
@@ -2520,43 +2522,10 @@ def loss_step(state: LossState, slot: LossSlot) -> LossState:
     if not any(column.startswith("a:") for column in row):
         return replace(state, last_slot=slot.start)
     if slot.pv_contribution:
-        stage = _loss_stage_add(_loss_stage_two(state), state.decay, slot, row)
-        return replace(
-            state,
-            pv_gram=stage.gram,
-            pv_moment=stage.moment,
-            pv_zz=stage.zz,
-            pv_counts=stage.counts,
-            pv_gross=stage.gross,
-            pv_days=stage.days,
-            last_slot=slot.start,
-        )
-    stage = _loss_stage_add(_loss_stage_one(state), state.decay, slot, row)
-    return replace(
-        state,
-        gram=stage.gram,
-        moment=stage.moment,
-        zz=stage.zz,
-        counts=stage.counts,
-        gross=stage.gross,
-        days=stage.days,
-        last_slot=slot.start,
-    )
-
-
-def _loss_stage_one(state: LossState) -> LossStage:
-    return LossStage(state.gram, state.moment, state.zz, state.counts, state.gross, state.days)
-
-
-def _loss_stage_two(state: LossState) -> LossStage:
-    return LossStage(
-        state.pv_gram,
-        state.pv_moment,
-        state.pv_zz,
-        state.pv_counts,
-        state.pv_gross,
-        state.pv_days,
-    )
+        stage = _loss_stage_add(state.pv, state.decay, slot, row)
+        return replace(state, pv=stage, last_slot=slot.start)
+    stage = _loss_stage_add(state.non_pv, state.decay, slot, row)
+    return replace(state, non_pv=stage, last_slot=slot.start)
 
 
 def _loss_stage_add(
@@ -2596,9 +2565,13 @@ def loss_prune(state: LossState, max_days: int) -> LossState:
     accumulated sums keep every slot. Days are counted per stage, not by the calendar: a
     stage that got no slot for a while keeps its days."""
     keep = max(max_days, 1)
-    if len(state.days) <= keep and len(state.pv_days) <= keep:
+    if len(state.non_pv.days) <= keep and len(state.pv.days) <= keep:
         return state
-    return replace(state, days=state.days[-keep:], pv_days=state.pv_days[-keep:])
+    return replace(
+        state,
+        non_pv=replace(state.non_pv, days=state.non_pv.days[-keep:]),
+        pv=replace(state.pv, days=state.pv.days[-keep:]),
+    )
 
 
 def _loss_system(
@@ -2617,14 +2590,10 @@ def _loss_system(
     return matrix, vector
 
 
-def _loss_bounds(columns: Sequence[str], bounded: bool = True) -> tuple[FloatArray, FloatArray]:
-    """``0 <= a <= 1``, ``c >= 0`` and ``b = 1 / a >= 1``. Unbounded, the factors and constants
-    of every element are free but ``b`` keeps its bound: free, every factor shrinks towards 0
-    (the standby is the only fixed term and is a few watts) and the fit says nothing."""
-    lower = np.array(
-        [1.0 if column.startswith("b:") else (0.0 if bounded else -np.inf) for column in columns]
-    )
-    upper = np.array([1.0 if bounded and column.startswith("a:") else np.inf for column in columns])
+def _loss_bounds(columns: Sequence[str]) -> tuple[FloatArray, FloatArray]:
+    """``0 <= a <= 1``, ``c >= 0`` and ``b = 1 / a >= 1``."""
+    lower = np.array([1.0 if column.startswith("b:") else 0.0 for column in columns])
+    upper = np.array([1.0 if column.startswith("a:") else np.inf for column in columns])
     return lower, upper
 
 
@@ -2646,9 +2615,8 @@ def _loss_at_bound(column: str, value: float) -> bool:
     )
 
 
-def _loss_columns_of(stage: LossStage | LossState) -> list[str]:
-    """The columns that have a fit: those of the elements that were ever active. A state gives
-    those of stage 1."""
+def _loss_columns_of(stage: LossStage) -> list[str]:
+    """The columns that have a fit: those of the elements that were ever active in the stage."""
     gram = stage.gram
     return sorted({column for pair in gram for column in pair})
 
@@ -2698,7 +2666,6 @@ class _LossProblem:
         pinned: Mapping[str, float],
         pv_inputs: Collection[str],
         ranges: Mapping[str, tuple[float, float]],
-        bounded: bool,
     ) -> None:
         self.columns = list(columns)
         index = {column: i for i, column in enumerate(self.columns)}
@@ -2710,13 +2677,13 @@ class _LossProblem:
         held = {column for column in pinned if column in index}
         dropped = {f"c:{pv}" for pv in pv_inputs}
         self.free = [c for c in self.columns if c not in held and c not in dropped]
-        self.lower, self.upper = _loss_bounds(self.free, bounded)
+        self.lower, self.upper = _loss_bounds(self.free)
         self.index = index
         # the searched inputs: both columns present and a range of shifts to look in
         self.ranges = {
             pv: bounds
             for pv, bounds in ranges.items()
-            if bounded and f"a:{pv}" in self.free and f"c:{pv}" in index and bounds[0] < bounds[1]
+            if f"a:{pv}" in self.free and f"c:{pv}" in index and bounds[0] < bounds[1]
         }
 
     def _design(self, shifts: Mapping[str, float]) -> FloatArray:
@@ -2820,21 +2787,27 @@ class _LossSolution:
     shifts: Mapping[str, float]
 
 
+def _loss_offset_ranges(
+    pv_inputs: Collection[str], levels: Mapping[str, NoiseLevels]
+) -> dict[str, tuple[float, float]]:
+    """How far the offset of each PV input with levels may shift: down to 0, up to its gate."""
+    return {
+        pv: (-levels[pv].offset, max(levels[pv].gate - levels[pv].offset, 0.0))
+        for pv in pv_inputs
+        if pv in levels
+    }
+
+
 def _loss_problem(
     stage: LossStage,
     pinned: Mapping[str, float],
     pv_inputs: Collection[str],
     levels: Mapping[str, NoiseLevels],
-    bounded: bool,
 ) -> _LossProblem:
     columns = _loss_columns_of(stage)
     gram, moment = _loss_system(stage.gram, stage.moment, columns)
-    ranges = {
-        pv: (-levels[pv].offset, max(levels[pv].gate - levels[pv].offset, 0.0))
-        for pv in pv_inputs
-        if pv in levels
-    }
-    return _LossProblem(columns, gram, moment, stage.zz, pinned, pv_inputs, ranges, bounded)
+    ranges = _loss_offset_ranges(pv_inputs, levels)
+    return _LossProblem(columns, gram, moment, stage.zz, pinned, pv_inputs, ranges)
 
 
 def _loss_solution(problem: _LossProblem, shifts: Mapping[str, float]) -> _LossSolution:
@@ -2849,7 +2822,6 @@ def _loss_solution(problem: _LossProblem, shifts: Mapping[str, float]) -> _LossS
 def loss_fit(
     state: LossState,
     *,
-    bounded: bool = True,
     levels: Mapping[str, NoiseLevels] | None = None,
 ) -> LossFit | None:
     """The two-stage fit on the accumulated normal equations, with no minimum amount of
@@ -2861,9 +2833,8 @@ def loss_fit(
     offset (see ``_LossProblem``) when ``levels`` has the input's levels in W (gate and offset
     the slots were deducted with), within ``0`` and the gate; an input without levels keeps the
     offset it was deducted with. An element that stage 1 has no fit for is not pinned and is
-    fitted in stage 2 with the PV inputs. ``bounded=False`` is the unconstrained fit: the same
-    equations, no bounds and no offset search. An element that was never active has no fit."""
-    first_stage, second_stage = _loss_stage_one(state), _loss_stage_two(state)
+    fitted in stage 2 with the PV inputs. An element that was never active has no fit."""
+    first_stage, second_stage = state.non_pv, state.pv
     parameters: dict[str, float] = {}
     at_bound: set[str] = set()
     slots: dict[str, int] = {}
@@ -2871,21 +2842,17 @@ def loss_fit(
     residual = 0.0
     pinned: dict[str, float] = {}
     if first_stage.gram:
-        first = _loss_solution(_loss_problem(first_stage, {}, (), {}, bounded), {})
+        first = _loss_solution(_loss_problem(first_stage, {}, (), {}), {})
         pinned = dict(first.values)
         residual += first.residual
-        _loss_collect(
-            first, first_stage, LOSS_STAGE_NON_PV, parameters, at_bound, slots, stages, bounded
-        )
+        _loss_collect(first, first_stage, LOSS_STAGE_NON_PV, parameters, at_bound, slots, stages)
     offsets: dict[str, float] = {}
     if second_stage.gram:
-        problem = _loss_problem(second_stage, pinned, state.pv_inputs, levels or {}, bounded)
+        problem = _loss_problem(second_stage, pinned, state.pv_inputs, levels or {})
         shifts = problem.search()
         second = _loss_solution(problem, shifts)
         residual += second.residual
-        _loss_collect(
-            second, second_stage, LOSS_STAGE_PV, parameters, at_bound, slots, stages, bounded
-        )
+        _loss_collect(second, second_stage, LOSS_STAGE_PV, parameters, at_bound, slots, stages)
         for pv, shift in shifts.items():
             assert levels is not None
             offsets[pv] = levels[pv].offset + shift
@@ -2915,12 +2882,11 @@ def _loss_collect(
     at_bound: set[str],
     slots: dict[str, int],
     stages: dict[str, int],
-    bounded: bool,
 ) -> None:
     for column, value in solution.values.items():
         public = _loss_public(column)
         parameters[public] = _loss_value(column, value)
-        if bounded and _loss_at_bound(column, value):
+        if _loss_at_bound(column, value):
             at_bound.add(public)
         element = _loss_element(column)
         slots[element] = stage.counts.get(element, 0)
@@ -2946,12 +2912,12 @@ def loss_intervals(
     stay at the point estimate of the whole data in every resample, so the stage 2 intervals
     show what the PV slots leave open given them, not the uncertainty of stage 1 passed on. An
     offset is searched again in each resample, near its estimate."""
-    first_stage, second_stage = _loss_stage_one(state), _loss_stage_two(state)
+    first_stage, second_stage = state.non_pv, state.pv
     samples: dict[str, list[float]] = {}
     bounds: dict[str, int] = {}
     pinned: dict[str, float] = {}
     if first_stage.gram:
-        first = _loss_solution(_loss_problem(first_stage, {}, (), {}, True), {})
+        first = _loss_solution(_loss_problem(first_stage, {}, (), {}), {})
         pinned = dict(first.values)
         _loss_bootstrap(
             first_stage,
@@ -2963,7 +2929,7 @@ def loss_intervals(
             bounds,
         )
     if second_stage.gram:
-        problem = _loss_problem(second_stage, pinned, state.pv_inputs, levels or {}, True)
+        problem = _loss_problem(second_stage, pinned, state.pv_inputs, levels or {})
         gain = LOSS_OFFSET_MIN_GAIN * max(problem.solve(dict.fromkeys(problem.ranges, 0.0))[1], 0.0)
         shifts = problem.search(gain=gain)
         _loss_bootstrap(
@@ -3017,11 +2983,7 @@ def _loss_bootstrap(
     weights = np.array([decay ** (stage.gross - day.end_gross) for day in stage.days])
     rng = random.Random(int.from_bytes(hashlib.sha256(seed.encode()).digest()[:8], "big"))
     size = len(stage.days)
-    ranges = {
-        pv: (-fixed.levels[pv].offset, max(fixed.levels[pv].gate - fixed.levels[pv].offset, 0.0))
-        for pv in fixed.pv_inputs
-        if pv in fixed.levels
-    }
+    ranges = _loss_offset_ranges(fixed.pv_inputs, fixed.levels)
     for _ in range(resamples):
         drawn = np.bincount([rng.randrange(size) for _ in range(size)], minlength=size) * weights
         gram = np.tensordot(drawn, grams, axes=1)
@@ -3035,7 +2997,6 @@ def _loss_bootstrap(
             fixed.pinned,
             fixed.pv_inputs,
             ranges,
-            True,
         )
         shifts = (
             problem.search(
@@ -3155,7 +3116,7 @@ def loss_published(
             noise_level_offset=noise.offset,
             noise_histogram=list(noise.histogram),
         )
-    first, second = _loss_stage_one(state), _loss_stage_two(state)
+    first, second = state.non_pv, state.pv
     return LossPublished(
         count=count,
         attributes={
@@ -3219,10 +3180,10 @@ def loss_restore_data(state: LossState) -> dict[str, Any]:
     2 (under ``pv``)."""
     return {
         "version": _LOSS_STATE_VERSION,
-        **_loss_stage_data(_loss_stage_one(state)),
+        **_loss_stage_data(state.non_pv),
         "decay": state.decay,
         "last_slot": state.last_slot.isoformat() if state.last_slot is not None else None,
-        "pv": _loss_stage_data(_loss_stage_two(state)),
+        "pv": _loss_stage_data(state.pv),
         "pv_inputs": list(state.pv_inputs),
     }
 
@@ -3325,20 +3286,10 @@ def loss_state_from_restore(data: Mapping[str, Any]) -> LossState | None:
     ):
         return None
     return LossState(
-        gram=first.gram,
-        moment=first.moment,
-        zz=first.zz,
-        counts=first.counts,
-        gross=first.gross,
-        days=first.days,
+        non_pv=first,
+        pv=second,
         last_slot=last_slot,
         decay=decay,
-        pv_gram=second.gram,
-        pv_moment=second.moment,
-        pv_zz=second.zz,
-        pv_counts=second.counts,
-        pv_gross=second.gross,
-        pv_days=second.days,
         pv_inputs=tuple(sorted(pv_inputs)),
     )
 
@@ -3347,7 +3298,7 @@ def loss_keep_state(rebuilt: LossState, previous: LossState | None) -> LossState
     """``rebuilt``, or ``previous`` when the replay took no slot with an input active: a window
     with nothing to fit says nothing about the losses, so what was measured before stays and
     is fed on from where it stopped (like ``run_keep_estimates``)."""
-    if rebuilt.gram or rebuilt.pv_gram or previous is None:
+    if rebuilt.non_pv.gram or rebuilt.pv.gram or previous is None:
         return rebuilt
     return previous
 
@@ -3376,11 +3327,9 @@ class EfficiencyReading:
 def loss_pinned_fit(state: LossState | None) -> LossFit | None:
     """The stage 1 fit alone: the loss factors and constants of the elements that are not PV
     inputs, as stage 2 pins them. ``None`` without a stage 1 slot with an input active."""
-    if state is None or not state.gram:
+    if state is None or not state.non_pv.gram:
         return None
-    return loss_fit(
-        replace(state, pv_gram={}, pv_moment={}, pv_zz=0.0, pv_counts={}, pv_gross=0.0, pv_days=())
-    )
+    return loss_fit(replace(state, pv=LossStage()))
 
 
 def efficiency_reading(
@@ -3457,6 +3406,8 @@ class OffsetScoreSlot:
     outputs: Mapping[str, float]
     standby: float
     pv_scale: Mapping[str, float] = field(default_factory=dict)
+    # False: a silent slot the fit cannot work on; it teaches the noise levels only
+    fit: bool = True
 
     @property
     def bms_flow(self) -> bool:
@@ -3570,6 +3521,9 @@ class OffsetScorer:
             reading |= self._mean[pv] > 0.0
         self._usable = np.ones(count, dtype=bool) if every_slot else ~self._bms_flow
         self._scored_rows = reading | self._bms_flow if every_slot else self._usable & reading
+        fit = np.array([slot.fit for slot in ordered], dtype=bool)
+        self._usable &= fit
+        self._scored_rows &= fit
         self._columns = (
             [f"{kind}:{pv}" for pv in self._pv_ids for kind in ("a", "c")]
             + [f"{kind}:{bid}" for bid in bms_ids for kind in ("a", "c")]
@@ -3600,9 +3554,7 @@ class OffsetScorer:
                 gates.append(noise_gate(counts.tolist()))
                 rows = slice(int(self._first[day]), int(self._first[day + 1]))
                 awake = silent[rows] & (peak[pv][rows] > 0.0)
-                peak_w = np.round(peak[pv][rows][awake] * scale, 6)
-                bins = np.minimum(np.ceil(peak_w), NOISE_HISTOGRAM_MAX_W + 1)
-                counts += np.bincount(bins.astype(np.int64), minlength=NOISE_HISTOGRAM_MAX_W + 2)
+                counts += np.array(noise_histogram((peak[pv][rows][awake] * scale).tolist()))
                 means.append(self._mean[pv][rows][awake])
             gates.append(noise_gate(counts.tolist()))
             self._gates[pv] = [None if gate is None else gate / scale for gate in gates]
@@ -3681,11 +3633,7 @@ class OffsetScorer:
         for pv in self._pv_ids:
             reading = self._mean[pv][:hi]
             found = levels[pv]
-            value = (
-                reading
-                if found is None
-                else np.where(reading <= found.gate, 0.0, np.maximum(0.0, reading - found.offset))
-            )
+            value = reading if found is None else _noise_deducted_array(reading, found)
             deducted[pv] = value
             active |= value[:lo] > 0.0
         train = np.nonzero(self._usable[:lo] & active)[0]

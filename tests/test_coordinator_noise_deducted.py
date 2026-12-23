@@ -34,8 +34,8 @@ from tests.test_coordinator_slot import (
     _noise_push_raise_next,
     _noise_raise_next,
     _noise_return,
-    _reset_slot_job_fakes,
     _storage_seen,
+    fresh_slot_job,  # noqa: F401
 )
 
 UTC = timezone.utc
@@ -45,12 +45,7 @@ NOW = datetime(2026, 12, 16, 12, 2, 30, tzinfo=UTC)
 NoiseLevels = _calc_mod.NoiseLevels
 LEVELS = {PV_A: NoiseLevels(17.0, 12.5), PV_B: NoiseLevels(10.0, 7.8)}
 
-
-@pytest.fixture(autouse=True)
-def _fresh() -> Any:
-    _reset_slot_job_fakes()
-    yield
-    _lock_probe[0] = None
+pytestmark = pytest.mark.usefixtures("fresh_slot_job")
 
 
 def _coordinator(pv: list[str] | None = None, *, switch: bool = False) -> EffyCoordinator:

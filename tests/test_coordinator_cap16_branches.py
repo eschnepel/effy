@@ -19,18 +19,12 @@ from tests.test_coordinator_offset_scores import _coordinator
 from tests.test_coordinator_slot import (
     _calc_mod,
     _coord_mod,
-    _lock_probe,
-    _reset_slot_job_fakes,
+    fresh_slot_job,  # noqa: F401
 )
 
 NOW = datetime(2026, 12, 16, 12, 0, 30, tzinfo=timezone.utc)
 
-
-@pytest.fixture(autouse=True)
-def _fresh() -> Any:
-    _reset_slot_job_fakes()
-    yield
-    _lock_probe[0] = None
+pytestmark = pytest.mark.usefixtures("fresh_slot_job")
 
 
 async def _cancelled(*_args: Any, **_kwargs: Any) -> Any:

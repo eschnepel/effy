@@ -856,9 +856,9 @@ judged on the live system. Effy measures a loss factor `a` (at most 1) and a
 constant loss `c` (at least 0) for the grid import and the discharge, and a loss
 factor `a` for the charge and the export, from the balance of every slot with
 the standby power as the system's own consumption, and a loss factor `a` and a
-noise offset for every PV string. The fit is only measured: it is applied to no
-value. It is bounded to what is physically possible; the unconstrained fit is
-never shown.
+noise offset for every PV string. A slot with flow at the EPS port, a heating
+burst or an implausible standby is left out. The fit is only measured: it is
+applied to no value. It is bounded to what is physically possible.
 
 *Two stages* (ADR-030 Amendment 2026-12-21). A slot in which every PV string is
 0 after the noise cut-off (the noise-deducted value, with the switch on or off)
@@ -924,7 +924,9 @@ after Re-calculate History and after you change the search, the scoring slots or
 `d`) Effy tests which `d` would have fitted your site best and puts the answer
 on `sensor.effy_loss_fit` as the attribute `noise_offset_search`. **It only
 reports: the best candidate is never applied, the `d` you set stays what Effy
-uses.** Change the option yourself if you agree.
+uses.** Change the option yourself if you agree. While the levels are not frozen
+the new `d` applies from the next daily discovery; once the history window is
+full or the noise switch is on, press **Re-calculate History** to apply it.
 
 *The score.* For a candidate `d`, each day is judged with only what the days
 before it show: the noise levels (gate and offset at percentile `d`) and the

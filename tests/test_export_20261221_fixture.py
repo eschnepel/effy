@@ -36,7 +36,7 @@ from tests.replay import (
     with_estimated_soc_states,
     with_installed_capacity,
 )
-from tests.support import RaisingStorage
+from tests.support import ExecutorHass, RaisingStorage
 from tests.test_history_recent_equivalence import _MODULES, _history
 from tests.test_history_write_only_changed import StoredRecorder, _install_ha_api
 
@@ -198,13 +198,13 @@ async def _compute(mp: pytest.MonkeyPatch) -> Computed:
     out.loss = await timed(
         "loss",
         _history.async_rebuild_loss(
-            object(), config, ran_at, out.kept[True], levels, storage=cache
+            ExecutorHass(), config, ran_at, out.kept[True], levels, storage=cache
         ),
     )
     out.believed_loss = await timed(
         "believed_loss",
         _history.async_rebuild_loss(
-            object(), config, ran_at, out.standby[True], levels, storage=cache
+            ExecutorHass(), config, ran_at, out.standby[True], levels, storage=cache
         ),
     )
     out.pinned = _calc.loss_pinned_fit(out.loss)
@@ -511,26 +511,27 @@ class TestTheOffsetScoring:
     Amendment 2026-12-18), "wider gap" on the PV slots."""
 
     def test_the_slots_it_works_on(self) -> None:
-        # without the 715 slots of the standby burst, like the loss fit (ADR-018 Amendment
-        # 2026-12-21)
+        # the fit slots are without the 715 slots of the standby burst, like the loss fit
+        # (ADR-018 Amendment 2026-12-21); the silent ones among them still teach the levels
         slots = _computed().offset_slots
-        assert len(slots) == 7125
-        assert sum(slot.silent for slot in slots) == 2755
+        assert len(slots) == 7445
+        assert sum(not slot.fit for slot in slots) == 320
+        assert sum(slot.silent for slot in slots) == 3075
         assert {pv for slot in slots for pv in slot.pv_maxima} == set(PV)
 
-    def test_the_search_ends_at_p32_and_the_percentile_in_use_scores_almost_as_well(self) -> None:
+    def test_the_search_ends_at_p22_and_the_percentile_in_use_scores_almost_as_well(self) -> None:
         offset = _computed().offset
         assert (offset["algorithm"], offset["score_slots"]) == ("wider_gap", "pv_slots")
-        assert (offset["in_use"], offset["best"]) == (20, 32)
+        assert (offset["in_use"], offset["best"]) == (20, 22)
         assert (offset["days"], offset["slots"]) == (16, 1086)
         scores = dict(offset["candidates"])
-        assert list(scores) == [0, 20, 25, 31, 32, 33, 34, 35, 37, 43, 50, 75, 100]
-        assert scores[32] == min(scores.values()) == pytest.approx(72793.0, rel=1e-6)
-        assert scores[20] == pytest.approx(72981.5, rel=1e-6)
-        assert scores[100] == pytest.approx(300659.8, rel=1e-6)
-        # p20 to p50 differ by less than 0.3 %: December cannot tell them apart
-        spread = max(scores[d] for d in (20, 25, 31, 32, 33, 34, 35, 37, 43, 50))
-        assert spread < 1.003 * scores[32]
+        assert list(scores) == [0, 12, 18, 19, 20, 21, 22, 23, 25, 31, 37, 50, 75, 100]
+        assert scores[22] == min(scores.values()) == pytest.approx(72785.9, rel=1e-6)
+        assert scores[20] == pytest.approx(72868.9, rel=1e-6)
+        assert scores[100] == pytest.approx(301288.5, rel=1e-6)
+        # p18 to p50 differ by 0.5 % at most: December cannot tell them apart
+        spread = max(scores[d] for d in (18, 19, 20, 21, 22, 23, 25, 31, 37, 50))
+        assert spread < 1.006 * scores[22]
 
 
 class TestTheCost:

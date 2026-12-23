@@ -34,8 +34,8 @@ from tests.test_coordinator_slot import (
     _FakeHass,
     _lock_probe,
     _rederive_return,
-    _reset_slot_job_fakes,
     _stored_units,
+    fresh_slot_job,  # noqa: F401
 )
 
 UTC = timezone.utc
@@ -53,18 +53,14 @@ SIGNATURE_KEY = "formula_signature"
 SIGNATURE = {PV_KEY: [PV_A, PV_B], "marker": "the new one"}
 
 
+pytestmark = pytest.mark.usefixtures("fresh_slot_job")
+
+
 @dataclass(frozen=True)
 class _Base:
     state: float
     last_reset: datetime | None
     total: float = 0.0
-
-
-@pytest.fixture(autouse=True)
-def _fresh() -> Any:
-    _reset_slot_job_fakes()
-    yield
-    _lock_probe[0] = None
 
 
 def _coordinator(pv: list[str] | None = None, stored: Any = "absent") -> EffyCoordinator:

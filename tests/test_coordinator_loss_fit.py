@@ -21,14 +21,15 @@ from tests.test_coordinator_slot import (
     _FakeEntry,
     _FakeHass,
     _loss_calls,
+    _loss_gross,
     _loss_raise_next,
     _loss_rebuild_calls,
     _loss_rebuild_empty_next,
     _loss_store,
     _lock_probe,
     _noise_raise_next,
-    _reset_slot_job_fakes,
     _storage_seen,
+    fresh_slot_job,  # noqa: F401
 )
 
 UTC = timezone.utc
@@ -40,12 +41,7 @@ NoiseLevels = _calc_mod.NoiseLevels
 STANDBY = DrainState(estimate=2.0, count=3)
 LEVELS = {PV: NoiseLevels(17.0, 12.0)}
 
-
-@pytest.fixture(autouse=True)
-def _fresh() -> Any:
-    _reset_slot_job_fakes()
-    yield
-    _lock_probe[0] = None
+pytestmark = pytest.mark.usefixtures("fresh_slot_job")
 
 
 def _coordinator(*, bms: list[str] | None = None, standby: Any = STANDBY) -> EffyCoordinator:
@@ -83,7 +79,7 @@ class TestFeed:
 
     async def test_a_state_a_job_did_not_change_is_not_saved_again(self, monkeypatch: Any) -> None:
         coord = _coordinator()
-        unchanged = LossState(gross=7.0)
+        unchanged = LossState(non_pv=_loss_gross(7.0))
         coord._loss_state = unchanged
 
         async def same(hass: Any, options: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
@@ -125,7 +121,8 @@ class TestFeed:
 
 class TestRestore:
     async def test_a_restart_resumes_from_the_stored_state_and_feeds_the_catch_up(self) -> None:
-        stored = LossState(gross=12.5, last_slot=datetime(2026, 12, 16, 9, 55, tzinfo=UTC))
+        at = datetime(2026, 12, 16, 9, 55, tzinfo=UTC)
+        stored = LossState(non_pv=_loss_gross(12.5), last_slot=at)
         _loss_store["data"] = _calc_mod.loss_restore_data(stored)
         coord = _coordinator()
         assert coord.loss_state is None  # loaded at the first job, under the lock
@@ -210,7 +207,7 @@ class TestPublication:
         async with coord._recorder_job_lock():
             await coord._async_rebuild_loss()
         assert len(calls) == 2 and calls[1][0] is coord.loss_state
-        assert coord.loss_state is not None and coord.loss_state.gross == 99.0
+        assert coord.loss_state is not None and coord.loss_state.non_pv.gross == 99.0
 
     async def test_a_failing_publication_fails_no_job_and_is_tried_again(
         self, monkeypatch: Any
@@ -245,11 +242,11 @@ class TestRebuild:
         [(options, now, standby, levels, lock_held)] = _loss_rebuild_calls
         assert (options, now, standby, levels) == (coord._entry.options, NOW, STANDBY, LEVELS)
         assert lock_held is True
-        assert coord.loss_state is not None and coord.loss_state.gross == 99.0
+        assert coord.loss_state is not None and coord.loss_state.non_pv.gross == 99.0
         assert len(_loss_store["saves"]) == 1
 
     async def test_a_replay_with_nothing_to_fit_keeps_the_previous_state(self) -> None:
-        previous = LossState(gram={("a:x", "a:x"): 5.0}, gross=7.0)
+        previous = LossState(non_pv=_loss_gross(7.0, gram={("a:x", "a:x"): 5.0}))
         _loss_store["data"] = _calc_mod.loss_restore_data(previous)
         coord = _coordinator()
         coord._now = lambda: NOW  # type: ignore[method-assign]
@@ -303,7 +300,7 @@ class TestStoredStateOfTheJointFit:
 
     @staticmethod
     def _joint() -> dict[str, Any]:
-        data = _calc_mod.loss_restore_data(LossState(gross=3.0, last_slot=NOW))
+        data = _calc_mod.loss_restore_data(LossState(non_pv=_loss_gross(3.0), last_slot=NOW))
         data.pop("pv")
         data.pop("pv_inputs")
         return {**data, "version": 1}
@@ -313,7 +310,7 @@ class TestStoredStateOfTheJointFit:
         coord = _coordinator()
         await _job(coord)
         assert len(_loss_rebuild_calls) == 1 and _loss_calls == []
-        assert coord.loss_state is not None and coord.loss_state.gross == 99.0
+        assert coord.loss_state is not None and coord.loss_state.non_pv.gross == 99.0
         await _job(coord, NOW.replace(minute=5))
         assert len(_loss_rebuild_calls) == 1 and len(_loss_calls) == 1
         assert _calc_mod.loss_state_from_restore(_loss_store["saves"][0][0]) is not None
@@ -326,10 +323,11 @@ class TestStoredStateOfTheJointFit:
         assert coord.loss_state == LossState() and _loss_calls == []
         await _job(coord, NOW.replace(minute=5))
         assert len(_loss_rebuild_calls) == 2
-        assert coord.loss_state is not None and coord.loss_state.gross == 99.0
+        assert coord.loss_state is not None and coord.loss_state.non_pv.gross == 99.0
 
     async def test_a_state_of_the_two_stages_resumes_without_a_replay(self) -> None:
-        _loss_store["data"] = _calc_mod.loss_restore_data(LossState(gross=3.0, last_slot=NOW))
+        state = LossState(non_pv=_loss_gross(3.0), last_slot=NOW)
+        _loss_store["data"] = _calc_mod.loss_restore_data(state)
         await _job(_coordinator())
         assert _loss_rebuild_calls == [] and len(_loss_calls) == 1
 

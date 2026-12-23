@@ -397,13 +397,13 @@ class TestTheButtonRebuild:
     ) -> None:
         world, now = await self._six_days(monkeypatch)
         held = DrainState(estimate=1.8, count=3)  # every load of the six days is a burst
-        filled = await _history.async_fill_burst_cache(object(), _opts(), held, now)
+        filled = await _history.async_fill_bursts(object(), _opts(), held, now)
         assert filled.bursts
         assert filled.bursts_since == T0 + timedelta(days=self.DAYS) - SLOT - timedelta(days=5)
         assert replace(filled, bursts=(), bursts_since=None) == held
         world.raw_calls.clear()
         world.stats_calls.clear()
-        assert await _history.async_fill_burst_cache(object(), _opts(), filled, now) is filled
+        assert await _history.async_fill_bursts(object(), _opts(), filled, now) is filled
         assert world.raw_calls == [] and world.stats_calls == []
 
     async def test_a_restart_replay_keeps_the_list_complete_unless_it_leaves_a_gap(

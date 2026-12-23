@@ -451,8 +451,8 @@ restored with the standby sensor's extra data, and pruned to `max_history_days`.
 `bursts_since` says from which slot the list is complete. Where it does not
 cover the history window (a first start, the state of an earlier Effy, a longer
 history setting, a replay after a restart that leaves a gap), one replay of the
-window fills it (`async_fill_burst_cache`, `history.py`). The loss fit, the
-noise levels and the scoring read this list; they replay only without a standby
+window fills it (`async_fill_bursts`, `history.py`). The loss fit, the noise
+levels and the scoring read this list; they replay only without a standby
 machine.
 
 The list is the live machine's, which reads activity on noise-deducted PV while

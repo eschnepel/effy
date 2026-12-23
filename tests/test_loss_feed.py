@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from tests.support import FakeClock, FakeStorage, role_options
+from tests.support import ExecutorHass, FakeClock, FakeStorage, role_options
 from tests.test_history_recent_equivalence import _history
 
 # The pure functions live in the private calculation module history.py loaded.
@@ -90,20 +90,18 @@ def _oracle(first: datetime, last: datetime, skip: frozenset[datetime] = frozens
 
 def _same(a: Any, b: Any) -> None:
     assert a.last_slot == b.last_slot
-    assert dict(a.counts) == dict(b.counts)
-    assert dict(a.pv_counts) == dict(b.pv_counts)
     assert a.pv_inputs == b.pv_inputs
-    assert [(d.date, d.slots) for d in a.days] == [(d.date, d.slots) for d in b.days]
-    assert [(d.date, d.slots) for d in a.pv_days] == [(d.date, d.slots) for d in b.pv_days]
-    assert a.gross == pytest.approx(b.gross, rel=1e-9)
-    assert a.pv_gross == pytest.approx(b.pv_gross, rel=1e-9)
-    for gram_a, gram_b in ((a.gram, b.gram), (a.pv_gram, b.pv_gram)):
-        assert set(gram_a) == set(gram_b)
-        for pair, value in gram_b.items():
-            assert gram_a[pair] == pytest.approx(value, rel=1e-9)
-    for moment_a, moment_b in ((a.moment, b.moment), (a.pv_moment, b.pv_moment)):
-        for name, value in moment_b.items():
-            assert moment_a[name] == pytest.approx(value, rel=1e-9)
+    for stage_a, stage_b in ((a.non_pv, b.non_pv), (a.pv, b.pv)):
+        assert dict(stage_a.counts) == dict(stage_b.counts)
+        assert [(d.date, d.slots) for d in stage_a.days] == [
+            (d.date, d.slots) for d in stage_b.days
+        ]
+        assert stage_a.gross == pytest.approx(stage_b.gross, rel=1e-9)
+        assert set(stage_a.gram) == set(stage_b.gram)
+        for pair, value in stage_b.gram.items():
+            assert stage_a.gram[pair] == pytest.approx(value, rel=1e-9)
+        for name, value in stage_b.moment.items():
+            assert stage_a.moment[name] == pytest.approx(value, rel=1e-9)
 
 
 async def _update(
@@ -116,7 +114,7 @@ async def _update(
     **kwargs: Any,
 ) -> Any:
     return await _history.async_update_loss(
-        object(),
+        ExecutorHass(),
         OPTIONS if options is None else options,
         _calc.LossState() if state is None else state,
         now,
@@ -142,8 +140,8 @@ class TestFeed:
         _same(await _update(_storage(), options=options), _oracle(FIRST, SETTLED))
         raw = await _update(_storage(), levels={})  # no levels yet: the source reading
         assert (
-            raw.pv_gram[("a:sensor.pv", "a:sensor.pv")]
-            > _oracle(FIRST, SETTLED).pv_gram[("a:sensor.pv", "a:sensor.pv")]
+            raw.pv.gram[("a:sensor.pv", "a:sensor.pv")]
+            > _oracle(FIRST, SETTLED).pv.gram[("a:sensor.pv", "a:sensor.pv")]
         )
 
     async def test_a_silent_slot_and_a_slot_at_the_counter_resolution_count(self) -> None:
@@ -159,7 +157,7 @@ class TestFeed:
             grid = {0: 0.5, 1: 100.0}.get((start - FIRST) // SLOT, 0.0)
             storage.add_row(_history._effy_smoothed_entity_id(GRID), start, grid)
         state = await _update(storage)
-        assert state.counts == {GRID: 2}
+        assert state.non_pv.counts == {GRID: 2}
         assert state.last_slot == FIRST + 3 * SLOT
 
     async def test_a_slot_covered_by_a_discarded_burst_does_not_count(self) -> None:
@@ -201,11 +199,26 @@ class TestFeed:
         judged = await _update(storage, standby=_calc.DrainState(estimate=STANDBY_W))
         _same(judged, _oracle(FIRST, SETTLED, frozenset(stale)))
         believed = await _update(storage)
-        assert believed.gross == pytest.approx(_oracle(FIRST, SETTLED).gross, rel=1e-9)
-        assert believed.moment != judged.moment
+        wanted = _oracle(FIRST, SETTLED).non_pv
+        assert believed.non_pv.gross == pytest.approx(wanted.gross, rel=1e-9)
+        assert believed.non_pv.moment != judged.non_pv.moment
 
-    async def test_the_eps_input_and_the_additional_sensors_are_not_read(self) -> None:
-        options = {**OPTIONS, "eps_sensor": "sensor.eps", "additional_sensors": ["sensor.extra"]}
+    @pytest.mark.parametrize("flow", [150.0, -150.0])
+    async def test_a_slot_with_flow_at_the_eps_port_is_left_out(self, flow: float) -> None:
+        options = {**OPTIONS, "eps_sensor": "sensor.eps"}
+        storage = _storage()
+        storage.state_classes["sensor.eps"] = "measurement"
+        used = FIRST + 3 * SLOT
+        for start in _span(FIRST, NOW - SLOT):
+            eps = flow if start == used else 0.0
+            storage.add_row(_history._effy_smoothed_entity_id("sensor.eps"), start, eps)
+        _same(
+            await _update(storage, options=options),
+            _oracle(FIRST, SETTLED, frozenset({used})),
+        )
+
+    async def test_the_additional_sensors_are_not_read(self) -> None:
+        options = {**OPTIONS, "additional_sensors": ["sensor.extra"]}
         storage = _storage()
         _same(await _update(storage, options=options), _oracle(FIRST, SETTLED))
         read = {sid for call in storage.calls if call[0] == "statistics" for sid in call[1]}
@@ -270,8 +283,8 @@ class TestFeed:
     async def test_the_slots_name_the_pv_inputs_and_a_slot_with_pv_goes_to_stage_two(self) -> None:
         state = await _update(_storage())
         assert state.pv_inputs == (PV,)
-        assert state.pv_counts[PV] > 0 and state.counts.get(PV, 0) == 0
-        assert state.pv_counts[CHARGE] + state.counts[CHARGE] == sum(
+        assert state.pv.counts[PV] > 0 and state.non_pv.counts.get(PV, 0) == 0
+        assert state.pv.counts[CHARGE] + state.non_pv.counts[CHARGE] == sum(
             1 for start in _span(FIRST, SETTLED) if _values(start)["charge"] > 0.0
         )
 
@@ -334,23 +347,30 @@ class TestOnlyTheNewestDaysAreKept:
             for start in _span(FIRST - timedelta(days=day), FIRST - timedelta(days=day, hours=-1))
         ]
         held = _calc.loss_feed(_calc.LossState(), before)
-        assert len(held.days) == len(held.pv_days) == 10
+        assert len(held.non_pv.days) == len(held.pv.days) == 10
         state = await _update(_storage(), held)
         full = _calc.loss_feed(held, [_slot(start) for start in _span(FIRST, SETTLED)])
         # two history days: three calendar days of each stage
-        assert [d.date for d in state.days] == ["2026-12-14", "2026-12-15", "2026-12-16"]
-        assert [d.date for d in state.pv_days] == [d.date for d in state.days]
-        assert state.gram == pytest.approx(full.gram) and state.counts == full.counts
-        assert state.pv_gram == pytest.approx(full.pv_gram)
+        assert [d.date for d in state.non_pv.days] == ["2026-12-14", "2026-12-15", "2026-12-16"]
+        assert [d.date for d in state.pv.days] == [d.date for d in state.non_pv.days]
+        for stage, unpruned in ((state.non_pv, full.non_pv), (state.pv, full.pv)):
+            assert stage.gram == pytest.approx(unpruned.gram) and stage.counts == unpruned.counts
         assert _calc.loss_prune(state, 3) is state
 
 
 class TestRebuild:
+    async def test_the_replay_runs_in_the_executor_not_on_the_event_loop(self) -> None:
+        hass = ExecutorHass()
+        rebuilt = await _history.async_rebuild_loss(
+            hass, OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=_storage()
+        )
+        assert rebuilt.non_pv.days and hass.jobs == 1
+
     async def test_the_rebuild_replays_from_empty_over_the_history_window(self) -> None:
         storage = _storage()
         storage.retention = 2
         rebuilt = await _history.async_rebuild_loss(
-            object(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
+            ExecutorHass(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
         )
         _same(rebuilt, _oracle(FIRST, SETTLED))
 
@@ -359,7 +379,7 @@ class TestRebuild:
         storage.retention = 1
         options = {**OPTIONS, "max_history_days": 5}
         rebuilt = await _history.async_rebuild_loss(
-            object(), options, NOW, _calc.DrainState(), LEVELS, storage=storage
+            ExecutorHass(), options, NOW, _calc.DrainState(), LEVELS, storage=storage
         )
         _same(rebuilt, _oracle(SETTLED - timedelta(days=1), SETTLED))
 
@@ -367,10 +387,10 @@ class TestRebuild:
         storage = _storage()
         storage.retention = 2
         rebuilt = await _history.async_rebuild_loss(
-            object(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
+            ExecutorHass(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
         )
         again = await _history.async_rebuild_loss(
-            object(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
+            ExecutorHass(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
         )
         _same(again, rebuilt)
 
@@ -381,7 +401,7 @@ class TestRebuild:
         for hours in (3, 2, 1, 0):
             state = await _update(storage, state, now=NOW - timedelta(hours=hours))
         rebuilt = await _history.async_rebuild_loss(
-            object(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
+            ExecutorHass(), OPTIONS, NOW, _calc.DrainState(), LEVELS, storage=storage
         )
         _same(state, rebuilt)
         jobs, full = _calc.loss_fit(state), _calc.loss_fit(rebuilt)
@@ -428,7 +448,7 @@ class TestCuratedFixture:
                 )
         levels = {pv: _calc.NoiseLevels(gate=c, offset=c) for pv, c in _CEILINGS.items()}
         state = await _history.async_update_loss(
-            object(),
+            ExecutorHass(),
             document["config"],
             _calc.LossState(),
             now,
@@ -449,8 +469,8 @@ class TestCuratedFixture:
             kind, _, element = key.partition(":")
             return f"{kind}:{names[element]}" if element else names[kind]
 
-        assert dict(state.counts) == {renamed(k): v for k, v in expected.counts.items()}
-        assert dict(state.pv_counts) == {renamed(k): v for k, v in expected.pv_counts.items()}
+        for stage, wanted_stage in ((state.non_pv, expected.non_pv), (state.pv, expected.pv)):
+            assert dict(stage.counts) == {renamed(k): v for k, v in wanted_stage.counts.items()}
         assert state.pv_inputs == tuple(sorted(renamed(pv) for pv in expected.pv_inputs))
         fit, wanted = _calc.loss_fit(state), pure._calculation.loss_fit(expected)
         assert fit.parameters == pytest.approx(

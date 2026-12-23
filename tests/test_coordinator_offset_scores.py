@@ -25,8 +25,8 @@ from tests.test_coordinator_slot import (
     _offset_slot_calls,
     _offset_slot_raise_next,
     _offset_slot_return,
-    _reset_slot_job_fakes,
     _storage_seen,
+    fresh_slot_job,  # noqa: F401
 )
 from tests.test_offset_scoring import _days
 
@@ -37,12 +37,7 @@ DrainState = _calc_mod.DrainState
 NoiseLevels = _calc_mod.NoiseLevels
 STANDBY = DrainState(estimate=2.0, count=3)
 
-
-@pytest.fixture(autouse=True)
-def _fresh() -> Any:
-    _reset_slot_job_fakes()
-    yield
-    _lock_probe[0] = None
+pytestmark = pytest.mark.usefixtures("fresh_slot_job")
 
 
 def _coordinator(
@@ -107,7 +102,7 @@ class TestSchedule:
         await coord._async_recalculate_recent_and_report()
         assert held == [False]
         assert [lock_held for *_rest, lock_held in _offset_slot_calls] == [True]
-        assert coord._offset_search == {"algorithm": "wider_gap"}
+        assert coord._offsets.result == {"algorithm": "wider_gap"}
 
     async def test_a_search_that_a_later_one_overtook_is_dropped(self, monkeypatch: Any) -> None:
         _spy(monkeypatch)
@@ -129,7 +124,7 @@ class TestSchedule:
         await _score(coord, NOW + timedelta(minutes=5))  # the lock was free for it
         release.set()
         await first
-        assert coord._offset_search == {"algorithm": "two_best", "call": 1}
+        assert coord._offsets.result == {"algorithm": "two_best", "call": 1}
 
     async def test_it_is_scored_once_per_local_day(self, monkeypatch: Any) -> None:
         calls = _spy(monkeypatch)
@@ -284,7 +279,7 @@ class TestPublication:
         coord = _coordinator()
         _offset_slot_return[0] = _days(5)
         await _score(coord)
-        payload = coord._offset_search
+        payload = coord._offsets.result
         assert payload is not None
         assert payload["candidates"] == [] and payload["best"] is None and payload["days"] == 0
 
@@ -295,7 +290,7 @@ class TestNothingIsApplied:
         _offset_slot_return[0] = _days(12)
         levels = dict(coord.noise_levels)
         await _score(coord)
-        assert coord._offset_search is not None  # a result, only reported
+        assert coord._offsets.result is not None  # a result, only reported
         assert dict(coord.noise_levels) == levels
         assert coord._entry.options["noise_offset_percentile"] == 20
         assert coord._entry.data == {}
@@ -310,7 +305,7 @@ class TestCancellation:
         coord = _coordinator()
         with pytest.raises(asyncio.CancelledError):
             await _score(coord)
-        assert coord._offset_search is None
+        assert coord._offsets.result is None
 
 
 class TestFailures:
@@ -321,7 +316,7 @@ class TestFailures:
         coord = _coordinator()
         _offset_slot_raise_next[0] = True
         await _score(coord)
-        assert calls == [] and coord._offset_search is None
+        assert calls == [] and coord._offsets.result is None
         await _score(coord, NOW + timedelta(minutes=5))
         assert len(_offset_slot_calls) == 1
         await _score(coord, NOW + timedelta(hours=14))  # tomorrow
@@ -331,12 +326,12 @@ class TestFailures:
         calls = _spy(monkeypatch)
         coord = _coordinator()
         await _score(coord)
-        assert coord._offset_search == {"algorithm": "wider_gap", "call": 1}
+        assert coord._offsets.result == {"algorithm": "wider_gap", "call": 1}
 
         def boom(*_args: Any) -> Any:
             raise RuntimeError("scoring exploded")
 
         monkeypatch.setattr(_coord_mod, "noise_offset_published", boom)
         await _score(coord, NOW + timedelta(hours=14))
-        assert coord._offset_search == {"algorithm": "wider_gap", "call": 1}
+        assert coord._offsets.result == {"algorithm": "wider_gap", "call": 1}
         assert len(calls) == 1

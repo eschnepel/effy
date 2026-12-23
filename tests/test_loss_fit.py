@@ -71,8 +71,8 @@ def _slots(
     return slots
 
 
-def _fit(slots: list[Any], *, bounded: bool = True) -> Any:
-    return loss_fit(loss_feed(LossState(), slots), bounded=bounded)
+def _fit(slots: list[Any]) -> Any:
+    return loss_fit(loss_feed(LossState(), slots))
 
 
 class TestBoundedSolve:
@@ -196,14 +196,6 @@ class TestFit:
         fit = _fit(_slots(days=1, per_day=2))
         assert fit is not None and "a:pv" in fit.parameters
 
-    def test_the_unconstrained_fit_may_leave_the_bounds(self) -> None:
-        slots = _slots(a_pv=1.2, c_grid=-5.0)
-        fit = _fit(slots, bounded=False)
-        assert fit.parameters["a:pv"] == pytest.approx(1.2)
-        assert fit.parameters["c:grid"] == pytest.approx(-5.0)
-        assert fit.residual == pytest.approx(0.0, abs=1e-6)
-        assert _fit(slots).residual > 1.0
-
 
 class TestState:
     def test_chunks_give_the_same_state_as_one_go(self) -> None:
@@ -284,24 +276,25 @@ class TestState:
         data["last_slot"] = "yesterday-ish"
         restored = loss_state_from_restore(data)
         assert restored is not None and restored.last_slot is None
-        assert restored.gram == state.gram
+        assert restored.non_pv.gram == state.non_pv.gram
 
     def test_older_slots_fade_at_five_percent_per_kwh_of_gross_input(self) -> None:
         old = LossSlot(T0, {"pv": 600.0}, {"charge": 590.0}, STANDBY)  # 0.05 kWh
         new = LossSlot(T0 + SLOT, {"pv": 1200.0}, {"charge": 1190.0}, STANDBY)  # 0.1 kWh
         state = loss_feed(LossState(), [old, new])
         fade = 0.95**0.1
-        assert state.gram[("a:pv", "a:pv")] == pytest.approx(fade * 600.0**2 + 1200.0**2)
-        assert state.moment["a:pv"] == pytest.approx(fade * 600.0 * STANDBY + 1200.0 * STANDBY)
+        stage = state.non_pv
+        assert stage.gram[("a:pv", "a:pv")] == pytest.approx(fade * 600.0**2 + 1200.0**2)
+        assert stage.moment["a:pv"] == pytest.approx(fade * 600.0 * STANDBY + 1200.0 * STANDBY)
 
     def test_the_slots_of_an_element_are_counted(self) -> None:
-        state = loss_feed(LossState(), _slots(days=1, per_day=10))
-        assert state.counts["charge"] == state.days[0].slots == 10
-        assert 0 < state.counts["pv"] < 10
+        stage = loss_feed(LossState(), _slots(days=1, per_day=10)).non_pv
+        assert stage.counts["charge"] == stage.days[0].slots == 10
+        assert 0 < stage.counts["pv"] < 10
 
     def test_the_sums_per_day_are_kept(self) -> None:
         state = loss_feed(LossState(), _slots(days=4))
-        assert [day.date for day in state.days] == [
+        assert [day.date for day in state.non_pv.days] == [
             (T0 + timedelta(days=k)).date().isoformat() for k in range(4)
         ]
 
@@ -419,7 +412,8 @@ class TestCuratedFixture:
         self, slots: list[Any]
     ) -> None:
         state = loss_feed(LossState(decay=1.0), slots)
-        first, second = sum(d.slots for d in state.days), sum(d.slots for d in state.pv_days)
+        first = sum(d.slots for d in state.non_pv.days)
+        second = sum(d.slots for d in state.pv.days)
         assert 6000 < first + second < 6400  # ADR: 6,340
         assert second == sum(1 for s in slots if s.pv_contribution and _active(s))
         assert state.pv_inputs == ("pv1", "pv2", "pv3", "pv4")
@@ -458,13 +452,6 @@ class TestCuratedFixture:
         assert {"a:charge", "a:export"} <= fit.at_bound
         assert not {"a:grid", "a:discharge"} & fit.at_bound
         assert fit.parameters["a:grid"] < 1.0 and fit.parameters["a:discharge"] < 1.0
-
-    def test_the_unconstrained_fit_is_better_and_not_physical(self, slots: list[Any]) -> None:
-        state = loss_feed(LossState(decay=1.0), slots)
-        bounded, free = loss_fit(state), loss_fit(state, bounded=False)
-        assert free.residual < bounded.residual
-        assert min(value for name, value in free.parameters.items() if name.startswith("c:")) < 0.0
-        assert free.at_bound == frozenset()
 
 
 def _active(slot: Any) -> bool:

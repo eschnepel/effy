@@ -256,6 +256,7 @@ from .const import (
     HOUSEHOLD_CONSUMPTION_ENTITY_ID,
     HOUSEHOLD_CONSUMPTION_TODAY_ENTITY_ID,
     HOUSEHOLD_CONSUMPTION_TOTAL_ENTITY_ID,
+    NOISE_DEDUCTED_SUFFIX,
     PV_DELTA_INTEGRAL_TODAY_SUFFIX,
     PV_DELTA_TODAY_ENTITY_ID,
     PV_DELTA_TOTAL_ENTITY_ID,
@@ -1227,7 +1228,7 @@ def _effy_noise_deducted_entity_id(source_entity_id: str) -> str:
     Mirrors _effy_smoothed_entity_id's slug derivation, with a "_noise_deducted" suffix.
     """
     slug = slugify(source_entity_id.split(".")[-1])
-    return f"sensor.effy_{slug}_noise_deducted"
+    return f"sensor.effy_{slug}{NOISE_DEDUCTED_SUFFIX}"
 
 
 # This module, for ``RecorderStorage``: it looks the read functions up here at call time,
@@ -1835,9 +1836,7 @@ async def _compute_effective_slots(
     waterfall = phases.wrap("waterfall", distribute_loss)
     to_original_unit = phases.wrap("conversion", effective_in_original_unit)
     eps = eps_id(entry_options)
-    deduct: Mapping[str, NoiseLevels] = (
-        (noise or {}) if pv_noise_deduction_on(entry_options) else {}
-    )
+    deduct = _levels_to_deduct(entry_options, noise)
     with phases.stage("slot loop", items=len(slots)):
         for slot in slots:
             input_readings = readings_for_slot(
@@ -3111,6 +3110,21 @@ async def async_read_drain_events(
     return events
 
 
+def _slot_floor(moment: datetime) -> datetime:
+    """The start (UTC) of the slot that holds ``moment``."""
+    seconds = SLOT_MINUTES * 60
+    epoch = moment.timestamp()
+    return datetime.fromtimestamp(epoch - (epoch % seconds), tz=timezone.utc)
+
+
+def _levels_to_deduct(
+    entry_options: dict[str, Any], noise: Mapping[str, NoiseLevels] | None
+) -> Mapping[str, NoiseLevels]:
+    """The levels the waterfall and the activity test deduct: none while the noise switch is
+    off (ADR-030 decision 8)."""
+    return (noise or {}) if pv_noise_deduction_on(entry_options) else {}
+
+
 async def async_read_drain_activity(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
@@ -3157,9 +3171,7 @@ async def async_read_drain_activity(
     rows: dict[str, list[StatRow]] = await storage.statistics(list(statistic_ids), start, end)
     # ADR-030 decision 10: with the switch on, the PV inputs are tested on their noise-deducted
     # value, the rule the waterfall applies to the same smoothed value (TASK-0057)
-    deduct: Mapping[str, NoiseLevels] = (
-        (noise or {}) if pv_noise_deduction_on(entry_options) else {}
-    )
+    deduct = _levels_to_deduct(entry_options, noise)
     pv_ids = set(pv_input_ids(entry_options)) if deduct else set()
     active: dict[datetime, set[str]] = {}
     for statistic_id, stat_rows in rows.items():
@@ -3395,18 +3407,24 @@ async def _read_fit_slots(
     """The slots of ``[start, end)`` a loss fit can work on, in time order, each with the power
     (W) of its BMS inputs and of its outputs and its standby (W): the one rule of the loss fit
     and of the offset scoring. A slot needs the statistic of every configured counter and a
-    standby statistic plausible for ``standby_estimate`` (``async_read_efficiency_energy``) and
-    is none of the heating ``bursts``."""
+    standby statistic plausible for ``standby_estimate`` (``async_read_efficiency_energy``), is
+    none of the heating ``bursts`` and has no flow at the EPS port: the fit has no term for
+    that energy and would take it for a loss (ADR-030 Amendment 2026-12-23)."""
     energy, standby = await async_read_efficiency_energy(
         hass, entry_options, start, end, standby_estimate=standby_estimate, storage=storage
     )
+    left_out = set(bursts)
+    eps = eps_id(entry_options)
+    if eps is not None:
+        activity = await async_read_drain_activity(hass, entry_options, start, end, storage=storage)
+        left_out.update(slot for slot, active in activity.items() if eps in active)
     roles = efficiency_roles(entry_options)
     bms_inputs = [eid for eid in (roles.grid_import, roles.discharge) if eid]
     outputs = [eid for eid in (roles.charge, roles.grid_export) if eid]
     slots: list[tuple[datetime, dict[str, float], dict[str, float], float]] = []
     for slot in sorted(standby):
         known = energy.get(slot, {})
-        if slot in bursts or any(eid not in known for eid in [*bms_inputs, *outputs]):
+        if slot in left_out or any(eid not in known for eid in [*bms_inputs, *outputs]):
             continue
         slots.append(
             (
@@ -3556,7 +3574,7 @@ async def async_rebuild_standby(
     return replace(rebuilt, reference=None)
 
 
-async def async_fill_burst_cache(
+async def async_fill_bursts(
     hass: HomeAssistant,
     entry_options: dict[str, Any],
     state: DrainState,
@@ -3571,9 +3589,7 @@ async def async_fill_burst_cache(
     if not bms_input_ids(entry_options):
         return state
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
-    slot_seconds = SLOT_MINUTES * 60
-    epoch = now.timestamp()
-    last = datetime.fromtimestamp(epoch - (epoch % slot_seconds) - slot_seconds, tz=timezone.utc)
+    last = _slot_floor(now) - timedelta(minutes=SLOT_MINUTES)
     start = last - efficiency_rebuild_window(entry_options, storage.retention_days())
     if state.bursts_since is not None and state.bursts_since <= start:
         return state
@@ -3615,13 +3631,12 @@ async def _read_noise_silent_slots(
     are silent for the noise logic, with the heating bursts that were left out (ADR-030
     decisions 2, 3). Shared by the learning of the levels and the scoring of the offset
     percentile candidates, so that both find the same slots: raw activity, whatever the switch
-    says, because the silent slots are found on the readings the levels are for and a level
-    cannot depend on itself (decision 10 leaves the learning alone). ``bursts`` is the burst
-    list the standby machine keeps; only without one (``None``, no machine) is it replayed
+    says, because the silent slots are found on the readings the levels are for (decision 10
+    leaves the learning alone). Only the burst list the standby machine keeps is judged on its
+    noise-deducted activity with the switch on (ADR-018 Amendment 2026-12-23). ``bursts`` is
+    that list; only without one (``None``, no machine) is it replayed
     here, judged against ``reference``."""
-    slot_seconds = SLOT_MINUTES * 60
-    epoch = now.timestamp()
-    end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
+    end = _slot_floor(now)
     history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
     start = end - timedelta(days=history_days)
     activity = await async_read_drain_activity(hass, entry_options, start, end, storage=storage)
@@ -3695,9 +3710,11 @@ async def async_read_offset_scoring_slots(
     """The slots the walk-forward scoring of the offset percentile candidates works on
     (ADR-030 decision 6, Amendment 2026-12-18, TASK-0063).
 
-    The history window up to the last completed slot as of ``now``, every slot of it that has
-    the standby statistic and the statistic of every configured counter (the loss feed's own
-    rule) and is no heating burst, with the raw ``mean`` and ``max`` of each power-family PV
+    The history window up to the last completed slot as of ``now``, every slot of it that the
+    loss fit can work on (``_read_fit_slots``, the loss feed's own rule), and every other
+    silent slot with a PV reading, marked ``fit=False``: it teaches the noise levels, so that
+    they are those ``async_learn_noise_levels`` learns, and nothing else. Each with the raw
+    ``mean`` and ``max`` of each power-family PV
     input in the unit of its sensor (the levels are learned and deducted there, like
     ``async_learn_noise_levels`` and ``async_read_loss_pv`` do) and ``pv_scale`` taking that unit
     to W (1000 for a kW sensor), the charge and export in W, the standby in W, whether it is
@@ -3714,13 +3731,11 @@ async def async_read_offset_scoring_slots(
     start, end, silent, burst_slots = await _read_noise_silent_slots(
         hass, entry_options, now, reference, storage, bursts
     )
-    classes = await _classify_sensors(hass, get_recorder(hass), pv_ids, storage)
-    power_ids = [eid for eid in pv_ids if not classes[eid][1]]
-    if not power_ids:
+    # the power-family inputs only: an energy-family one has no levels and no maximum
+    scale = await async_read_pv_scales(hass, entry_options, storage=storage)
+    if not scale:
         return []
-    kilowatts = {eid for eid in power_ids if classes[eid][0] == "kW"}
-    scale = {eid: 1000.0 for eid in kilowatts}
-    rows = await storage.statistics(power_ids, start, end)
+    rows = await storage.statistics(list(scale), start, end)
     readings: dict[datetime, dict[str, tuple[float, float]]] = {}
     for eid, pv_rows in rows.items():
         for row in pv_rows:
@@ -3732,15 +3747,15 @@ async def async_read_offset_scoring_slots(
                 float(peak if peak is not None else 0.0),
             )
     slots: list[OffsetScoreSlot] = []
-    for slot, bms_inputs, outputs, standby_w in await _read_fit_slots(
-        hass,
-        entry_options,
-        start,
-        end,
-        bursts=burst_slots,
-        standby_estimate=reference,
-        storage=storage,
-    ):
+
+    def add(
+        slot: datetime,
+        bms_inputs: Mapping[str, float],
+        outputs: Mapping[str, float],
+        standby_w: float,
+        *,
+        fit: bool,
+    ) -> None:
         pv_slot = readings.get(slot, {})
         slots.append(
             OffsetScoreSlot(
@@ -3752,8 +3767,24 @@ async def async_read_offset_scoring_slots(
                 outputs=outputs,
                 standby=standby_w,
                 pv_scale=scale,
+                fit=fit,
             )
         )
+
+    for slot, bms_inputs, outputs, standby_w in await _read_fit_slots(
+        hass,
+        entry_options,
+        start,
+        end,
+        bursts=burst_slots,
+        standby_estimate=reference,
+        storage=storage,
+    ):
+        add(slot, bms_inputs, outputs, standby_w, fit=True)
+    # the levels learn from every silent reading, so the scoring needs those the fit leaves out
+    for slot in sorted((silent & readings.keys()) - {slot.start for slot in slots}):
+        add(slot, {}, {}, 0.0, fit=False)
+    slots.sort(key=lambda slot: slot.start)
     return slots
 
 
@@ -3806,11 +3837,8 @@ async def async_update_noise_deducted(
     if not pv_ids:
         return {}
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
-    slot_seconds = SLOT_MINUTES * 60
-    epoch = now.timestamp()
-    end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
-    start_epoch = (end - RECENT_RECALC_WINDOW).timestamp()
-    start = datetime.fromtimestamp(start_epoch - (start_epoch % slot_seconds), tz=timezone.utc)
+    end = _slot_floor(now)
+    start = _slot_floor(end - RECENT_RECALC_WINDOW)
     series = await _noise_deducted_series(storage, pv_ids, levels, start, end)
     if not series:
         return {}
@@ -3854,9 +3882,7 @@ async def async_push_noise_deducted_history(
     if not pv_ids:
         return 0
     storage = _storage_or_default(hass, storage, _NO_TIMINGS)
-    slot_seconds = SLOT_MINUTES * 60
-    epoch = now.timestamp()
-    end = datetime.fromtimestamp(epoch - (epoch % slot_seconds), tz=timezone.utc)
+    end = _slot_floor(now)
     window = efficiency_rebuild_window(entry_options, storage.retention_days())
     hour_epoch = (int((end - window).timestamp()) + 3599) // 3600 * 3600
     start = datetime.fromtimestamp(hour_epoch, tz=timezone.utc)
@@ -4009,9 +4035,9 @@ async def async_update_loss(
     (``drain_burst_slots``) does not. A slot that lacks the statistic of a configured counter
     or the standby statistic is unknown and is left out; a PV input without a statistic has no
     power. A recorded standby outside the plausible band of the standby estimate ``standby``
-    holds (``standby_plausible``) is no standby statistic: the slot is left out too. The EPS
-    input and the
-    additional sensors are not read. Nothing is read without a BMS input or without new slots.
+    holds (``standby_plausible``) is no standby statistic: the slot is left out too, and so is
+    a slot with flow at the EPS port. The additional sensors are not read. Nothing is read
+    without a BMS input or without new slots.
     """
     if not loss_enabled(entry_options):
         return state
@@ -4044,8 +4070,14 @@ async def async_update_loss(
         inputs.update(bms_inputs)
         slots.append(LossSlot(slot, inputs, outputs, standby_w, frozenset(pv_ids)))
     history_days = int(entry_options.get(CONF_MAX_HISTORY_DAYS, DEFAULT_MAX_HISTORY_DAYS))
-    # one day more: a window of N days starts and ends within a day
-    return loss_prune(loss_feed(state, slots), history_days + 1)
+
+    def feed() -> LossState:
+        # one day more: a window of N days starts and ends within a day
+        return loss_prune(loss_feed(state, slots), history_days + 1)
+
+    # seconds of work for a whole window, so not on the event loop; the state is immutable
+    fed: LossState = await hass.async_add_executor_job(feed)
+    return fed
 
 
 async def async_read_pv_scales(

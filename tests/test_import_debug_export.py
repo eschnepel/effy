@@ -144,6 +144,12 @@ class TestAnonymize:
             "end"
         ] == pytest.approx(1793743500.0 - 234 * 86400)
 
+    def test_the_day_the_noise_levels_were_learned_moves_with_the_times(self) -> None:
+        document = _document()
+        document["inputs"]["noise_levels"] = {"discovered": "2026-11-04", "levels": {}}
+        out, _report = tool.anonymize(document, anchor=date(2026, 3, 15))
+        assert out["inputs"]["noise_levels"]["discovered"] == "2026-03-15"
+
     def test_without_an_anchor_the_times_are_kept(self) -> None:
         out, report = self._run(anchor=None)
         assert out["inputs"]["ran_at"] == _document()["inputs"]["ran_at"]

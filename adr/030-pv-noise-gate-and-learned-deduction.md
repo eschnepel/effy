@@ -926,7 +926,7 @@ measurement is the fallback of the switch-on efficiency; the scorer of decision
 
 ## Amendment 2026-12-23 (branch review)
 
-The review of the branch against its base found three defects (TASK-0067).
+The review of the branch against its base found these defects (TASK-0067).
 
 - **The 1 W bins are 1 W for any sensor** (decisions 2 and 6). The histogram
   binned the maxima in the unit of the sensor, so a kW sensor got bins of 1 kW,
@@ -947,3 +947,17 @@ The review of the branch against its base found three defects (TASK-0067).
   `stage_1_slots` and `stage_2_slots` count the slots of those days. Days are
   counted per stage, so a stage that got no slot for a while keeps its
   intervals.
+- **A slot with flow at the EPS port is not fitted** (decision 5). The fit has
+  no term for that energy and counted it as a loss, which lowered the factors of
+  the discharge path that the efficiencies are made of. Such a slot is left out
+  of the loss fit and of the offset scoring, as it is impure for the measured
+  efficiency (ADR-023 decision 4).
+- **The scoring learns the levels from the same readings as the live learning**
+  (decision 6). Silent slots that the fit cannot use (no standby or counter
+  statistic) were missing, so a candidate was scored with levels the setting
+  would not produce. They now teach the levels and are neither fitted nor
+  scored. On the 28 days of the 2026-12-21 export the best percentile is p22
+  (p32 before); p20, the one in use, is 0.11 % worse.
+- **The loss fit is fed in an executor**, and it is loaded before the sensors
+  are added, so that with the switch on the efficiencies start on the loss fit
+  basis instead of showing the measured value until the first slot job.

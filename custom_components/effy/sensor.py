@@ -44,7 +44,6 @@ least one BMS input is configured.
 from __future__ import annotations
 
 from collections.abc import Callable
-import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -72,6 +71,7 @@ from .calculation import (
     drain_restore_data,
     effective_in_original_unit,
     noise_deducted,
+    parse_reading,
     run_restore_data,
     battery_restore_data,
 )
@@ -1308,13 +1308,7 @@ class EffyNoiseDeductedSensor(RestoreEntity, SensorEntity):  # type: ignore[misc
         if state is None:
             return False
         unit: str | None = state.attributes.get("unit_of_measurement")
-        reading: float | None
-        try:
-            reading = float(state.state)
-        except (TypeError, ValueError):
-            reading = None
-        if reading is not None and not math.isfinite(reading):
-            reading = None
+        reading = parse_reading(state.state)
         levels = self._coordinator.noise_levels.get(self._source_entity_id)
         value = None if reading is None else round(noise_deducted(reading, levels), 3)
         changed = value != self._attr_native_value

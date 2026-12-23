@@ -106,20 +106,20 @@ def _slot(start: datetime, pv: float, grid: float = 100.0, charge: float = 90.0)
 class TestStageAssignment:
     def test_a_slot_with_no_pv_above_zero_goes_to_stage_one_only(self) -> None:
         state = loss_feed(LossState(), [_slot(T0, 0.0)])
-        assert state.counts == {"grid": 1, "charge": 1} and not state.pv_gram
-        assert state.pv_days == () and len(state.days) == 1
+        assert state.non_pv.counts == {"grid": 1, "charge": 1} and not state.pv.gram
+        assert state.pv.days == () and len(state.non_pv.days) == 1
 
     def test_a_slot_with_a_pv_input_above_zero_goes_to_stage_two_only(self) -> None:
         state = loss_feed(LossState(), [_slot(T0, 35.0)])
-        assert state.pv_counts == {"pv": 1, "grid": 1, "charge": 1} and not state.gram
-        assert state.days == () and len(state.pv_days) == 1
+        assert state.pv.counts == {"pv": 1, "grid": 1, "charge": 1} and not state.non_pv.gram
+        assert state.non_pv.days == () and len(state.pv.days) == 1
 
     def test_a_pv_reading_cut_off_to_zero_leaves_the_slot_in_stage_one(self) -> None:
         # the noise-deducted value of a reading at or below the gate is exactly 0
         cut = _calc.noise_deducted(15.0, NoiseLevels(GATE, 12.0))
         assert cut == 0.0
         state = loss_feed(LossState(), [_slot(T0, cut), _slot(T0 + SLOT, 35.0)])
-        assert state.counts["grid"] == 1 and state.pv_counts["grid"] == 1
+        assert state.non_pv.counts["grid"] == 1 and state.pv.counts["grid"] == 1
 
     def test_one_pv_string_above_zero_is_enough_for_stage_two(self) -> None:
         slot = LossSlot(
@@ -130,26 +130,27 @@ class TestStageAssignment:
             frozenset({"pv1", "pv2"}),
         )
         state = loss_feed(LossState(), [slot])
-        assert state.pv_counts["pv2"] == 1 and "pv1" not in state.pv_counts
-        assert state.pv_inputs == ("pv1", "pv2") and not state.gram
+        assert state.pv.counts["pv2"] == 1 and "pv1" not in state.pv.counts
+        assert state.pv_inputs == ("pv1", "pv2") and not state.non_pv.gram
 
     def test_without_a_pv_marking_every_slot_is_a_stage_one_slot(self) -> None:
         slot = LossSlot(T0, {"pv": 80.0, "grid": 50.0}, {"charge": 120.0}, 2.0)
         state = loss_feed(LossState(), [slot])
-        assert state.counts["pv"] == 1 and not state.pv_gram and state.pv_inputs == ()
+        assert state.non_pv.counts["pv"] == 1 and not state.pv.gram and state.pv_inputs == ()
 
     def test_a_slot_without_an_active_input_is_in_neither_stage(self) -> None:
         quiet = LossSlot(T0, {"pv": 0.0, "grid": 0.0}, {"charge": 5.0}, 2.0, PV)
         state = loss_feed(LossState(), [quiet])
-        assert not state.gram and not state.pv_gram and state.last_slot == T0
+        assert not state.non_pv.gram and not state.pv.gram and state.last_slot == T0
 
     def test_each_stage_fades_on_its_own_gross_input(self) -> None:
         slots = [_slot(T0, 0.0), _slot(T0 + SLOT, 600.0), _slot(T0 + 2 * SLOT, 0.0)]
         state = loss_feed(LossState(), slots)
-        assert state.gross == pytest.approx(2 * 100.0 * (5 / 60) / 1000.0)
-        assert state.pv_gross == pytest.approx(700.0 * (5 / 60) / 1000.0)
+        assert state.non_pv.gross == pytest.approx(2 * 100.0 * (5 / 60) / 1000.0)
+        assert state.pv.gross == pytest.approx(700.0 * (5 / 60) / 1000.0)
         fade = state.decay ** (100.0 * (5 / 60) / 1000.0)
-        assert state.gram[("a:grid", "a:grid")] == pytest.approx(fade * 100.0**2 + 100.0**2)
+        grid = ("a:grid", "a:grid")
+        assert state.non_pv.gram[grid] == pytest.approx(fade * 100.0**2 + 100.0**2)
 
     def test_chunks_give_the_same_two_stage_state_as_one_go(self) -> None:
         slots = _world()
@@ -158,7 +159,7 @@ class TestStageAssignment:
         for start in range(0, len(slots), 23):
             chunked = loss_feed(chunked, slots[start : start + 23])
         assert chunked == whole
-        assert whole.gram and whole.pv_gram
+        assert whole.non_pv.gram and whole.pv.gram
 
 
 class TestSyntheticRecovery:
@@ -197,9 +198,9 @@ class TestSyntheticRecovery:
         assert fit.offsets["pv"] == pytest.approx(8.0, abs=0.05)
         assert fit.residual == pytest.approx(0.0, abs=1e-2)
         # a stage 2 fit that keeps c >= 0 and the learned offset: c would have to be negative
-        stage_two = _calc._loss_stage_two(state)
+        stage_two = state.pv
         pinned = _calc.loss_pinned_fit(state)
-        with_constant = _calc._loss_problem(stage_two, _pinned_columns(state), (), {}, True)
+        with_constant = _calc._loss_problem(stage_two, _pinned_columns(state), (), {})
         constant_fit = _calc._loss_solution(with_constant, {})
         assert constant_fit.values["c:pv"] == 0.0 and pinned is not None
         assert constant_fit.residual > 1e3 * max(fit.residual, 1.0)
@@ -208,9 +209,9 @@ class TestSyntheticRecovery:
         """A too low offset leaves the PV value too high, which a constant loss c >= 0 can take
         off (c = a * 6 W here); a too high one it cannot, so the offset is what is optimised."""
         state = loss_feed(LossState(), _world(true_offset=12.0, learned_offset=6.0))
-        stage_two = _calc._loss_stage_two(state)
+        stage_two = state.pv
         constant = _calc._loss_solution(
-            _calc._loss_problem(stage_two, _pinned_columns(state), (), {}, True), {}
+            _calc._loss_problem(stage_two, _pinned_columns(state), (), {}), {}
         )
         assert constant.values["c:pv"] == pytest.approx(0.96 * 6.0, abs=0.05)
         assert constant.residual == pytest.approx(0.0, abs=1e-2)
@@ -248,8 +249,8 @@ class TestSyntheticRecovery:
 
 def _pinned_columns(state: Any) -> dict[str, float]:
     """The stage 1 solution by internal column, as stage 2 pins it."""
-    stage_one = _calc._loss_stage_one(state)
-    return dict(_calc._loss_solution(_calc._loss_problem(stage_one, {}, (), {}, True), {}).values)
+    stage_one = state.non_pv
+    return dict(_calc._loss_solution(_calc._loss_problem(stage_one, {}, (), {}), {}).values)
 
 
 class TestPinning:
@@ -329,7 +330,7 @@ class TestFallbackWithoutStageOne:
         self,
     ) -> None:
         state = loss_feed(LossState(), _world(plain_slots=False))
-        assert not state.gram and state.pv_gram
+        assert not state.non_pv.gram and state.pv.gram
         assert _calc.loss_pinned_fit(state) is None
         fit = loss_fit(state, levels=_levels())
         assert set(fit.stages.values()) == {2}
@@ -533,10 +534,10 @@ class TestRestore:
     def test_a_state_with_only_stage_one_restores_with_an_empty_stage_two(self) -> None:
         state = loss_feed(LossState(), _world(pv_slots=False, days=2))
         restored = _calc.loss_state_from_restore(_calc.loss_restore_data(state))
-        assert restored == state and not restored.pv_gram and restored.pv_inputs == ("pv",)
+        assert restored == state and not restored.pv.gram and restored.pv_inputs == ("pv",)
 
     def test_a_rebuild_that_took_only_pv_slots_is_not_an_empty_replay(self) -> None:
         rebuilt = loss_feed(LossState(), _world(plain_slots=False, days=2))
-        assert not rebuilt.gram and rebuilt.pv_gram
+        assert not rebuilt.non_pv.gram and rebuilt.pv.gram
         assert _calc.loss_keep_state(rebuilt, self.STATE) is rebuilt
         assert _calc.loss_keep_state(LossState(), self.STATE) is self.STATE

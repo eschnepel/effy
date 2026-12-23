@@ -232,6 +232,15 @@ def _shift_epochs(value: Any, seconds: float) -> Any:
     return value
 
 
+def _shift_discovery_date(inputs: dict[str, Any], days: int) -> None:
+    """The day the noise levels were learned is a date without a time, which ``_shifter``
+    does not see: left as it is it would give away the run's date and with it the shift."""
+    levels = inputs.get("noise_levels")
+    if isinstance(levels, dict) and isinstance(levels.get("discovered"), str):
+        discovered = date.fromisoformat(levels["discovered"]) + timedelta(days=days)
+        levels["discovered"] = discovered.isoformat()
+
+
 def _fix_observed(cache: dict[str, Any]) -> None:
     """What the cache keys by a property of the names or the times that a rename or a shift
     breaks. ``statistics_units`` is keyed by the sorted, comma-joined IDs: sorted again.
@@ -280,6 +289,7 @@ def anonymize(
     out = _map_all(out, lambda text: shift(rename(text)))
     if days:
         out = _shift_epochs(out, days * 86400.0)
+        _shift_discovery_date(out["inputs"], days)
     _fix_observed(out["cache"])
     meta = out["meta"]
     meta["time_zone"] = GENERIC_TIME_ZONE

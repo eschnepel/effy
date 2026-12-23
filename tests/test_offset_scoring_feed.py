@@ -107,14 +107,16 @@ class TestSlots:
         assert burst not in {s.start for s in await _read(storage, reference=STANDBY_W)}
         assert burst in {s.start for s in await _read(storage)}
 
-    async def test_a_slot_without_the_standby_or_a_counter_is_left_out(self) -> None:
+    async def test_a_slot_without_the_standby_or_a_counter_teaches_the_levels_only(self) -> None:
         storage = _with_maxima(_storage())
         lost_standby, lost_counter = FIRST + 4 * SLOT, FIRST + 6 * SLOT
         del storage.rows[STANDBY_ID][lost_standby]
         del storage.rows[CHARGE][lost_counter]
-        starts = {slot.start for slot in await _read(storage)}
-        assert lost_standby not in starts and lost_counter not in starts
-        assert FIRST + 5 * SLOT in starts
+        slots = {slot.start: slot for slot in await _read(storage)}
+        for lost in (lost_standby, lost_counter):
+            # kept only where the slot is silent: its reading is one the levels learn from
+            assert lost not in slots or (slots[lost].silent and not slots[lost].fit)
+        assert slots[FIRST + 5 * SLOT].fit
 
     async def test_an_input_without_a_row_in_a_slot_has_no_reading_there(self) -> None:
         storage = _with_maxima(_storage())
@@ -193,9 +195,9 @@ class TestUnits:
         assert slot.pv_maxima[PV] == pytest.approx(v["raw"] + PEAK)
         assert slot.pv_scale == {PV: 1000.0}
 
-    async def test_a_watt_pv_sensor_has_no_scale(self) -> None:
+    async def test_a_watt_pv_sensor_has_a_scale_of_one(self) -> None:
         slots = await _read(_with_maxima(_storage()))
-        assert all(s.pv_scale == {} for s in slots)
+        assert all(s.pv_scale == {PV: 1.0} for s in slots)
 
     @pytest.mark.parametrize("unit", ["kW", "W"])
     @pytest.mark.parametrize("percentile", [20, 60])

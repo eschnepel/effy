@@ -153,6 +153,7 @@ started and takes over the rework.
 | PV energy today, all PV | effective | energy | combined | today | pv | input | pv |
 | PV energy total, all PV | effective | energy | combined | total | pv | input | pv |
 | PV share now | pv | share | system | slot | pv | input | share |
+| Loss fit | loss | count | system | slot | bms | output | loss_fit |
 | Household import meter | derived / smoothed | power | source | slot | household | input (`both` if signed) | household_import |
 | Household export meter | derived / smoothed | power | source | slot | household | output | household_export |
 | Household consumption now | consumption | power | system | slot | household | output | consumption |
@@ -396,3 +397,14 @@ The sensor has `quantity` `power`, `scope` `source` (listed under its input in
 the aggregations `mean` and `state`: the row "PV input, noise-deducted" of the
 table above. A reader that does not know the value ignores the group.
 `schema_version` stays 2: the value is additive.
+
+## Amendment — 2026-12-23 (implementation, TASK-0062)
+
+**Reason:** ADR-030 decision 5 publishes the loss fit diagnostic sensor, which
+is no power, energy, efficiency or share.
+
+**Decision:** `series` gets the value `loss`, `quantity` the value `count` (the
+state is the number of elements with a fit) and `function` the value `loss_fit`.
+The sensor has `scope` `system`, `span` `slot`, `role` `bms`, `direction`
+`output` and the aggregations `mean`, `min` and `max`. The values are additive:
+`schema_version` stays 2.
