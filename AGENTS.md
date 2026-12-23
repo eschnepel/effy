@@ -15,7 +15,7 @@ Run ruff, ruff-format, mdformat and mypy only through pre-commit:
 every merge of another branch (such as the integration branch) into your own
 branch, so the formatting changes stay small and conflicts stay small. Fix
 everything it reports and commit the result. Line-ending-only changes that
-mdformat makes are fine to commit.
+mdformat makes should be committed as they are.
 
 ### Issue tracker
 
