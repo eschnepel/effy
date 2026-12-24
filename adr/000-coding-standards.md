@@ -1,15 +1,6 @@
 # ADR-000 – Code Quality Standards, Programming Style & Core Concepts
 
-**Date:** 2026-06-30 **Status:** Accepted **Last updated:** 2026-10-06 — §1's
-tooling table gained `mdformat`, now wired into `.pre-commit-config.yaml`
-(previously `.mdformat.toml` existed but nothing ran it), adopted from the
-sibling Shady project along with the `mdformat-simple-breaks` additional
-dependency Shady doesn't need (Effy's `.mdformat.toml` enables the
-`simple_breaks` extension, not Shady's `tables`); also new §1a documents CodeQL,
-which §1's tooling table did not previously mention at all despite
-`.github/workflows/codeql.yml` already existing: the `main`/`tests` path-scoped
-job split (`.github/codeql/codeql-config-main.yml` / `codeql-config-tests.yml`),
-likewise adopted from the sibling Shady project.
+**Date:** 2026-06-30 **Status:** Accepted **Last updated:** 2026-12-24
 
 ---
 
@@ -93,20 +84,22 @@ statement (e.g. `class EffySensor(SensorEntity):  # type: ignore[misc]`), and
 `def` line below it — mypy's reported line number is authoritative and should
 never be guessed at.
 
-`calculation.py` has zero Home Assistant imports and is held to the full,
-unsuppressed strict standard — it is pure, framework-independent Python and is
-tested as such (see §6).
+The `calculation` package has zero Home Assistant imports and is held to the
+full, unsuppressed strict standard — it is pure, framework-independent Python
+and is tested as such (see §6).
 
 ### 3 — Module boundaries and dependency direction
 
 ```
-calculation/    (pure logic, no HA imports, no I/O)
+calculation/, storage.py, cache.py, effy_exports.py   (pure, no HA imports, no I/O)
        ↑
 sensor_utils.py (reads HA state → SensorReading)
        ↑
-coordinator.py  (orchestrates: cache + debounce + distribute_loss)
+recorder_storage.py (a Storage over the recorder; every recorder read is here)
        ↑
-sensor.py / button.py / history/   (HA entity glue)
+coordinator.py  (orchestrates; owns the cache)
+       ↑
+sensor.py / button.py / history/   (HA entity glue; history reads through a Storage)
        ↑
 __init__.py     (wires platforms + coordinator into hass.data)
 ```
@@ -115,6 +108,16 @@ Dependencies point upward only. The `calculation` package never imports from any
 other Effy module. This separation is what allows `calculation` to be
 unit-tested in complete isolation from Home Assistant (see §6) and is the
 foundation that ADR-001/002/005 build on.
+
+- `storage.py` is the `Storage` protocol and `cache.py` a `Storage` over another
+  `Storage`; both are pure and sit at the layer of `calculation`.
+- `recorder_storage.py` is the only module that reads from the recorder
+  (ADR-025). `history` takes a `Storage`, and `coordinator.py` gives it the
+  cache. *(Decided by the Lead Agent, not yet confirmed by the human.)*
+- `effy_exports.py` is the contract file other projects copy (ADR-021). It uses
+  the standard library only, imports no other Effy module, and is imported by
+  `catalog.py` and `sensor.py`. It must also work as a top-level module of
+  another project, so it uses no relative import.
 
 `calculation/` has one module per calculation topic. A module imports only from
 modules listed before it, so there is no cycle: `common`, `waterfall`,
@@ -127,7 +130,9 @@ the submodule that reads it.
 
 - `from __future__ import annotations` at the top of every module — allows
   modern `list[str] | None` syntax without runtime evaluation cost and without
-  requiring Python 3.10+ at runtime (HA's actual minimum is lower).
+  requiring Python 3.10+ at runtime (HA's actual minimum is lower). The one
+  exception is `effy_exports.py`: a `TypedDict` reads `NotRequired` at runtime,
+  and stringified annotations hide it from `__required_keys__`.
 - Built-in generics (`list[str]`, `dict[str, float]`) are used directly;
   `typing.List`/`typing.Dict` are never imported.
 - `X | None` is used instead of `Optional[X]`.
@@ -147,6 +152,9 @@ the submodule that reads it.
 - Module-level constants are `UPPER_SNAKE_CASE` and live in `const.py`
   (cross-module) or at the top of the module that owns them (single-use, e.g.
   `DEBOUNCE_SECONDS` in `coordinator.py`).
+- `effy_exports.py` is the one case of cross-module constants that do not live
+  in `const.py`. Its symbols are prefixed `EFFY_` (constants) or `Effy` (types),
+  so a copy cannot collide with a project's own names.
 - Private helpers are prefixed with a single underscore (`_to_w`, `_get_unit`)
   and are not exported.
 - HA-facing entities (`EffySensor`, `EffyRecalculateButton`, `EffyCoordinator`,
@@ -174,6 +182,9 @@ the submodule that reads it.
   (`source_files(name)` gives the files to a test that reads the source). This
   keeps the test environment lightweight (`pytest` only — no
   `pytest-homeassistant-custom-component` needed).
+- `tests/test_effy_exports.py` loads `effy_exports.py` as a top-level module,
+  checks that it imports only `typing`, that every symbol carries the prefix,
+  and pins every symbol's value.
 - No test module imports another. What two test files share is in the harness:
   `tests/harness/`, `tests/support.py`, `tests/replay.py` and
   `tests/fixture_support.py`. Each test file passes on its own and in the full
@@ -211,6 +222,17 @@ avoids rationale drifting out of sync with the code, since an ADR is versioned
 independently and can be marked `Superseded` if a decision changes, without
 having to hunt down every comment that explained it.
 
+An ADR reads as one current text:
+
+- The main text states the decision in force, in the section it belongs to. A
+  change edits that text; no amendment is appended. Replaced statements are
+  removed, and git is the only record of them: there is no history table.
+- A decision the human has not confirmed is marked so where it stands. Editing
+  or merging the text confirms nothing.
+- Measurements and rejected options that justify a decision are kept.
+- Merging old amendments changes no decision. A contradiction found on the way
+  is reported, not resolved by the writer.
+
 ### 8 — Error handling
 
 - User-facing errors (config flow validation) return error keys
@@ -220,9 +242,9 @@ having to hunt down every comment that explained it.
   `_LOGGER.exception`/`_LOGGER.warning` and swallowed rather than raised, since
   these run outside a request/response cycle where there is no caller to
   propagate the exception to.
-- `calculation.py` raises no exceptions in its normal operating range; it uses
-  `max(0.0, ...)` clamps (ADR-005) instead of validation errors, because the
-  inputs are live sensor readings that are expected to occasionally be noisy
+- The `calculation` package raises no exceptions in its normal operating range;
+  it uses `max(0.0, ...)` clamps (ADR-005) instead of validation errors, because
+  the inputs are live sensor readings that are expected to occasionally be noisy
   rather than invalid.
 
 ---
@@ -239,55 +261,3 @@ having to hunt down every comment that explained it.
 - **Con:** Strict mypy plus per-file suppression configuration is more upfront
   setup than "just ignore HA imports everywhere" — but it means type errors in
   actual business logic are never silently masked by a blanket ignore.
-
----
-
-## Amendment — 2026-10-23 (`effy_exports.py`)
-
-**Reason:** ADR-021's contract became a file other projects copy
-(`custom_components/effy/effy_exports.py`), which the rules above do not cover.
-
-**Decision:**
-
-- **§3:** `effy_exports.py` is a second leaf next to `calculation.py`: standard
-  library only, imports no other Effy module, and is imported by `catalog.py`
-  and `sensor.py` (upward, as before). It must also work as a top-level module
-  of another project, so it uses no relative import.
-- **§4:** it omits `from __future__ import annotations`, the one module that
-  does: a `TypedDict` reads `NotRequired` at runtime, and stringified
-  annotations hide it from `__required_keys__`.
-- **§5:** its symbols are prefixed `EFFY_` (constants) or `Effy` (types), so a
-  copy cannot collide with a project's own names. The published contract is the
-  one case of cross-module constants that do not live in `const.py`.
-- **§6:** `tests/test_effy_exports.py` loads it by file path as a top-level
-  module, checks that it imports only `typing`, that every symbol carries the
-  prefix, and pins every symbol's value.
-
-**Decided by:** Lead Agent (confirmed by human, 2026-10-23: the file, and the
-`EFFY_` prefix on every export)
-
-## Amendment — 2026-10-31
-
-**Reason:** ADR-025 (TASK-0036) puts everything Effy reads from the recorder
-behind one interface.
-
-**Decision:** §3 gains three modules. `storage.py` (the `Storage` protocol,
-pure) and `cache.py` (a `Storage` over another `Storage`, pure, loaded by file
-path like `calculation`, §6) sit at the layer of `calculation`;
-`recorder_storage.py` (a `Storage` over the recorder, the only one that touches
-it) sits above `sensor_utils.py`; `history` takes a `Storage`, and
-`coordinator.py` gives it the cache.
-
-```
-calculation/ / storage.py / cache.py   (pure, no HA imports, no I/O)
-       ↑
-sensor_utils.py (reads HA state → SensorReading)
-       ↑
-recorder_storage.py (a Storage over the recorder; every recorder read is here)
-       ↑
-coordinator.py  (orchestrates; owns the cache)
-       ↑
-sensor.py / button.py / history/   (HA entity glue; history reads through a Storage)
-```
-
-**Decided by:** Lead Agent (not yet confirmed by the human)

@@ -20,13 +20,13 @@ No document or comment sends the reader to a section that is gone.
   of amendments.
 - Given `README.md` and `GLOSSARY.md`, then they cite "ADR-NNN" without an
   amendment date (three places each).
-- Given a comment or docstring citing "ADR-NNN Amendment DATE", then it resolves
-  through that ADR's History table, or is shortened to "ADR-NNN" (see below).
+- Given a comment or docstring citing "ADR-NNN Amendment DATE", then it is
+  shortened to "ADR-NNN" (see below).
 - Task files and the Refinement Log are records and stay as they are.
 - The full suite and pre-commit are green.
 
 ## Decisions of the human
 
-Open: leave the references in code and tests (they resolve through the History
-tables, proposed), or shorten them all? Shortening touches many of the files the
-Python split tasks move, so it would come after TASK-0073.
+- 2026-12-24: no History table (TASK-0074). With nothing to resolve against, the
+  Lead Agent reads this as: shorten the references in code and tests too, after
+  TASK-0073, which moves many of those files.

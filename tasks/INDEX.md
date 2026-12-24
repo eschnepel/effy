@@ -88,7 +88,7 @@
 | TASK-0071-history-package | One module per history topic | todo — pending Gate 1 | TASK-0070-history-recorder-seam | — |
 | TASK-0072-sensor-base-class-and-package | Abstract `EffyEntity`, then a `sensor` package per entity family | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
 | TASK-0073-coordinator-collaborators | Coordinator deepened into collaborators behind the same interface | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
-| TASK-0074-adr-amendment-merge-rule | Rule for merging ADR amendments, proven on ADR-000 | todo — pending Gate 1 | — | — |
+| TASK-0074-adr-amendment-merge-rule | Rule for merging ADR amendments, proven on ADR-000 | done (2026-12-24) | — | — |
 | TASK-0075-merge-amendments-slot-pipeline | Merge amendments: ADR-002, 003, 006, 007, 010 to 016 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
 | TASK-0076-merge-amendments-recorder-and-storage | Merge amendments: ADR-004, 017, 020, 024, 025 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
 | TASK-0077-merge-amendments-standby-and-efficiencies | Merge amendments: ADR-018, 023 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
@@ -333,6 +333,7 @@ so merge 0074 before the code tasks touch it.
 | 2026-12-23 | TASK-0068-shared-test-harness | done: released by the maintainer's "work on task 67 ff."; harness in `tests/harness/`, no test module imports another, `test_coordinator_slot.py` split into five files, ADR-000 §6 updated; 3497 tests pass; an order dependency of `test_pv_delta_capability.py` fixed | the maintainer's chat of 2026-12-23 |
 | 2026-12-23 | TASK-0069-calculation-package | done: `calculation.py` is a package of nine modules with the same names offered by `__init__`; `loss_fit` module named `loss` (the function of that name would hide it); 3497 tests pass | released by the maintainer's "work on task 67 ff." |
 | 2026-12-24 | TASK-0070 | done: recorder reads are in `recorder_storage.py`; `history` is a package with `ids`, `timings`, `writer`; 3497 tests pass | released by the maintainer's "Continue" |
+| 2026-12-24 | TASK-0074 | done: merge rule in ADR-000 §7 without a History table (the human's decision); ADR-000 merged into one text | maintainer: "No history table." |
 
 ## Audit Groups
 
