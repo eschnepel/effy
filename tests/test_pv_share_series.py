@@ -15,6 +15,7 @@ import pytest
 
 from tests.harness.eps_waterfall import END, SLOTS, START, _add_power
 from tests.harness.history_recent_equivalence import (
+    patch_get_recorder,
     _const,
     _equivalent,
     _history,
@@ -192,23 +193,25 @@ class TestTheHourlyRow:
     A, B = _ts(11, 0), _ts(11, 5)
 
     def test_it_is_energy_weighted_with_the_weights_of_the_slots(self) -> None:
-        rows = _history._hourly_rows(
+        rows = _history.writer._hourly_rows(
             [(self.A, 100.0), (self.B, 0.0)], {self.A: 100.0, self.B: 300.0}
         )
         assert rows == {_ts(11, 0): (pytest.approx(25.0), 0.0)}  # the state is the last slot's
 
     def test_without_weights_it_is_the_mean_as_for_every_other_series(self) -> None:
-        rows = _history._hourly_rows([(self.A, 100.0), (self.B, 0.0)])
+        rows = _history.writer._hourly_rows([(self.A, 100.0), (self.B, 0.0)])
         assert rows == {_ts(11, 0): (50.0, 0.0)}
 
     def test_an_hour_in_which_nothing_fed_is_zero(self) -> None:
-        rows = _history._hourly_rows([(self.A, 0.0), (self.B, 0.0)], {self.A: 0.0, self.B: 0.0})
+        rows = _history.writer._hourly_rows(
+            [(self.A, 0.0), (self.B, 0.0)], {self.A: 0.0, self.B: 0.0}
+        )
         assert rows == {_ts(11, 0): (0.0, 0.0)}
 
     def test_every_hour_has_its_own_weights(self) -> None:
         values = [(_ts(11, 55), 100.0), (_ts(12, 0), 0.0), (_ts(12, 5), 50.0)]
         weights = {_ts(11, 55): 10.0, _ts(12, 0): 100.0, _ts(12, 5): 100.0}
-        rows = _history._hourly_rows(values, weights)
+        rows = _history.writer._hourly_rows(values, weights)
         assert rows[_ts(11, 0)][0] == pytest.approx(100.0)
         assert rows[_ts(12, 0)][0] == pytest.approx(25.0)
 
@@ -226,7 +229,7 @@ class TestTheHourlyRow:
             async def async_block_till_done(self) -> None:
                 return None
 
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _Instance())
+        patch_get_recorder(monkeypatch, lambda _hass: _Instance())
         series = {
             SHARE: {
                 "unit": "%",
@@ -234,7 +237,7 @@ class TestTheHourlyRow:
                 "weights": {self.A: 100.0, self.B: 300.0},
             }
         }
-        await _history._write_recorder_statistics(object(), series, include_long_term=True)
+        await _history.writer._write_recorder_statistics(object(), series, include_long_term=True)
         short, long_term = recorded
         assert [row["mean"] for row in short] == [100.0, 0.0]  # the slot shares as they are
         assert [row["mean"] for row in long_term] == [pytest.approx(25.0)]
@@ -303,7 +306,7 @@ class TestTheHourRewriteOfTheSlotJob:
             written.append({sid: dict(info) for sid, info in per_sensor.items()})
             return 0
 
-        monkeypatch.setattr(_history, "_write_recorder_statistics", write)
+        monkeypatch.setattr(_history.writer, "_write_recorder_statistics", write)
         return written
 
     async def test_the_share_of_the_hour_is_weighted_by_the_energy_of_its_slots(
@@ -323,7 +326,7 @@ class TestTheHourRewriteOfTheSlotJob:
         assert count == 1
         info = written[0][SHARE]
         assert len(info["slot_values"]) == 12
-        rows = _history._hourly_rows(info["slot_values"], info["weights"])
+        rows = _history.writer._hourly_rows(info["slot_values"], info["weights"])
         # 6 slots of 50 % x 200 W and 6 of 0 % x 400 W: 600 of 3600 W = 16.67 %, not 25 %
         assert rows[self.HOUR][0] == pytest.approx(100 * 600 / 3600)
 

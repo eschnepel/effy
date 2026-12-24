@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_phase_timing import NOW, OUT, PV, PW, _opts
-from tests.harness.history_recent_equivalence import _const, _history, _options, _ts
+from tests.harness.history_recent_equivalence import _reads, _const, _history, _options, _ts
 from tests.harness.history_write_only_changed import (
     StoredRecorder,
     _install_ha_api,
@@ -47,23 +47,25 @@ class TestThePureDelta:
     def test_the_example_of_the_task(self) -> None:
         # stored 300 W is rewritten to 290 W and a new slot gets 310 W: (-10 + 310) * 5/60
         new = [(T0, 290.0), (T0 + SLOT, 310.0)]
-        assert _history.pv_delta(new, {T0: 300.0}) == pytest.approx(25.0)
+        assert _history.writer.pv_delta(new, {T0: 300.0}) == pytest.approx(25.0)
 
     def test_unchanged_rows_add_zero_and_no_rows_are_zero(self) -> None:
         assert (
-            _history.pv_delta([(T0, 300.0), (T0 + SLOT, 310.0)], {T0: 300.0, T0 + SLOT: 310.0})
+            _history.writer.pv_delta(
+                [(T0, 300.0), (T0 + SLOT, 310.0)], {T0: 300.0, T0 + SLOT: 310.0}
+            )
             == 0.0
         )
-        assert _history.pv_delta([], {T0: 300.0}) == 0.0
+        assert _history.writer.pv_delta([], {T0: 300.0}) == 0.0
 
     def test_a_slot_without_a_stored_row_counts_with_its_new_value_alone(self) -> None:
-        assert _history.pv_delta([(T0, 120.0)], {}) == pytest.approx(10.0)  # 120 * 5/60
+        assert _history.writer.pv_delta([(T0, 120.0)], {}) == pytest.approx(10.0)  # 120 * 5/60
 
     def test_a_fall_is_a_negative_delta(self) -> None:
-        assert _history.pv_delta([(T0, 100.0)], {T0: 112.0}) == pytest.approx(-1.0)
+        assert _history.writer.pv_delta([(T0, 100.0)], {T0: 112.0}) == pytest.approx(-1.0)
 
     def test_a_stored_row_that_is_not_among_the_new_rows_is_not_counted(self) -> None:
-        assert _history.pv_delta([(T0, 100.0)], {T0: 100.0, T0 - SLOT: 999.0}) == 0.0
+        assert _history.writer.pv_delta([(T0, 100.0)], {T0: 100.0, T0 - SLOT: 999.0}) == 0.0
 
 
 class TestTheUnitConversion:
@@ -79,11 +81,11 @@ class TestTheUnitConversion:
     def test_a_stored_value_is_converted_by_its_unit(
         self, value: float, stored: str, new: str, expected: float
     ) -> None:
-        assert _history.convert_unit(value, stored, new) == pytest.approx(expected)
+        assert _reads.convert_unit(value, stored, new) == pytest.approx(expected)
 
     def test_the_same_unit_is_returned_as_it_is(self) -> None:
         value = 0.1 + 0.2  # a value a multiplication and a division would change
-        assert _history.convert_unit(value, "kW", "kW") == value
+        assert _reads.convert_unit(value, "kW", "kW") == value
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +100,7 @@ class TestTheStoredValuesOfARead:
     def _recorder(self, monkeypatch: pytest.MonkeyPatch, unit: str | None) -> StoredRecorder:
         recorder = StoredRecorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", _history._get_statistics_units)
+        monkeypatch.setattr(_reads, "_get_statistics_units", _reads._get_statistics_units)
         if unit is not None:
             recorder.units[self.SID] = unit
         return recorder
@@ -114,7 +116,7 @@ class TestTheStoredValuesOfARead:
         }
 
     def _read(self, unit: str, rows: list[tuple[datetime, float]]) -> dict[str, Any]:
-        result: dict[str, Any] = _history._unchanged_rows(
+        result: dict[str, Any] = _reads._unchanged_rows(
             object(), self.SID, unit, rows, {}, values=True
         )
         return result
@@ -154,7 +156,7 @@ class TestTheStoredValuesOfARead:
     ) -> None:
         recorder = self._recorder(monkeypatch, "kW")
         self._store(recorder, self.T, 1.5)
-        result = _history._unchanged_rows(object(), self.SID, "kW", [(self.T, 1.5)], {})
+        result = _reads._unchanged_rows(object(), self.SID, "kW", [(self.T, 1.5)], {})
         assert set(result) == {"short", "hourly"}  # every other series: unchanged starts only
 
 

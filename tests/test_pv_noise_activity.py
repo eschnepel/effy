@@ -28,6 +28,7 @@ from tests.harness.efficiency_feed import FIRST as EFF_FIRST
 from tests.harness.efficiency_feed import LAST as EFF_LAST
 from tests.harness.efficiency_feed import _world as _eff_world
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _MODULES,
     _const,
     _history,
@@ -96,7 +97,7 @@ def _rig(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
             ]
         return served
 
-    monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+    monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +121,7 @@ class TestTheActivityRead:
                 for eid in eids
             }
 
-        monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+        monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
 
     def _world(self, **units: str) -> _World:
         world = _sb_world(discharge=[(T0, "100.00")])
@@ -520,7 +521,7 @@ class TestTheCuratedFixture:
                 for eid in eids
             }
 
-        monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+        monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
         options = _on(
             {
                 key: config[key]

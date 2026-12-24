@@ -51,14 +51,14 @@ Findings. The facts this ADR rests on:
   training and wrong here: TASK-0037 relies on the cache holding exactly what
   one recalculation read.
 - The reads are `await`ed on the event loop through `phases.recorder_job`
-  (`history.py`); Shady's cache is called from inside an executor job, which is
-  why it needs a lock (TASK-0042).
+  (`history`); Shady's cache is called from inside an executor job, which is why
+  it needs a lock (TASK-0042).
 
 ## Decision (proposed)
 
 1. **A storage interface, and the cache implements it** (the human's design,
    2026-10-31). `custom_components/effy/storage.py` (pure) defines `Storage`, a
-   `Protocol` of the async reads `history.py` makes:
+   `Protocol` of the async reads `history` makes:
    `raw_states(entity, start, end)`,
    `last_valid_state_before(entity, before, max_days)`,
    `statistics(ids, start, end)`, `capacity_states(...)`,
@@ -81,7 +81,7 @@ Findings. The facts this ADR rests on:
      itself, loaded from a snapshot over an inner storage that raises on any
      read (TASK-0037).
 
-   `history.py` functions take a `storage: Storage` and do not know which one it
+   `history` functions take a `storage: Storage` and do not know which one it
    is. The coordinator owns one `Cache` per config entry over one
    `RecorderStorage` and passes the cache, as it passes `energy_reading_cache`
    today.
@@ -155,15 +155,15 @@ Findings. The facts this ADR rests on:
    pathological sensor from growing without end; over it the entity is read
    directly and not stored.
 
-1. **What changes for a reader of the code.** `history.py` reads only through
-   the `Storage` it is given, so no read can go around the cache; a test fails
-   if a recorder read API is named outside `recorder_storage.py`. The order of
-   the reads, what is computed and what is written do not change (ADR-020
-   Amendment 2026-10-30 and ADR-024 are untouched; the writer is not part of
-   `Storage`). A failing read leaves no half-filled entry. The timing record
-   says how many reads were served from the cache. The cache takes the settle
-   time as a parameter: `sensor_utils.RECORDER_SETTLE` lives in a module that
-   imports Home Assistant, which a pure module cannot do.
+1. **What changes for a reader of the code.** `history` reads only through the
+   `Storage` it is given, so no read can go around the cache; a test fails if a
+   recorder read API is named outside `recorder_storage.py`. The order of the
+   reads, what is computed and what is written do not change (ADR-020 Amendment
+   2026-10-30 and ADR-024 are untouched; the writer is not part of `Storage`). A
+   failing read leaves no half-filled entry. The timing record says how many
+   reads were served from the cache. The cache takes the settle time as a
+   parameter: `sensor_utils.RECORDER_SETTLE` lives in a module that imports Home
+   Assistant, which a pure module cannot do.
 
 1. **The history button.** Recommended: it calls `clear()` first and reads
    fresh, because the human uses it to repair, and it then fills the cache for
@@ -180,10 +180,10 @@ Findings. The facts this ADR rests on:
 1. **Effy reads back what it wrote, so a write invalidates.** The drain-activity
    and efficiency readers read `effy_*_power`, `effy_*_smoothed` and
    `sensor.effy_standby_power`, statistics that Effy itself writes. `Storage`
-   has a `written(statistic_ids, start, end)` that `history.py` calls after
-   every write; `RecorderStorage` ignores it, and `Cache` forgets everything it
-   holds for those ids (not the rows only: the whole entry, the conservative
-   choice). The recorder may also change a row after the write, so there is no
+   has a `written(statistic_ids, start, end)` that `history` calls after every
+   write; `RecorderStorage` ignores it, and `Cache` forgets everything it holds
+   for those ids (not the rows only: the whole entry, the conservative choice).
+   The recorder may also change a row after the write, so there is no
    write-through. Found while building Stage 2 (2026-10-31); a test shows a read
    after a write returns the new rows.
 
@@ -199,8 +199,8 @@ Findings. The facts this ADR rests on:
   exactly the keys and spans that recalculation asked for.
 - *Freshness.* A slot the recorder has not compiled, and a state it has not
   committed, are not stored as answers.
-- *No bypass.* Structural (decision 7), plus a test over `history.py`'s source
-  that fails if a recorder read API is named outside `recorder_storage.py`.
+- *No bypass.* Structural (decision 7), plus a test over `history`'s source that
+  fails if a recorder read API is named outside `recorder_storage.py`.
 - *Replay.* A cache loaded from a snapshot over a raising inner storage answers
   every read the recorded recalculation made, and raises on any other.
 
@@ -292,14 +292,10 @@ from them, or found something the draft missed, it is recorded here.
    (`RecorderStorage`) exist; `history.create_storage()` builds the cache over
    the recorder-backed storage and the coordinator owns it, passes it to every
    history function and clears it before the history button reads (decision 8).
-1. **The reader functions stay in `history.py`.** `RecorderStorage` receives the
-   `history` module and looks `_fetch_raw_energy_states` and the other readers
-   up on it at the moment of each call. Moving their bodies would change the
-   patch targets of nine test files and the module in which `_unchanged_rows`
-   finds a patched `_get_statistics_units`. The guarantee of decision 7 is kept
-   by a test over `history.py`'s syntax tree instead: a recorder read API may be
-   named only inside the readers, and a reader may be called only by another
-   reader. Moving the bodies is a follow-up.
+1. **The reader functions are in `recorder_storage.py`** (TASK-0070).
+   `RecorderStorage` looks them up in its own module at the moment of each call,
+   so a test replaces a read there. The guarantee of decision 7 is structural,
+   and a test over the syntax tree also checks it.
 1. **ADR-015's reading cache is not folded in** (answer 8 above is not carried
    out here). `energy_reading_cache` is a parameter of the calls in many tests;
    it keeps its behaviour and sits beside the cache. A follow-up task folds it.
@@ -317,9 +313,8 @@ from them, or found something the draft missed, it is recorded here.
    run and reset it in `finally`; the history record's first line ends with
    `reads from the cache N, from the recorder M`.
 1. **The tests of single functions** are not moved to a fake storage; they patch
-   the readers by name as before and every function defaults to a
-   recorder-backed storage. Moving them one file at a time is part of the
-   follow-up.
+   the readers by name in `recorder_storage`, and every function defaults to a
+   `RecorderStorage` when it is given no storage.
 
 **Decided by:** Lead Agent (not yet confirmed by the human)
 

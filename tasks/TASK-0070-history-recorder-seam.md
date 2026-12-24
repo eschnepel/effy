@@ -1,10 +1,10 @@
 # Task: History, step 1: recorder reads behind the storage; writer and timings on their own
 
-- **Status:** todo — pending Gate 1
+- **Status:** done (2026-12-24, Lead Agent)
 - **Capability:** none (cross-cutting maintenance; human request 2026-12-23)
 - **Related ADRs:** ADR-000 (Amendment 2026-10-31), ADR-022, ADR-024, ADR-025
 - **Dependencies:** TASK-0068-shared-test-harness
-- **Gate:** pending; drafted 2026-12-23 from the split survey, not yet reviewed
+- **Gate:** released by the maintainer's "work on task 67 ff." and "Continue".
 
 ## Goal
 
@@ -40,3 +40,29 @@ seams. `history` becomes a package whose `__init__.py` keeps today's names.
 - Tests replace `history.get_recorder` 39 times, `_get_statistics_units` 20,
   `_fetch_statistics` 19 and `_write_recorder_statistics` 14 times. After the
   split a patch on the package no longer reaches the caller.
+
+## Consumed Interfaces
+
+- `load(package, name)`, `source_files(name)` from `tests/harness/loader.py` (→
+  task: TASK-0068-shared-test-harness)
+
+## Delivered Artifacts
+
+- `custom_components/effy/history/{__init__,ids,timings,writer}.py`
+- `custom_components/effy/recorder_storage.py` → every recorder read function,
+  `_storage_or_default`, `RecorderStorage(hass, *, timings=None, max_ids=())`
+- `tests/harness/history_recent_equivalence.py` → `_reads`,
+  `patch_get_recorder(monkeypatch, get_recorder)`
+- ADR-000 §3 and §5, ADR-025
+- External dependencies added: none
+
+## Comments
+
+- Moved functions are not re-exported from `history`, so a test that patches the
+  old place fails loudly.
+- The new modules and `recorder_storage` log under
+  `custom_components.effy.history`, as the code did before.
+- `get_recorder` is looked up by four modules; `patch_get_recorder` replaces it
+  in all of them. The timing tests also replace the parser and `datetime` where
+  `timings` looks them up.
+- 3497 tests pass; no expected value changed.

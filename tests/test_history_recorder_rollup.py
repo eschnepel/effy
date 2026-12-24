@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_phase_timing import _opts
-from tests.harness.history_recent_equivalence import _FrozenDatetime, _history
+from tests.harness.history_recent_equivalence import _reads, _FrozenDatetime, _history
 from tests.harness.history_recorder_rollup import (
     EFFY,
     OTHER,
@@ -29,7 +29,7 @@ from tests.harness.history_recorder_rollup import (
     _rig,
 )
 
-REAL_FETCH = _history._fetch_statistics  # before any test replaces it with the world's
+REAL_FETCH = _reads._fetch_statistics  # before any test replaces it with the world's
 SLOT = timedelta(minutes=5)
 # The series for which Effy has a value in every slot of the world's last hour (the world
 # has no power-family data after 11:45, so the others keep the recorder's native row there).
@@ -333,7 +333,7 @@ class TestTheSlotJobsHourlyRewriteSucceedsAfterTheRollUp:
             if m == 55:
                 units = {sid: unit for sid, (_value, unit) in last_values.items()}
                 # the rewrite reads the recorder's own 5-minute rows, not the world's sources
-                monkeypatch.setattr(_history, "_fetch_statistics", REAL_FETCH)
+                monkeypatch.setattr(_reads, "_fetch_statistics", REAL_FETCH)
                 await _history.async_rewrite_hourly(
                     object(), units, _at(11, 0), entry_options=_opts()
                 )

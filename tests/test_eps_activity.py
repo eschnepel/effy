@@ -29,6 +29,7 @@ from tests.harness.efficiency_feed import _cycles as _eff_cycles
 from tests.harness.efficiency_feed import _opts as _eff_opts
 from tests.harness.efficiency_feed import _world as _eff_world
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _const,
     _history,
     _install,
@@ -151,7 +152,7 @@ class TestActivityReading:
             asked.append(list(eids))
             return {eid: list(rows.get(eid, [])) for eid in eids}
 
-        monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+        monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
 
         activity = await _history.async_read_drain_activity(
             object(), self._options(), self.START, self.END
@@ -172,7 +173,7 @@ class TestActivityReading:
             asked.append(list(eids))
             return {eid: [] for eid in eids}
 
-        monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+        monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
         options = {**_eff_opts(), _const.CONF_EPS_SENSOR: EPS}
 
         roles = _history.efficiency_roles(options)

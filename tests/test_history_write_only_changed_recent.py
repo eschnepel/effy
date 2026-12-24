@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from tests.harness.history_phase_timing import NOW, PV, _opts
-from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_recent_equivalence import _reads, _history
 from tests.harness.history_write_only_changed import (
     SLOT,
     StoredRecorder,
@@ -158,7 +158,7 @@ class TestTheHourRewrite:
         sid = "sensor.effy_x"
         self._store_hour(recorder, sid, [float(i) for i in range(12)])
         recorder.rows[("hour", sid, self.HOUR)] = self._hourly(sid)
-        monkeypatch.setattr(_history, "_fetch_statistics", recorder_fetch(recorder))
+        monkeypatch.setattr(_reads, "_fetch_statistics", recorder_fetch(recorder))
         imports = len(recorder.imports)
 
         rewritten = await _history.async_rewrite_hourly(object(), {sid: "kW"}, self.HOUR)
@@ -172,7 +172,7 @@ class TestTheHourRewrite:
         self._store_hour(recorder, sid, [float(i) for i in range(12)])
         native = self._hourly(sid) | {"mean": 4.0, "min": 0.0, "max": 11.0}  # compiled natively
         recorder.rows[("hour", sid, self.HOUR)] = native
-        monkeypatch.setattr(_history, "_fetch_statistics", recorder_fetch(recorder))
+        monkeypatch.setattr(_reads, "_fetch_statistics", recorder_fetch(recorder))
 
         await _history.async_rewrite_hourly(object(), {sid: "kW"}, self.HOUR)
 
@@ -186,7 +186,7 @@ class TestTheHourRewrite:
         sid = "sensor.effy_x"
         self._store_hour(recorder, sid, [float(i) for i in range(12)])
         recorder.rows[("hour", sid, self.HOUR)] = self._hourly(sid)
-        monkeypatch.setattr(_history, "_fetch_statistics", recorder_fetch(recorder))
+        monkeypatch.setattr(_reads, "_fetch_statistics", recorder_fetch(recorder))
         recorder.reads.clear()
 
         await _history.async_rewrite_hourly(object(), {sid: "kW"}, self.HOUR)

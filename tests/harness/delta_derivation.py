@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 import pytest
-from tests.harness.history_recent_equivalence import _history, _options
+from tests.harness.history_recent_equivalence import _reads, patch_get_recorder, _options
 from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     StoredRecorder,
@@ -94,8 +94,8 @@ def _store(
 def _world(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     recorder = _Recorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
+    monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
     # A (W): an hour of the day before, two older hours, two 5-minute rows
     _store(
         recorder,

@@ -106,7 +106,7 @@ sensor_utils.py (reads HA state → SensorReading)
        ↑
 coordinator.py  (orchestrates: cache + debounce + distribute_loss)
        ↑
-sensor.py / button.py / history.py  (HA entity glue)
+sensor.py / button.py / history/   (HA entity glue)
        ↑
 __init__.py     (wires platforms + coordinator into hass.data)
 ```
@@ -152,10 +152,11 @@ the submodule that reads it.
 - HA-facing entities (`EffySensor`, `EffyRecalculateButton`, `EffyCoordinator`,
   `EffyConfigFlow`, `EffyOptionsFlow`) are all prefixed `Effy` for
   discoverability when grepping or reading stack traces.
-- One concept per module: `calculation.py` only computes, `history.py` only
-  reads/writes statistics, `coordinator.py` only orchestrates live updates. A
-  module that starts doing two unrelated things is a signal to split it (this is
-  why the coordinator was extracted out of `sensor.py` — ADR-006).
+- One concept per module: `calculation/` only computes, `history/` only computes
+  and writes statistics (it reads through a `Storage`), `coordinator.py` only
+  orchestrates live updates. A module that starts doing two unrelated things is
+  a signal to split it (this is why the coordinator was extracted out of
+  `sensor.py` — ADR-006).
 
 ### 6 — Testing philosophy
 
@@ -272,21 +273,21 @@ behind one interface.
 
 **Decision:** §3 gains three modules. `storage.py` (the `Storage` protocol,
 pure) and `cache.py` (a `Storage` over another `Storage`, pure, loaded by file
-path like `calculation.py`, §6) sit at the layer of `calculation.py`;
+path like `calculation`, §6) sit at the layer of `calculation`;
 `recorder_storage.py` (a `Storage` over the recorder, the only one that touches
-it) sits above `sensor_utils.py`; `history.py` takes a `Storage`, and
+it) sits above `sensor_utils.py`; `history` takes a `Storage`, and
 `coordinator.py` gives it the cache.
 
 ```
-calculation.py / storage.py / cache.py   (pure, no HA imports, no I/O)
+calculation/ / storage.py / cache.py   (pure, no HA imports, no I/O)
        ↑
 sensor_utils.py (reads HA state → SensorReading)
        ↑
-recorder_storage.py (a Storage over the recorder)
+recorder_storage.py (a Storage over the recorder; every recorder read is here)
        ↑
 coordinator.py  (orchestrates; owns the cache)
        ↑
-sensor.py / button.py / history.py  (HA entity glue; history reads through a Storage)
+sensor.py / button.py / history/   (HA entity glue; history reads through a Storage)
 ```
 
 **Decided by:** Lead Agent (not yet confirmed by the human)

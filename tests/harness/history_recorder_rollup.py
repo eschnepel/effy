@@ -5,7 +5,13 @@ from datetime import datetime
 import pytest
 from tests.support import StrictRecorderMixin
 from tests.harness.history_phase_timing import _world
-from tests.harness.history_recent_equivalence import _history, _install, _ts
+from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
+    _history,
+    _install,
+    _ts,
+)
 from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     REAL_WRITE,
@@ -44,11 +50,11 @@ def _rig(
     recorder = StrictRecorder()
     recorder.strict_setup((EFFY if effy_recorded else []) + SOURCES + [OTHER])
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
+    monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
     sources = dict(world.units)
     monkeypatch.setattr(
-        _history,
+        _reads,
         "_get_statistics_units",
         lambda hass, ids: {**sources, **REAL_UNITS(hass, list(ids))},
     )

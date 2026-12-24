@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from tests.support import FakeClock, FakeStorage, role_options
-from tests.harness.history_recent_equivalence import _MODULES, _history
+from tests.harness.history_recent_equivalence import patch_get_recorder, _MODULES, _history
 from tests.harness.history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 # The pure functions live in the private calculation module history.py loaded.
@@ -424,8 +424,8 @@ class TestTheOneTimeWrite:
     def _rig(self, monkeypatch: pytest.MonkeyPatch) -> tuple[_StoredStorage, StoredRecorder]:
         recorder = StoredRecorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-        monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
+        monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
         storage = _StoredStorage(FakeClock(NOW))
         storage.recorder = recorder
         storage.units = {PV_A: "W"}

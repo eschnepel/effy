@@ -59,7 +59,7 @@ class _Logging:
 
 
 def _recorder_storage() -> Any:
-    return _history.RecorderStorage(object(), _history)
+    return _history.RecorderStorage(object())
 
 
 def _cache_over(inner: Any) -> Any:

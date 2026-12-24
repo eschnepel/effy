@@ -7,7 +7,9 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 import pytest
+from tests.harness.history_recent_equivalence import _reads
 from tests.harness.history_recent_equivalence import (
+    patch_get_recorder,
     _energy_world,
     _FakeRecorder,
     _FrozenDatetime,
@@ -113,7 +115,7 @@ def _rig(monkeypatch: pytest.MonkeyPatch, world: _World, clock: _Clock) -> _Coun
             clock.advance(JOB_S)
             return fn(*args)
 
-    real_write = _history._write_recorder_statistics
+    real_write = _history.writer._write_recorder_statistics
 
     async def timed_write(*args: Any, **kwargs: Any) -> int:
         clock.advance(WRITE_S)
@@ -139,12 +141,14 @@ def _rig(monkeypatch: pytest.MonkeyPatch, world: _World, clock: _Clock) -> _Coun
         clock.advance(EPOCH_S)
         return 0.0
 
-    monkeypatch.setattr(_history, "_clock", clock)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: TimedRecorder())
-    monkeypatch.setattr(_history, "_write_recorder_statistics", timed_write)
+    monkeypatch.setattr(_history.timings, "_clock", clock)
+    patch_get_recorder(monkeypatch, lambda _hass: TimedRecorder())
+    monkeypatch.setattr(_history.writer, "_write_recorder_statistics", timed_write)
     monkeypatch.setattr(_history, "trapezoidal_slot_contributions", timed_trapezoid)
     monkeypatch.setattr(_history, "distribute_loss", timed_distribute)
-    monkeypatch.setattr(_history, "_parse_energy_state", timed_parse)
+    for module in (_history, _history.timings, _reads):  # each looks the parser up
+        monkeypatch.setattr(module, "_parse_energy_state", timed_parse)
+    monkeypatch.setattr(_history.timings, "datetime", _FrozenDatetime)  # the parse probe
     monkeypatch.setattr(_FrozenDatetime, "timestamp", timed_epoch)
     return counts
 

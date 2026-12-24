@@ -6,6 +6,8 @@ from typing import Any
 import pytest
 from tests.harness.additional_sensors_series import _slots
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _const,
     _FrozenDatetime,
     _history,
@@ -114,11 +116,11 @@ class _Rig:
         _install(monkeypatch, world)
         self.recorder = StoredRecorder()
         _install_ha_api(monkeypatch, self.recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: self.recorder)
-        monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
+        patch_get_recorder(monkeypatch, lambda _hass: self.recorder)
+        monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
         sources = dict(world.units)
         monkeypatch.setattr(
-            _history,
+            _reads,
             "_get_statistics_units",
             lambda hass, ids: {**sources, **REAL_UNITS(hass, list(ids))},
         )

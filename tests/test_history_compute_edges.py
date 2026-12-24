@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _energy_world,
     _FrozenDatetime,
     _history,
@@ -67,7 +68,7 @@ class TestStatisticsUnitDiffersFromLiveUnit:
         world = _energy_world(**{PV: _ticks(10.0, 0.5)})
         _install(monkeypatch, world)
         if stats_unit is not None:
-            monkeypatch.setattr(_history, "_get_statistics_units", lambda _h, _i: {PV: stats_unit})
+            monkeypatch.setattr(_reads, "_get_statistics_units", lambda _h, _i: {PV: stats_unit})
         per_sensor: dict[str, dict[str, Any]]
         per_sensor, _power, _smoothed = await _history._compute_effective_slots(
             object(), _options([PV]), START, END
@@ -132,7 +133,7 @@ class TestSensorsWithoutData:
         _install(monkeypatch, world)
         empty_means = [{"start": START + SLOT * i, "mean": None} for i in range(6)]
         monkeypatch.setattr(
-            _history,
+            _reads,
             "_fetch_statistics",
             lambda _h, eids, _s, _e: {eid: list(empty_means) for eid in eids},
         )

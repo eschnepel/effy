@@ -17,9 +17,10 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 import pytest
+from tests.harness.history_recent_equivalence import patch_get_recorder
 from tests.harness.loader import source_files
 from tests.harness.history_phase_timing import _opts
-from tests.harness.history_recent_equivalence import _FrozenDatetime, _history
+from tests.harness.history_recent_equivalence import _reads, _FrozenDatetime, _history
 from tests.harness.history_recorder_rollup import EFFY, _at, _compiled_through, _rig
 from tests.harness.history_cache import (
     SETTLE,
@@ -71,13 +72,13 @@ class TestTheSecondSlotJobReadsOnlyWhatTheFirstDidNot:
         recorder, _ = _rig(monkeypatch)
         _compiled_through(recorder, _at(11, 55))
         asked: list[tuple[str, datetime, datetime]] = []
-        world_read = _history._fetch_raw_energy_states
+        world_read = _reads._fetch_raw_energy_states
 
         def spy(hass: Any, entity_id: str, start: datetime, end: datetime) -> Any:
             asked.append((entity_id, start, end))
             return world_read(hass, entity_id, start, end)
 
-        monkeypatch.setattr(_history, "_fetch_raw_energy_states", spy)
+        monkeypatch.setattr(_reads, "_fetch_raw_energy_states", spy)
         cache = _cache_over(_recorder_storage())
         _FrozenDatetime.frozen = _at(12, 1)
         await _history.async_recalculate_history(object(), _opts(), storage=cache)
@@ -100,13 +101,13 @@ class TestTheSecondSlotJobReadsOnlyWhatTheFirstDidNot:
         recorder, _ = _rig(monkeypatch)
         _compiled_through(recorder, _at(11, 55))
         asked: list[datetime] = []
-        world_read = _history._fetch_raw_energy_states
+        world_read = _reads._fetch_raw_energy_states
 
         def spy(hass: Any, entity_id: str, start: datetime, end: datetime) -> Any:
             asked.append(start)
             return world_read(hass, entity_id, start, end)
 
-        monkeypatch.setattr(_history, "_fetch_raw_energy_states", spy)
+        monkeypatch.setattr(_reads, "_fetch_raw_energy_states", spy)
         now = _at(12, 6, 11)
         _FrozenDatetime.frozen = now
         await _history.async_recalculate_recent(object(), _opts(), now)
@@ -364,7 +365,7 @@ class TestTheTimingScopeEndsWithTheRun:
         failing = _Logging(underneath)
         failing.fail_on = EFFY[0]  # not read; make the first raw read fail instead
         monkeypatch.setattr(
-            _history,
+            _reads,
             "_fetch_raw_energy_states",
             lambda *args: (_ for _ in ()).throw(RuntimeError("the recorder is gone")),
         )
@@ -479,10 +480,8 @@ class TestNoReadGoesAroundTheInterface:
 
 
 class _MaxReads:
-    """The ``history`` module as ``RecorderStorage`` sees it: a recorder that has a ``max``
-    for every row, and a log of the statistics reads (ids, and the ids that asked for max)."""
-
-    _NO_TIMINGS = _history._NO_TIMINGS
+    """The statistics read and the recorder underneath ``RecorderStorage``: a recorder that
+    has a ``max`` for every row, and a log of the reads (ids, and the ids that asked for max)."""
 
     def __init__(self) -> None:
         self.reads: list[tuple[list[str], frozenset[str]]] = []
@@ -521,9 +520,15 @@ class _MaxReads:
 class TestMaxIsReadForTheIdsThatWantItWhicheverReadComesFirst:
     PV, OTHER = "sensor.pv", "sensor.other"
 
+    @pytest.fixture(autouse=True)
+    def _recorder(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.reads = _MaxReads()
+        patch_get_recorder(monkeypatch, self.reads.get_recorder)
+        monkeypatch.setattr(_reads, "_fetch_statistics", self.reads._fetch_statistics)
+
     def _cache(self) -> tuple[Any, _MaxReads]:
-        reads = _MaxReads()
-        storage = _history.RecorderStorage(object(), reads, max_ids={self.PV})
+        reads = self.reads
+        storage = _history.RecorderStorage(object(), max_ids={self.PV})
         return _cache_over(storage), reads
 
     @staticmethod
@@ -555,8 +560,8 @@ class TestMaxIsReadForTheIdsThatWantItWhicheverReadComesFirst:
 
     @pytest.mark.asyncio
     async def test_a_recorder_without_pv_ids_is_asked_without_max(self) -> None:
-        reads = _MaxReads()
-        cache = _cache_over(_history.RecorderStorage(object(), reads))
+        reads = self.reads
+        cache = _cache_over(_history.RecorderStorage(object()))
         await cache.statistics([self.PV], _at(10, 0), _at(11, 0))
 
         assert reads.reads == [([self.PV], frozenset())]

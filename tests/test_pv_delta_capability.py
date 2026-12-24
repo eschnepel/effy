@@ -52,6 +52,8 @@ from tests.support import GROUP_KEYS
 from tests.harness.catalog import exports
 from tests.harness.eps_waterfall import _add_power
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _MODULES,
     _PKG,
     _const,
@@ -298,11 +300,11 @@ class _Rig:
         _TIMERS.clear()
         _install(monkeypatch, self.world)
         _install_ha_api(monkeypatch, self.recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: self.recorder)
-        monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
+        patch_get_recorder(monkeypatch, lambda _hass: self.recorder)
+        monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
         sources = dict(self.world.units)
         monkeypatch.setattr(
-            _history,
+            _reads,
             "_get_statistics_units",
             lambda hass, ids: {**sources, **REAL_UNITS(hass, list(ids))},
         )

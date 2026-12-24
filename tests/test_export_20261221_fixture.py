@@ -37,7 +37,7 @@ from tests.replay import (
     with_installed_capacity,
 )
 from tests.support import ExecutorHass, RaisingStorage
-from tests.harness.history_recent_equivalence import _MODULES, _history
+from tests.harness.history_recent_equivalence import patch_get_recorder, _MODULES, _history
 from tests.harness.history_write_only_changed import StoredRecorder, _install_ha_api
 
 _calc, _inputs = _MODULES["calculation"], _MODULES["inputs"]
@@ -141,7 +141,7 @@ async def _compute(mp: pytest.MonkeyPatch) -> Computed:
     cached = with_bridged_raw_reads(with_installed_capacity(with_estimated_soc_states(document)))
     recorder = StoredRecorder()
     _install_ha_api(mp, recorder)
-    mp.setattr(_history, "get_recorder", lambda _hass: recorder)
+    patch_get_recorder(mp, lambda _hass: recorder)
 
     def cache_of(snapshot: dict[str, Any]) -> Any:
         return _history.Cache.from_snapshot(

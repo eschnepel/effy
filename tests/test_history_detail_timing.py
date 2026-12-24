@@ -46,13 +46,15 @@ from tests.harness.history_phase_timing import (
     _world,
 )
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _FakeRecorder,
     _FrozenDatetime,
     _history,
     _install,
 )
 
-REAL_WRITE = _history._write_recorder_statistics  # captured before any test patches it
+REAL_WRITE = _history.writer._write_recorder_statistics  # captured before any test patches it
 
 RUN_S = 0.75  # time inside the executor for one raw-state fetch
 INTERP_S = 1.5
@@ -135,7 +137,7 @@ class TestEnvironment:
 
         clock, world = _Clock(), _world()
         _rig(monkeypatch, world, clock)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: Recorder())
+        patch_get_recorder(monkeypatch, lambda _hass: Recorder())
         _FrozenDatetime.frozen = NOW
         with caplog.at_level(logging.INFO, logger=_history.__name__):
             await _history.async_recalculate_history(object(), _opts())
@@ -156,7 +158,7 @@ class TestEnvironment:
         def broken(_hass: Any) -> Any:
             raise RuntimeError("no recorder")
 
-        monkeypatch.setattr(_history, "get_recorder", broken)
+        patch_get_recorder(monkeypatch, broken)
         monkeypatch.delitem(sys.modules, "homeassistant.const", raising=False)
         text = _history._environment_summary(object(), 28)
         assert "unknown" in text
@@ -168,15 +170,15 @@ class TestEnvironment:
         def broken() -> str:
             raise OSError("uname failed")
 
-        monkeypatch.setattr(_history.platform, "machine", broken)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _FakeRecorder())
+        monkeypatch.setattr(_history.timings.platform, "machine", broken)
+        patch_get_recorder(monkeypatch, lambda _hass: _FakeRecorder())
         text = _history._environment_summary(object(), 7)
         assert text == "detail v2: environment unknown, history days 7"
 
     async def test_a_recorder_without_the_attributes_is_unknown_too(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _FakeRecorder())
+        patch_get_recorder(monkeypatch, lambda _hass: _FakeRecorder())
         text = _history._environment_summary(object(), 5)
         assert "recorder unknown" in text
         assert "keep_days unknown" in text
@@ -188,13 +190,13 @@ class TestFetchJobs:
     ) -> None:
         clock, world = _Clock(), _world()
         _rig(monkeypatch, world, clock)
-        fetch_raw = _history._fetch_raw_energy_states
+        fetch_raw = _reads._fetch_raw_energy_states
 
         def slow_raw(*args: Any) -> Any:
             clock.advance(RUN_S)  # inside the executor job
             return fetch_raw(*args)
 
-        monkeypatch.setattr(_history, "_fetch_raw_energy_states", slow_raw)
+        monkeypatch.setattr(_reads, "_fetch_raw_energy_states", slow_raw)
         _FrozenDatetime.frozen = NOW
         with caplog.at_level(logging.INFO, logger=_history.__name__):
             await _history.async_recalculate_history(object(), _opts())
@@ -252,12 +254,12 @@ class TestRowCount:
         ],
     )
     def test_whatever_a_job_returns_it_has_a_row_count(self, result: Any, rows: int) -> None:
-        assert _history._rows_of(result) == rows
+        assert _history.timings._rows_of(result) == rows
 
     async def test_a_job_with_an_odd_result_never_breaks_the_stopwatch(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(_history, "_clock", _Clock())
+        monkeypatch.setattr(_history.timings, "_clock", _Clock())
 
         class Recorder:
             async def async_add_executor_job(self, fn: Callable[..., Any], *args: Any) -> Any:
@@ -392,8 +394,8 @@ class TestWriteCalls:
         clock, world = _Clock(), _world()
         _rig(monkeypatch, world, clock)
         recorder = _WriteRecorder(clock)
-        monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
+        monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
         _FrozenDatetime.frozen = NOW
         with caplog.at_level(logging.INFO, logger=_history.__name__):
             await _history.async_recalculate_history(object(), _opts())
@@ -430,7 +432,7 @@ class TestWriteCalls:
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         await self._run(monkeypatch, caplog)
-        assert _history._active_timings.get() is _history._NO_TIMINGS
+        assert _history.timings._active_timings.get() is _history._NO_TIMINGS
 
     async def test_it_stops_reporting_when_the_recorder_fails_too(
         self, monkeypatch: pytest.MonkeyPatch
@@ -439,15 +441,15 @@ class TestWriteCalls:
             async def async_block_till_done(self) -> None:
                 raise RuntimeError("recorder gone")
 
-        monkeypatch.setattr(_history, "_clock", _Clock())
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: Failing(_Clock()))
+        monkeypatch.setattr(_history.timings, "_clock", _Clock())
+        patch_get_recorder(monkeypatch, lambda _hass: Failing(_Clock()))
         timings = _history._PhaseTimings("history", logging.INFO)
         timings.detail_on("env")
         series = {"sensor.effy_x": {"unit": "kW", "slot_values": [(NOW - timedelta(hours=2), 1.0)]}}
         with pytest.raises(RuntimeError, match="recorder gone"):
             with timings.write_call("effective"):
                 await REAL_WRITE(object(), series, include_long_term=False)
-        assert _history._active_timings.get() is _history._NO_TIMINGS
+        assert _history.timings._active_timings.get() is _history._NO_TIMINGS
         assert timings.writes == {}  # a failed write is not reported as a finished one
 
     async def test_a_write_outside_a_history_recalculation_keeps_its_old_behaviour(
@@ -455,7 +457,7 @@ class TestWriteCalls:
     ) -> None:
         clock = _Clock()
         recorder = _WriteRecorder(clock)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
         series = {"sensor.effy_x": {"unit": "kW", "slot_values": [(NOW - timedelta(hours=2), 1.0)]}}
         written = await REAL_WRITE(object(), series, include_long_term=False)
         assert written == 1
@@ -468,7 +470,7 @@ class TestCpuAgainstWall:
     ) -> None:
         clock, world, cpu = _Clock(), _world(), _Clock()
         _rig(monkeypatch, world, clock)
-        monkeypatch.setattr(_history, "_cpu_clock", cpu)
+        monkeypatch.setattr(_history.timings, "_cpu_clock", cpu)
         timed = _history.trapezoidal_slot_contributions
 
         def busy(*args: Any, **kwargs: Any) -> Any:
@@ -497,7 +499,7 @@ class TestLongestStretch:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clock = _Clock()
-        monkeypatch.setattr(_history, "_clock", clock)
+        monkeypatch.setattr(_history.timings, "_clock", clock)
 
         class Recorder:
             async def async_add_executor_job(self, fn: Callable[..., Any], *args: Any) -> Any:
@@ -519,7 +521,7 @@ class TestLongestStretch:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clock = _Clock()
-        monkeypatch.setattr(_history, "_clock", clock)
+        monkeypatch.setattr(_history.timings, "_clock", clock)
         timings = _history._PhaseTimings("history", logging.INFO)
         timings.detail_on("env")
         clock.advance(6.5)
@@ -593,7 +595,7 @@ class TestNothingChanges:
     async def test_the_overhead_wrappers_are_absent_without_detail(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(_history, "_clock", _Clock())
+        monkeypatch.setattr(_history.timings, "_clock", _Clock())
         timings = _history._PhaseTimings("recent", logging.DEBUG)  # no detail_on
         assert timings.detail is False
 

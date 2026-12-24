@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _history,
     _install,
     _options,
@@ -64,7 +65,7 @@ def _serve_store(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
             for eid in eids
         }
 
-    monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+    monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
 
 
 def _rig(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
@@ -380,7 +381,7 @@ class TestRebuildAfterTheHistoryRecalculation:
         rebuilt = await _history.async_rebuild_efficiency(object(), _opts(), LAST)
         assert rebuilt == whole  # incremental operation and a replay from empty agree
         window = _history.efficiency_rebuild_window(
-            _opts(), _history._get_short_term_retention_days(None)
+            _opts(), _reads._get_short_term_retention_days(None)
         )
         replay = await _history.async_update_efficiency(
             object(), _opts(), RunState(), LAST, window=window
@@ -481,7 +482,7 @@ class TestRebuildAfterTheHistoryRecalculation:
         later = LAST + timedelta(days=40)  # far later: the window decides what is read
         await _history.async_rebuild_efficiency(object(), _opts(), later)
         window = _history.efficiency_rebuild_window(
-            _opts(), _history._get_short_term_retention_days(None)
+            _opts(), _reads._get_short_term_retention_days(None)
         )
         assert window == timedelta(days=5)
         floor = later - timedelta(minutes=125) - window

@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _MODULES,
     _FrozenDatetime,
     _history,
@@ -55,7 +57,7 @@ def _fetch_statistics_from_store(world: _World, monkeypatch: pytest.MonkeyPatch)
             for eid in eids
         }
 
-    monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+    monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
 
 
 def _rig(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
@@ -409,7 +411,7 @@ class TestReadDrainEvents:
                 jobs.append(fn)
                 return fn(*args)
 
-        monkeypatch.setattr(_history, "get_recorder", lambda _h: Recorder())
+        patch_get_recorder(monkeypatch, lambda _h: Recorder())
 
         events = await _history.async_read_drain_events(
             object(), _opts(bms=False), {}, self.SINCE, self.UNTIL
@@ -467,7 +469,7 @@ class TestReadDrainActivity:
             asked.append(list(eids))
             return {eid: list(rows.get(eid, [])) for eid in eids}
 
-        monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+        monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
         return asked
 
     async def test_no_sensor_at_all_reads_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:

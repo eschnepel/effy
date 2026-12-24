@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from tests.support import role_options
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _MODULES,
     _history,
     _SensorStateClass,
@@ -294,7 +295,7 @@ class TestWhatIsRead:
         def boom(*_a: Any) -> Any:
             raise RuntimeError("recorder gone")
 
-        monkeypatch.setattr(_history, "_fetch_statistics", boom)
+        monkeypatch.setattr(_reads, "_fetch_statistics", boom)
         state = BatteryState()
         with pytest.raises(RuntimeError):
             await _update(state, _now_of(len(WALK) - 1))

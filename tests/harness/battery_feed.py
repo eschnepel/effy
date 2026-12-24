@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 from tests.support import role_options
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _energy_world,
-    _history,
     _install,
     _World,
 )
@@ -119,7 +119,7 @@ def _install_rig(
         rows = [{"start": t, "mean": v} for t, v in zip(soc_times[lo:hi], soc_means[lo:hi])]
         return {eid: rows if eid == SOC else [] for eid in eids}
 
-    monkeypatch.setattr(_history, "_fetch_statistics", fetch_stats)
+    monkeypatch.setattr(_reads, "_fetch_statistics", fetch_stats)
     return rig
 
 

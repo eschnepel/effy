@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    patch_get_recorder,
     _FrozenDatetime,
     _SensorStateClass,
     _World,
@@ -519,8 +520,8 @@ class TestEffyWritesMeanAndStateOnly:
             async def async_block_till_done(self) -> None:
                 return None
 
-        real_write = _history._write_recorder_statistics
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _Instance())
+        real_write = _history.writer._write_recorder_statistics
+        patch_get_recorder(monkeypatch, lambda _hass: _Instance())
         series = {
             "sensor.effy_x": {
                 "unit": "kW",
@@ -549,14 +550,14 @@ class TestEffyWritesMeanAndStateOnly:
             async def async_block_till_done(self) -> None:
                 return None
 
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _Instance())
+        patch_get_recorder(monkeypatch, lambda _hass: _Instance())
         series = {
             "sensor.effy_x": {
                 "unit": "kW",
                 "slot_values": [(_ts(11, 50), 1.0), (_ts(11, 55), 2.0)],
             }
         }
-        await _history._write_recorder_statistics(object(), series, include_long_term=True)
+        await _history.writer._write_recorder_statistics(object(), series, include_long_term=True)
         assert len(recorded) == 2  # the short-term and the long-term table
         for stats in recorded:
             for row in stats:
@@ -572,8 +573,8 @@ class TestEffyWritesMeanAndStateOnly:
             async def async_block_till_done(self) -> None:
                 return None
 
-        real_write = _history._write_recorder_statistics
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: _Instance())
+        real_write = _history.writer._write_recorder_statistics
+        patch_get_recorder(monkeypatch, lambda _hass: _Instance())
         series = {"sensor.effy_x": {"unit": "kW", "slot_values": [(_ts(11, 55), 2.0)]}}
         await real_write(object(), series, include_long_term=True, include_short_term=False)
         assert recorded == [_history.Statistics]  # only the long-term table

@@ -32,6 +32,8 @@ from tests.harness.history_phase_timing import PW as POWER_INPUT
 from tests.harness.history_phase_timing import _opts as _recalc_options
 from tests.harness.history_phase_timing import _world as _recalc_world
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _energy_world,
     _FrozenDatetime,
     _history,
@@ -101,7 +103,7 @@ class TestCreateStorage:
     def test_it_is_a_cache_that_reads_through_the_recorder_functions_of_the_module(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(_history, "_get_unit", lambda _hass, eid: f"unit of {eid}")
+        monkeypatch.setattr(_reads, "_get_unit", lambda _hass, eid: f"unit of {eid}")
         storage = _history.create_storage(object(), clock=lambda: T0)
         assert isinstance(storage, _history.Cache)
         assert storage.unit("sensor.a") == "unit of sensor.a"
@@ -122,7 +124,7 @@ class TestWriteAndForget:
         async def write(_hass: Any, _series: Any, **_options: Any) -> int:
             return count
 
-        monkeypatch.setattr(_history, "_write_recorder_statistics", write)
+        monkeypatch.setattr(_history.writer, "_write_recorder_statistics", write)
 
     async def test_the_storage_is_told_the_span_of_the_slots_written(
         self, monkeypatch: pytest.MonkeyPatch
@@ -179,7 +181,7 @@ class TestTheSmoothedSeriesOfAPowerInput:
         ) -> dict[str, list[dict[str, Any]]]:
             return {eid: [{"start": RECALC_NOW + offset, "mean": 300.0}] for eid in eids}
 
-        monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+        monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
         _FrozenDatetime.frozen = RECALC_NOW
         await _history.async_recalculate_history(object(), _recalc_options())
         smoothed = _history._effy_smoothed_entity_id(POWER_INPUT)
@@ -195,8 +197,8 @@ class TestTheSmoothedSeriesOfAPowerInput:
 def _stored_rig(monkeypatch: pytest.MonkeyPatch) -> StoredRecorder:
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
+    monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
     recorder.units[SID] = "kW"
     return recorder
 
@@ -221,7 +223,7 @@ class TestUnchangedRows:
         for ts, mean in ((T0, 1.5), (stray, 9.0), (T0 + 2 * SLOT, 1.5)):
             _put_row(recorder, ts, mean)
         notes: dict[str, str] = {}
-        result = _history._unchanged_rows(
+        result = _reads._unchanged_rows(
             object(), SID, "kW", [(T0, 1.5), (T0 + 2 * SLOT, 1.5)], {}, notes
         )
         assert result["short"] == frozenset({T0, T0 + 2 * SLOT})
@@ -237,7 +239,7 @@ class TestUnchangedRows:
         _put_row(recorder, T0, None)
         _put_row(recorder, T0 + SLOT, 1.5)
         notes: dict[str, str] = {}
-        result = _history._unchanged_rows(
+        result = _reads._unchanged_rows(
             object(), SID, "kW", [(T0, 1.5), (T0 + SLOT, 1.5)], {}, notes, values=True
         )
         assert result["short"] == frozenset({T0 + SLOT})
@@ -283,7 +285,7 @@ class TestTheIntegralSourceRead:
         _put_row(recorder, T0, 120.0)
         _put_row(recorder, T0 + SLOT, None)
         recorder.rows[("hour", SID, T0)] = {"mean": 90.0}
-        five, hourly = _history._fetch_integral_source(object(), SID, T0, T0 + timedelta(hours=1))
+        five, hourly = _reads._fetch_integral_source(object(), SID, T0, T0 + timedelta(hours=1))
         assert five == {T0: 120.0}
         assert hourly == {T0: 90.0}
 
@@ -309,7 +311,7 @@ class TestTheIntegralStoredRead:
                 "sum": total,
                 "last_reset": reset,
             }
-        five, hourly = _history._fetch_integral_stored(object(), SID, T0, T0 + timedelta(hours=1))
+        five, hourly = _reads._fetch_integral_stored(object(), SID, T0, T0 + timedelta(hours=1))
         assert five == {T0: _history.IntegralStat(10.0, 40.0, reset)}
         assert hourly == {}
 
@@ -388,7 +390,7 @@ def _serve(
         asked.append(list(eids))
         return {eid: [] for eid in eids} | {eid: list(found) for eid, found in rows.items()}
 
-    monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+    monkeypatch.setattr(_reads, "_fetch_statistics", fetch)
     return asked
 
 

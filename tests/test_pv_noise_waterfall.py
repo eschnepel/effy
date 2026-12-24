@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _MODULES,
     _const,
     _equivalent,
@@ -200,7 +202,7 @@ class TestTheHourRewrite:
             written.append({sid: dict(info) for sid, info in per_sensor.items()})
             return 0
 
-        monkeypatch.setattr(_history, "_write_recorder_statistics", write)
+        monkeypatch.setattr(_history.writer, "_write_recorder_statistics", write)
         options = {**_options([PV1], [CHARGE], bms=[GRID]), SWITCH: True}
 
         await _history.async_rewrite_hourly(
@@ -208,7 +210,7 @@ class TestTheHourRewrite:
         )
 
         info = written[0][SHARE]
-        rows = _history._hourly_rows(info["slot_values"], info["weights"])
+        rows = _history.writer._hourly_rows(info["slot_values"], info["weights"])
         assert rows[self.HOUR][0] == pytest.approx(100 * 6 * 88 / (6 * 188 + 6 * 400))
 
 
@@ -218,10 +220,10 @@ def _stored_world(monkeypatch: pytest.MonkeyPatch) -> StoredRecorder:
     _install(monkeypatch, world)
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
+    monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
     monkeypatch.setattr(
-        _history,
+        _reads,
         "_get_statistics_units",
         lambda hass, ids: {**world.units, **REAL_UNITS(hass, list(ids))},
     )

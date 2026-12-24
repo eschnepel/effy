@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _const,
     _energy_world,
     _equivalent,
@@ -162,13 +163,13 @@ class TestTheEpsSensorInTheWaterfall:
         world = _world(_constant(-300.0))
         _install(monkeypatch, world)
         requested: list[str] = []
-        original = _history._fetch_statistics
+        original = _reads._fetch_statistics
 
         def spy(hass: Any, eids: list[str], start: datetime, end: datetime) -> Any:
             requested.extend(eids)
             return original(hass, eids, start, end)
 
-        monkeypatch.setattr(_history, "_fetch_statistics", spy)
+        monkeypatch.setattr(_reads, "_fetch_statistics", spy)
         await _history._compute_effective_slots(object(), _options_with_eps(), START, END)
         assert requested.count(EPS) == 1
 

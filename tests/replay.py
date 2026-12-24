@@ -27,7 +27,12 @@ import pytest
 
 from tests.harness.loader import load
 from tests.support import RaisingStorage
-from tests.harness.history_recent_equivalence import _MODULES, _FrozenDatetime, _history
+from tests.harness.history_recent_equivalence import (
+    patch_get_recorder,
+    _MODULES,
+    _FrozenDatetime,
+    _history,
+)
 from tests.harness.history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
@@ -200,8 +205,8 @@ async def replay(
     _FrozenDatetime.frozen = ran_at
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
+    monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
     monkeypatch.setattr(_history, "datetime", _FrozenDatetime)
     cache = _history.Cache.from_snapshot(
         document["cache"],
@@ -293,7 +298,7 @@ async def replay_rebuilds(
     document = with_bridged_raw_reads(with_installed_capacity(with_estimated_soc_states(document)))
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
     cache = _history.Cache.from_snapshot(
         document["cache"],
         RaisingStorage(),
@@ -347,7 +352,7 @@ async def replay_battery(
     document = with_bridged_raw_reads(document)
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
     cache = _history.Cache.from_snapshot(
         document["cache"],
         RaisingStorage(),

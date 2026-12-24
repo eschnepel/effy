@@ -23,6 +23,8 @@ from typing import Any
 import pytest
 from tests.harness.history_phase_timing import NOW, OUT, PV, PW
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _FrozenDatetime,
     _history,
 )
@@ -47,7 +49,7 @@ class TestTheRule:
     def _rig(self, monkeypatch: pytest.MonkeyPatch) -> StoredRecorder:
         recorder = StoredRecorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+        monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
         recorder.units[self.SID] = "kW"
         return recorder
 
@@ -56,7 +58,7 @@ class TestTheRule:
         recorder.rows[("5minute", self.SID, ts)] = {**row, **columns}
 
     def _unchanged(self, value: float = 1.5, unit: str = "kW") -> set[datetime]:
-        result = _history._unchanged_rows(object(), self.SID, unit, [(self.T0, value)], {})
+        result = _reads._unchanged_rows(object(), self.SID, unit, [(self.T0, value)], {})
         return set(result["short"])
 
     def test_a_row_that_already_is_what_the_writer_would_write_is_unchanged(
@@ -78,7 +80,7 @@ class TestTheRule:
         # without has_sum. The fake drops it too.
         self._store(self._rig(monkeypatch), self.T0, state=state)
         assert self._unchanged() == {self.T0}
-        assert "state" not in _history._COMPARED_TYPES
+        assert "state" not in _reads._COMPARED_TYPES
 
     def test_the_fake_drops_what_home_assistant_drops(
         self, monkeypatch: pytest.MonkeyPatch
@@ -144,15 +146,15 @@ class TestTheRule:
         recorder = self._rig(monkeypatch)
         hour = self.T0.replace(minute=0, second=0, microsecond=0)
         slots = [(hour + SLOT * i, float(i)) for i in range(12)]
-        derived = _history._hourly_rows(slots)
+        derived = _history.writer._hourly_rows(slots)
         assert derived == {hour: (sum(range(12)) / 12, 11.0)}  # mean of the hour, last value
         recorder.rows[("hour", self.SID, hour)] = {
             "mean": 5.5, "state": 11.0, "min": None, "max": None, "sum": None, "last_reset": None,
         }  # fmt: skip
-        result = _history._unchanged_rows(object(), self.SID, "kW", [], derived)
+        result = _reads._unchanged_rows(object(), self.SID, "kW", [], derived)
         assert set(result["hourly"]) == {hour}
         recorder.rows[("hour", self.SID, hour)]["mean"] = 5.0
-        result = _history._unchanged_rows(object(), self.SID, "kW", [], derived)
+        result = _reads._unchanged_rows(object(), self.SID, "kW", [], derived)
         assert set(result["hourly"]) == set()
 
 
@@ -169,30 +171,30 @@ class TestTheAffectedHours:
 
     def test_an_hour_in_which_every_slot_is_unchanged_is_not_rewritten(self) -> None:
         unchanged = frozenset(ts for ts, _ in _SLOTS3)
-        assert _history._unchanged_hours(_SLOTS3, unchanged) == frozenset(self._hours())
+        assert _history.writer._unchanged_hours(_SLOTS3, unchanged) == frozenset(self._hours())
 
     @pytest.mark.parametrize("index", [0, 5, 11, 12, 35])  # first, middle, last slot of an hour
     def test_one_written_slot_makes_only_its_hour_affected(self, index: int) -> None:
         unchanged = frozenset(ts for i, (ts, _) in enumerate(_SLOTS3) if i != index)
         hour = _SLOTS3[index][0].replace(minute=0)
         expected = frozenset(self._hours()) - {hour}
-        assert _history._unchanged_hours(_SLOTS3, unchanged) == expected
+        assert _history.writer._unchanged_hours(_SLOTS3, unchanged) == expected
 
     def test_a_slot_that_was_never_compared_counts_as_not_unchanged(self) -> None:
         # below the short-term cutoff a slot is neither read nor written
         unchanged = frozenset(ts for ts, _ in _SLOTS3[12:])
-        assert _history._unchanged_hours(_SLOTS3, unchanged) == frozenset(self._hours()[1:])
+        assert _history.writer._unchanged_hours(_SLOTS3, unchanged) == frozenset(self._hours()[1:])
 
     def test_nothing_unchanged_means_every_hour_is_affected(self) -> None:
-        assert _history._unchanged_hours(_SLOTS3, frozenset()) == frozenset()
+        assert _history.writer._unchanged_hours(_SLOTS3, frozenset()) == frozenset()
 
     async def test_the_marks_of_a_history_run_and_of_the_hour_rewrite(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         recorder = StoredRecorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
+        monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
         sid = "sensor.effy_x"
         recorder.units[sid] = "kW"
         for ts, value in _SLOTS3:
@@ -246,7 +248,7 @@ class TestTheWriterHonoursTheMarks:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         recorder = StoredRecorder()
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
         hour = NOW.replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
         slots = [(hour + SLOT * i, float(i)) for i in range(12)]
         series = {
@@ -272,7 +274,9 @@ class TestTheWriterHonoursTheMarks:
 
     def test_the_hourly_rows_are_derived_once_for_the_writer_and_the_comparison(self) -> None:
         hour = NOW.replace(minute=0, second=0, microsecond=0)
-        rows = _history._hourly_rows([(hour, 2.0), (hour + SLOT, 4.0), (hour + 2 * SLOT, 9.0)])
+        rows = _history.writer._hourly_rows(
+            [(hour, 2.0), (hour + SLOT, 4.0), (hour + 2 * SLOT, 9.0)]
+        )
         assert rows == {hour: (5.0, 9.0)}
 
 
@@ -382,7 +386,7 @@ class TestTheHistoryRecalculation:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _world_, recorder = _rig(monkeypatch)
-        monkeypatch.setattr(_history, "_get_short_term_retention_days", lambda _hass: 1)
+        monkeypatch.setattr(_reads, "_get_short_term_retention_days", lambda _hass: 1)
         await _recalculate()
         cutoff = NOW - timedelta(days=1)
         assert all(ts >= cutoff for (t, _s, ts) in recorder.rows if t == "5minute")
@@ -418,8 +422,8 @@ class TestTheCutoff:
     ) -> None:
         recorder = StoredRecorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
+        monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
         series, slots = self._series()
         recorder.units[self.SID] = "kW"
         for ts, value in slots:
@@ -442,7 +446,7 @@ class TestTheCutoff:
 
     def test_the_earliest_change_ignores_slots_the_cutoff_keeps_out(self) -> None:
         series, slots = self._series()
-        hours = frozenset(_history._hourly_rows(slots))
+        hours = frozenset(_history.writer._hourly_rows(slots))
         series[self.SID]["unchanged_short"] = frozenset(ts for ts, _ in slots[16:])
         series[self.SID]["unchanged_hourly"] = hours
         cutoff = slots[16][0]
@@ -468,7 +472,7 @@ class TestTheCutoff:
 
     def test_a_changed_hourly_row_counts_from_the_first_slot_of_its_hour(self) -> None:
         series, slots = self._series()
-        hours = sorted(_history._hourly_rows(slots))
+        hours = sorted(_history.writer._hourly_rows(slots))
         series[self.SID]["unchanged_short"] = frozenset(ts for ts, _ in slots)
         series[self.SID]["unchanged_hourly"] = frozenset(hours[:1])  # the second hour changed
         assert (
@@ -505,7 +509,7 @@ class TestTheFailSafe:
             raise ModuleNotFoundError("homeassistant.components.recorder.statistics")
 
         await _recalculate()  # a stored first run, so the reads would happen
-        monkeypatch.setattr(_history, "_unchanged_slots", not_importable)
+        monkeypatch.setattr(_reads, "_unchanged_slots", not_importable)
         with caplog.at_level(logging.WARNING, logger=_history.__name__):
             written, _earliest, _t, _l, _deltas = await _recalculate()
         assert written > 0
@@ -552,7 +556,8 @@ class TestTheTimingRecord:
 def test_the_helpers_the_tests_rely_on_exist() -> None:
     # a typo-proof guard: these names are the contract of TASK-0030
     for name in ("_hourly_rows", "_unchanged_rows", "_mark_unchanged", "_earliest_change"):
-        assert hasattr(_history, name), name
+        owner = {"_hourly_rows": _history.writer, "_unchanged_rows": _reads}.get(name, _history)
+        assert hasattr(owner, name), name
     assert {PV, OUT, PW}
 
 
@@ -566,7 +571,7 @@ class TestTheCheckExplainsItself:
     def _stored(self, monkeypatch: pytest.MonkeyPatch, **columns: Any) -> StoredRecorder:
         recorder = StoredRecorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+        monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
         recorder.units[self.SID] = "kW"
         for i in range(4):
             row = {"mean": 1.5, "state": 1.5, "min": None, "max": None, "sum": None,
@@ -577,7 +582,7 @@ class TestTheCheckExplainsItself:
     def _explain(self, unit: str = "kW", slots: int = 4) -> str:
         notes: dict[str, str] = {}
         short = [(self.T0 + SLOT * i, 1.5) for i in range(slots)]
-        _history._unchanged_rows(object(), self.SID, unit, short, {}, notes)
+        _reads._unchanged_rows(object(), self.SID, unit, short, {}, notes)
         return notes[self.SID]
 
     def test_a_series_that_is_all_equal_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -626,7 +631,7 @@ class TestTheCheckExplainsItself:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._stored(monkeypatch)
-        result = _history._unchanged_rows(object(), self.SID, "kW", [(self.T0, 1.5)], {})
+        result = _reads._unchanged_rows(object(), self.SID, "kW", [(self.T0, 1.5)], {})
         assert set(result["short"]) == {self.T0}
 
     async def test_the_record_lists_the_check_of_every_series_after_a_second_run(

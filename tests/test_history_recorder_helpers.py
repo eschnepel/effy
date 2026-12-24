@@ -24,7 +24,13 @@ from typing import Any
 
 import pytest
 
-from tests.harness.history_recent_equivalence import _history, _load_history, _ts
+from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
+    _history,
+    _load_history,
+    _ts,
+)
 
 UTC_LOGGER = _history._LOGGER.name
 
@@ -57,7 +63,7 @@ class _MeanType(Enum):
 
 class TestStatisticMetadata:
     def test_an_older_core_gets_the_boolean_flags_only(self) -> None:
-        meta = _history._build_statistic_metadata("sensor.effy_pv", "W")
+        meta = _history.writer._build_statistic_metadata("sensor.effy_pv", "W")
         assert meta == {
             "has_mean": True,
             "has_sum": False,
@@ -72,7 +78,7 @@ class TestStatisticMetadata:
         ``unit_class``; Effy asks the recorder for no unit conversion (ADR-002), so the
         class is None. The older flags stay for the older cores."""
         newer, _const, _exports = _load_history(mean_type=_MeanType)
-        assert newer._HAS_STATISTIC_MEAN_TYPE is True
+        assert newer.writer._HAS_STATISTIC_MEAN_TYPE is True
         meta = newer._build_statistic_metadata("sensor.effy_pv", "kW")
         assert meta["mean_type"] is _MeanType.ARITHMETIC
         assert meta["unit_class"] is None
@@ -88,20 +94,20 @@ class TestStatisticMetadata:
 class TestLiveSourceLookups:
     def test_state_class_and_unit_come_from_the_live_state(self) -> None:
         hass = _hass({"sensor.pv": _state(state_class="measurement", unit_of_measurement="kW")})
-        assert _history._get_state_class(hass, "sensor.pv") == "measurement"
-        assert _history._get_unit(hass, "sensor.pv") == "kW"
+        assert _reads._get_state_class(hass, "sensor.pv") == "measurement"
+        assert _reads._get_unit(hass, "sensor.pv") == "kW"
 
     def test_a_source_without_a_state_has_no_state_class_and_counts_as_watt(self) -> None:
         """A removed or not yet reported source (ADR-013 Decision 1): the series
         is interpreted as plain power, the same default ``sensor_utils`` uses."""
         hass = _hass({})
-        assert _history._get_state_class(hass, "sensor.gone") is None
-        assert _history._get_unit(hass, "sensor.gone") == "W"
+        assert _reads._get_state_class(hass, "sensor.gone") is None
+        assert _reads._get_unit(hass, "sensor.gone") == "W"
 
     def test_a_state_without_attributes_gives_none_and_watt(self) -> None:
         hass = _hass({"sensor.bare": _state()})
-        assert _history._get_state_class(hass, "sensor.bare") is None
-        assert _history._get_unit(hass, "sensor.bare") == "W"
+        assert _reads._get_state_class(hass, "sensor.bare") is None
+        assert _reads._get_unit(hass, "sensor.bare") == "W"
 
 
 # ---------------------------------------------------------------------------
@@ -111,8 +117,8 @@ class TestLiveSourceLookups:
 
 class TestShortTermRetentionDays:
     def test_the_configured_keep_days_are_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(_history, "get_recorder", lambda _h: SimpleNamespace(keep_days=14))
-        assert _history._get_short_term_retention_days(object()) == 14
+        patch_get_recorder(monkeypatch, lambda _h: SimpleNamespace(keep_days=14))
+        assert _reads._get_short_term_retention_days(object()) == 14
 
     @pytest.mark.parametrize("keep_days", [None, 0, -3, "10", 2.5])
     def test_an_unreadable_value_falls_back_and_is_logged(
@@ -125,16 +131,16 @@ class TestShortTermRetentionDays:
             _history, "get_recorder", lambda _h: SimpleNamespace(keep_days=keep_days)
         )
         with caplog.at_level(logging.WARNING, logger=UTC_LOGGER):
-            days = _history._get_short_term_retention_days(object())
-        assert days == _history._FALLBACK_SHORT_TERM_RETENTION_DAYS == 10
+            days = _reads._get_short_term_retention_days(object())
+        assert days == _reads._FALLBACK_SHORT_TERM_RETENTION_DAYS == 10
         assert "could not read recorder.keep_days" in caplog.text
 
     def test_a_recorder_without_keep_days_falls_back(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        monkeypatch.setattr(_history, "get_recorder", lambda _h: SimpleNamespace())
+        patch_get_recorder(monkeypatch, lambda _h: SimpleNamespace())
         with caplog.at_level(logging.WARNING, logger=UTC_LOGGER):
-            assert _history._get_short_term_retention_days(object()) == 10
+            assert _reads._get_short_term_retention_days(object()) == 10
         assert "falling back to 10 days" in caplog.text
 
 
@@ -167,7 +173,7 @@ class TestStatisticsUnits:
                 "sensor.b": (2, {"unit_of_measurement": "kW"}),
             },
         )
-        units = _history._get_statistics_units(object(), ["sensor.a", "sensor.b"])
+        units = _reads._get_statistics_units(object(), ["sensor.a", "sensor.b"])
         assert units == {"sensor.a": "Wh", "sensor.b": "kW"}
         assert calls == [{"statistic_ids": {"sensor.a", "sensor.b"}}]
 
@@ -182,7 +188,7 @@ class TestStatisticsUnits:
                 "sensor.ok": (4, {"unit_of_measurement": "W"}),
             },
         )
-        assert _history._get_statistics_units(object(), []) == {"sensor.ok": "W"}
+        assert _reads._get_statistics_units(object(), []) == {"sensor.ok": "W"}
 
     @pytest.mark.parametrize(
         "bad_entry",
@@ -199,7 +205,7 @@ class TestStatisticsUnits:
                 "sensor.ok": (4, {"unit_of_measurement": "kWh"}),
             },
         )
-        assert _history._get_statistics_units(object(), []) == {"sensor.ok": "kWh"}
+        assert _reads._get_statistics_units(object(), []) == {"sensor.ok": "kWh"}
 
     def test_a_failing_metadata_lookup_logs_and_returns_nothing(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -211,7 +217,7 @@ class TestStatisticsUnits:
 
         _stub_get_metadata(monkeypatch, boom)
         with caplog.at_level(logging.ERROR, logger=UTC_LOGGER):
-            assert _history._get_statistics_units(object(), ["sensor.a"]) == {}
+            assert _reads._get_statistics_units(object(), ["sensor.a"]) == {}
         assert "could not read statistics metadata" in caplog.text
         assert "recorder gone" in caplog.text  # the traceback is logged, not raised
 
@@ -293,7 +299,7 @@ class TestFetchRawEnergyStates:
         )
         calls = _stub_history(monkeypatch, lambda *_a, **_k: {"sensor.e": _states(*entries)})
 
-        result = _history._fetch_raw_energy_states(object(), "sensor.e", self.START, self.END)
+        result = _reads._fetch_raw_energy_states(object(), "sensor.e", self.START, self.END)
 
         assert result == list(entries)
         ((start, end, entity_id, kwargs),) = calls
@@ -304,7 +310,7 @@ class TestFetchRawEnergyStates:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _stub_history(monkeypatch, lambda *_a, **_k: {})
-        assert _history._fetch_raw_energy_states(object(), "sensor.e", self.START, self.END) == []
+        assert _reads._fetch_raw_energy_states(object(), "sensor.e", self.START, self.END) == []
 
 
 class TestFetchLastValidStateBefore:
@@ -332,13 +338,13 @@ class TestFetchLastValidStateBefore:
         ]
         calls = _stub_history(monkeypatch, self._world(readings))
 
-        found = _history._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5)
+        found = _reads._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5)
 
         assert found == (self.BEFORE - timedelta(minutes=20), "7.10")  # skips the newer invalid one
         assert len(calls) == 1  # no wider query was needed
         start, end, _eid, kwargs = calls[0]
         assert (start, end) == (self.BEFORE - timedelta(minutes=30), self.BEFORE)
-        assert kwargs["limit"] == _history._OFFLINE_ANCHOR_QUERY_LIMIT
+        assert kwargs["limit"] == _reads._OFFLINE_ANCHOR_QUERY_LIMIT
 
     def test_an_empty_first_stage_escalates_to_one_day(
         self, monkeypatch: pytest.MonkeyPatch
@@ -346,7 +352,7 @@ class TestFetchLastValidStateBefore:
         readings = [(self.BEFORE - timedelta(hours=6), "3.00")]
         calls = _stub_history(monkeypatch, self._world(readings))
 
-        found = _history._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5)
+        found = _reads._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5)
 
         assert found == (self.BEFORE - timedelta(hours=6), "3.00")
         assert [c[0] for c in calls] == [
@@ -364,14 +370,14 @@ class TestFetchLastValidStateBefore:
         ]
         calls = _stub_history(monkeypatch, self._world(readings))
 
-        found = _history._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5)
+        found = _reads._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5)
 
         assert found == (self.BEFORE - timedelta(days=2), "9.99")
         assert len(calls) == 3  # 30 minutes, 1 day, then the configured 5 days
 
     def test_nothing_in_the_whole_history_gives_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = _stub_history(monkeypatch, self._world([]))
-        assert _history._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5) is None
+        assert _reads._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 5) is None
         assert [self.BEFORE - c[0] for c in calls] == [
             timedelta(minutes=30),
             timedelta(days=1),
@@ -385,7 +391,7 @@ class TestFetchLastValidStateBefore:
         """Bounded recorder cost (ADR-014): the configured days only add a query
         when they reach further back than the fixed stages did."""
         calls = _stub_history(monkeypatch, self._world([]))
-        found = _history._fetch_last_valid_state_before(
+        found = _reads._fetch_last_valid_state_before(
             object(), "sensor.e", self.BEFORE, max_history_days
         )
         assert found is None
@@ -395,7 +401,7 @@ class TestFetchLastValidStateBefore:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls = _stub_history(monkeypatch, lambda *_a, **_k: {})
-        assert _history._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 3) is None
+        assert _reads._fetch_last_valid_state_before(object(), "sensor.e", self.BEFORE, 3) is None
         assert len(calls) == 3
 
 
@@ -429,7 +435,7 @@ class TestFetchStatistics:
         rows = {"sensor.a": [{"start": self.START, "mean": 1.0}]}
         calls = self._stub(monkeypatch, rows)
 
-        result = _history._fetch_statistics(object(), ["sensor.a"], self.START, self.END)
+        result = _reads._fetch_statistics(object(), ["sensor.a"], self.START, self.END)
 
         assert result == rows
         assert calls == [
@@ -461,7 +467,7 @@ class TestFetchStatistics:
             statistics_during_period=statistics_during_period,
         )
 
-        result = _history._fetch_statistics(
+        result = _reads._fetch_statistics(
             object(), ["sensor.pv", "sensor.other"], self.START, self.END, frozenset({"sensor.pv"})
         )
 
@@ -476,10 +482,10 @@ class TestFetchStatistics:
     ) -> None:
         calls = self._stub(monkeypatch, {})
 
-        _history._fetch_statistics(
+        _reads._fetch_statistics(
             object(), ["sensor.pv"], self.START, self.END, frozenset({"sensor.pv"})
         )
-        _history._fetch_statistics(
+        _reads._fetch_statistics(
             object(), ["sensor.a"], self.START, self.END, frozenset({"sensor.pv"})
         )
 
@@ -504,9 +510,7 @@ class TestFetchStatistics:
         }
         self._stub(monkeypatch, rows)
 
-        result = _history._fetch_statistics(
-            object(), ["sensor.a", "sensor.b"], self.START, self.END
-        )
+        result = _reads._fetch_statistics(object(), ["sensor.a", "sensor.b"], self.START, self.END)
 
         starts = [row["start"] for row in result["sensor.a"]]
         assert starts == [_ts(10, 5), _ts(10, 10), _ts(10, 15)]
@@ -518,7 +522,7 @@ class TestFetchStatistics:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._stub(monkeypatch, {})
-        assert _history._fetch_statistics(object(), ["sensor.a"], self.START, self.END) == {}
+        assert _reads._fetch_statistics(object(), ["sensor.a"], self.START, self.END) == {}
 
 
 class _Recorder:
@@ -545,9 +549,9 @@ class TestWriteWithoutLongTerm:
         """ADR-011 D2: the slot timer never writes hourly statistics; a single hour
         row from a few slots would replace the correct mean of the whole hour."""
         recorder = _Recorder()
-        monkeypatch.setattr(_history, "get_recorder", lambda _h: recorder)
+        patch_get_recorder(monkeypatch, lambda _h: recorder)
 
-        written = await _history._write_recorder_statistics(
+        written = await _history.writer._write_recorder_statistics(
             object(), self.SERIES, include_long_term=False
         )
 
@@ -559,8 +563,8 @@ class TestWriteWithoutLongTerm:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         recorder = _Recorder()
-        monkeypatch.setattr(_history, "get_recorder", lambda _h: recorder)
-        written = await _history._write_recorder_statistics(
+        patch_get_recorder(monkeypatch, lambda _h: recorder)
+        written = await _history.writer._write_recorder_statistics(
             object(), self.SERIES, include_long_term=False, include_short_term=False
         )
         assert written == 0

@@ -27,6 +27,8 @@ from tests.support import UnrecordedRead
 from tests.harness.history_cache import _Logging, _cache_over, _recorder_storage
 from tests.harness.history_phase_timing import NOW, OUT, PV, PW, _opts, _world
 from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
     _energy_world,
     _FrozenDatetime,
     _history,
@@ -347,11 +349,11 @@ def _rig(monkeypatch: pytest.MonkeyPatch, world: _World) -> StoredRecorder:
     _install(monkeypatch, world)
     recorder = StoredRecorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
+    monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
     sources = dict(world.units)
     monkeypatch.setattr(
-        _history,
+        _reads,
         "_get_statistics_units",
         lambda hass, ids: {**sources, **REAL_UNITS(hass, list(ids))},
     )
@@ -477,7 +479,7 @@ class TestTheRecordingOfARun:
         recorder = _rig(monkeypatch, _world())
         await _history.async_recalculate_history(object(), _opts())
         assert recorder.rows
-        assert _history._active_export.get() is None
+        assert _history.writer._active_export.get() is None
 
     @pytest.mark.asyncio
     async def test_the_run_is_the_same_with_and_without_the_export(
@@ -555,7 +557,7 @@ class TestAFailingExportNeverFailsTheRecalculation:
         assert len(warnings) == 1 and "disk full" in warnings[0].getMessage()
         line = next(r.getMessage() for r in caplog.records if "timing (history)" in r.getMessage())
         assert "debug export failed" in line and "disk full" in line
-        assert _history._active_export.get() is None
+        assert _history.writer._active_export.get() is None
         # the cache is as usable as after any run: it still holds what the run read
         assert set(cache.snapshot()["raw"]) == {PV, OUT}
         again = await _history.async_recalculate_history(object(), _opts(), storage=cache)
@@ -574,7 +576,7 @@ class TestAFailingExportNeverFailsTheRecalculation:
             await _history.async_recalculate_history(
                 object(), _opts(), storage=_cache_over(_recorder_storage()), export=cancelled
             )
-        assert _history._active_export.get() is None
+        assert _history.writer._active_export.get() is None
 
 
 class TestTheRoundTrip:

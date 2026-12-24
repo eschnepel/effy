@@ -18,7 +18,13 @@ from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 import pytest
-from tests.harness.history_recent_equivalence import _const, _history, _options
+from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
+    _const,
+    _history,
+    _options,
+)
 from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     _install_ha_api,
@@ -346,8 +352,8 @@ class TestTheDeltaBase:
     ) -> None:
         recorder = _Recorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
+        monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
         bases = await _derive()
         assert set(bases) == {TODAY_A, TODAY_B, COMBINED_TODAY, COMBINED_TOTAL}
         for base in bases.values():

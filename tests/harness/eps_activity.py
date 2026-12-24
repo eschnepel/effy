@@ -5,8 +5,8 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    _reads,
     _MODULES,
-    _history,
     _install,
     _World,
 )
@@ -39,4 +39,4 @@ def _rig(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
             ]
         return served
 
-    monkeypatch.setattr(_history, "_fetch_statistics", fetch)
+    monkeypatch.setattr(_reads, "_fetch_statistics", fetch)

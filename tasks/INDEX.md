@@ -84,7 +84,7 @@
 | TASK-0067-branch-review-fixes | Branch review fixes: 1 W noise bins for kW sensors, levels for inputs that have none, bounded day sums of the loss fit, UI texts (CAP-16, ADR-030 Amendment 2026-12-23) | done (2026-12-23) | TASK-0065-two-stage-loss-fit-and-efficiencies | — |
 | TASK-0068-shared-test-harness | One test harness (loader, stubs, fakes); split `test_coordinator_slot.py`; prefactor for the module splits | done (2026-12-23) | — | — |
 | TASK-0069-calculation-package | Split `calculation.py` into a pure sub-package (left open by TASK-0067 for this task) | done (2026-12-23) | TASK-0068-shared-test-harness | — |
-| TASK-0070-history-recorder-seam | Recorder reads behind the storage; writer, timings and IDs out of `history.py` | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
+| TASK-0070-history-recorder-seam | Recorder reads behind the storage; writer, timings and IDs out of `history.py` | done (2026-12-24) | TASK-0068-shared-test-harness | — |
 | TASK-0071-history-package | One module per history topic | todo — pending Gate 1 | TASK-0070-history-recorder-seam | — |
 | TASK-0072-sensor-base-class-and-package | Abstract `EffyEntity`, then a `sensor` package per entity family | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
 | TASK-0073-coordinator-collaborators | Coordinator deepened into collaborators behind the same interface | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
@@ -332,6 +332,7 @@ so merge 0074 before the code tasks touch it.
 | 2026-12-23 | TASK-0067, TASK-0069, TASK-0074 | clarified: TASK-0067 left `calculation.py` unsplit on purpose, the split happens in TASK-0069; a change to an ADR edits its main text (rule 6 of TASK-0074). Gates unchanged | the human's answers of 2026-12-23 |
 | 2026-12-23 | TASK-0068-shared-test-harness | done: released by the maintainer's "work on task 67 ff."; harness in `tests/harness/`, no test module imports another, `test_coordinator_slot.py` split into five files, ADR-000 §6 updated; 3497 tests pass; an order dependency of `test_pv_delta_capability.py` fixed | the maintainer's chat of 2026-12-23 |
 | 2026-12-23 | TASK-0069-calculation-package | done: `calculation.py` is a package of nine modules with the same names offered by `__init__`; `loss_fit` module named `loss` (the function of that name would hide it); 3497 tests pass | released by the maintainer's "work on task 67 ff." |
+| 2026-12-24 | TASK-0070 | done: recorder reads are in `recorder_storage.py`; `history` is a package with `ids`, `timings`, `writer`; 3497 tests pass | released by the maintainer's "Continue" |
 
 ## Audit Groups
 

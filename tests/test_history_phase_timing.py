@@ -80,7 +80,7 @@ class TestPhaseTimings:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clock = _Clock()
-        monkeypatch.setattr(_history, "_clock", clock)
+        monkeypatch.setattr(_history.timings, "_clock", clock)
         timings = _history._PhaseTimings("history", logging.INFO)
         clock.advance(1.0)  # before any phase: other
         timings.enter("compute")
@@ -99,7 +99,7 @@ class TestPhaseTimings:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clock = _Clock()
-        monkeypatch.setattr(_history, "_clock", clock)
+        monkeypatch.setattr(_history.timings, "_clock", clock)
 
         class Recorder:
             async def async_add_executor_job(self, fn: Callable[..., Any], *args: Any) -> Any:
@@ -119,7 +119,7 @@ class TestPhaseTimings:
 
     def test_a_disabled_stopwatch_records_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         clock = _Clock()
-        monkeypatch.setattr(_history, "_clock", clock)
+        monkeypatch.setattr(_history.timings, "_clock", clock)
         timings = _history._PhaseTimings("history", logging.INFO, enabled=False)
         timings.enter("compute")
         clock.advance(5.0)

@@ -18,7 +18,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tests.harness.delta_integrals import _di
-from tests.harness.history_recent_equivalence import _const, _history, _options
+from tests.harness.history_recent_equivalence import (
+    _reads,
+    patch_get_recorder,
+    _const,
+    _history,
+    _options,
+)
 from tests.harness.history_write_only_changed import REAL_UNITS, StoredRecorder, _install_ha_api
 
 UTC = timezone.utc
@@ -91,8 +97,8 @@ def _store(
 def _world(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     recorder = _Recorder()
     _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+    patch_get_recorder(monkeypatch, lambda _hass: recorder)
+    monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
     _store(
         recorder,
         five={_u(10, 10): 120.0, _u(10, 10, 5): 120.0, _u(10, 10, 10): 240.0},
@@ -215,8 +221,8 @@ class TestTheDeltaBase:
     ) -> None:
         recorder = _Recorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
+        monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
         bases = await _derive()
         assert set(bases) == {TODAY, TOTAL}
         for base in bases.values():
@@ -368,8 +374,8 @@ class TestRewriteIsTheFormulaChangeCase:
     ) -> None:
         recorder = _Recorder()
         _install_ha_api(monkeypatch, recorder)
-        monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-        monkeypatch.setattr(_history, "_get_statistics_units", REAL_UNITS)
+        patch_get_recorder(monkeypatch, lambda _hass: recorder)
+        monkeypatch.setattr(_reads, "_get_statistics_units", REAL_UNITS)
         bases = await _derive(rewrite=True)
         assert recorder.cleared == [[TODAY, TOTAL]]
         assert recorder.imports == []

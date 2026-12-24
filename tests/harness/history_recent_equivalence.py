@@ -12,6 +12,8 @@ from tests.harness.loader import load, new_package
 from tests.support import role_options
 
 __all__ = [
+    "_reads",
+    "patch_get_recorder",
     "_FakeRecorder",
     "_FrozenDatetime",
     "_MODULES",
@@ -156,6 +158,7 @@ def _load_history_modules(mean_type: Any = None) -> dict[str, ModuleType]:
 
 _MODULES = _load_history_modules()
 _history, _const, _exports = _MODULES["history"], _MODULES["const"], _MODULES["effy_exports"]
+_reads = _MODULES["recorder_storage"]  # where the recorder reads are looked up
 
 
 # ---------------------------------------------------------------------------
@@ -209,6 +212,12 @@ class _FrozenDatetime(datetime):
     @classmethod
     def now(cls, tz: Any = None) -> _FrozenDatetime:
         return cls.frozen  # type: ignore[return-value]
+
+
+def patch_get_recorder(monkeypatch: pytest.MonkeyPatch, get_recorder: Any) -> None:
+    """Replace ``get_recorder`` in every module of the history code that looks it up."""
+    for module in (_history, _history.timings, _history.writer, _reads):
+        monkeypatch.setattr(module, "get_recorder", get_recorder)
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
@@ -277,15 +286,15 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
                 written += 1
         return written
 
-    monkeypatch.setattr(h, "get_recorder", lambda _hass: _FakeRecorder())
-    monkeypatch.setattr(h, "_get_unit", lambda _hass, eid: world.units[eid])
-    monkeypatch.setattr(h, "_get_state_class", lambda _hass, eid: world.state_classes[eid])
-    monkeypatch.setattr(h, "_get_statistics_units", lambda _hass, _ids: dict(world.units))
-    monkeypatch.setattr(h, "_get_short_term_retention_days", lambda _hass: 10)
-    monkeypatch.setattr(h, "_fetch_raw_energy_states", fetch_raw)
-    monkeypatch.setattr(h, "_fetch_last_valid_state_before", fetch_anchor)
-    monkeypatch.setattr(h, "_fetch_statistics", fetch_stats)
-    monkeypatch.setattr(h, "_write_recorder_statistics", write)
+    patch_get_recorder(monkeypatch, lambda _hass: _FakeRecorder())
+    monkeypatch.setattr(_reads, "_get_unit", lambda _hass, eid: world.units[eid])
+    monkeypatch.setattr(_reads, "_get_state_class", lambda _hass, eid: world.state_classes[eid])
+    monkeypatch.setattr(_reads, "_get_statistics_units", lambda _hass, _ids: dict(world.units))
+    monkeypatch.setattr(_reads, "_get_short_term_retention_days", lambda _hass: 10)
+    monkeypatch.setattr(_reads, "_fetch_raw_energy_states", fetch_raw)
+    monkeypatch.setattr(_reads, "_fetch_last_valid_state_before", fetch_anchor)
+    monkeypatch.setattr(_reads, "_fetch_statistics", fetch_stats)
+    monkeypatch.setattr(h.writer, "_write_recorder_statistics", write)
     monkeypatch.setattr(h, "datetime", _FrozenDatetime)
 
 
