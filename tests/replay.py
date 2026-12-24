@@ -301,7 +301,7 @@ async def replay_rebuilds(
         settle=_history.RECORDER_SETTLE,
     )
     config = document["config"]
-    summary = _history.run_feed.__globals__["rebuild_summary"]  # in the machines' own module
+    summary = _MODULES["calculation"].rebuild_summary
     noise, reference = await replay_rebuild_inputs(document, cache, ran_at)
     # what the coordinator hands the efficiency rebuild: the estimate the standby rebuild keeps,
     # its own or, when its replay counted nothing, the one held before

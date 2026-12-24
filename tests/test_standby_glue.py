@@ -11,10 +11,10 @@ activity, replay after a restart, bounded reads, and that the machine only reads
 from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    _MODULES,
     _FrozenDatetime,
     _history,
     _install,
@@ -36,7 +36,7 @@ from tests.harness.standby_glue import (
 )
 
 # The pure functions live in the private calculation module history.py loaded.
-_calc = SimpleNamespace(**_history.drain_feed.__globals__)
+_calc = _MODULES["calculation"]
 
 
 def _fetch_statistics_from_store(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:

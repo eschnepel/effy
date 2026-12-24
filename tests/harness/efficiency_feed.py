@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 from tests.harness.history_recent_equivalence import (
+    _MODULES,
     _energy_world,
     _history,
     _options,
@@ -39,7 +40,7 @@ STANDBY_ID = "sensor.effy_standby_power"
 STANDBY_W = 20
 ETA_C, ETA_D = 0.95, 0.90
 
-_calc = _history.run_feed.__globals__
+_calc = vars(_MODULES["calculation"])
 RunState = _calc["RunState"]
 run_restore_data = _calc["run_restore_data"]
 DrainState = _history.DrainState

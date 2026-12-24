@@ -1,11 +1,12 @@
 # Task: Split `calculation.py` into a pure sub-package
 
-- **Status:** todo — pending Gate 1
+- **Status:** done (2026-12-23, Lead Agent)
 - **Capability:** none (cross-cutting maintenance; human request 2026-12-23)
 - **Related ADRs:** ADR-000 §3 and §6
 - **Dependencies:** TASK-0068-shared-test-harness
-- **Gate:** pending. TASK-0067 left `calculation.py` unsplit on purpose, because
-  the split happens in this task (maintainer, 2026-12-23).
+- **Gate:** released by the maintainer's "work on task 67 ff." on 2026-12-23.
+  TASK-0067 left `calculation.py` unsplit on purpose, because the split happens
+  in this task.
 
 ## Goal
 
@@ -50,3 +51,26 @@
   `_parse_energy_state` and `_slot_aligned`; they go to `common`.
 - No abstract base class is proposed: these are pure functions and dataclasses,
   and nothing varies across a seam here.
+
+## Consumed Interfaces
+
+- `load(package, name)`, `source_files(name)` from `tests/harness/loader.py` (→
+  task: TASK-0068-shared-test-harness)
+
+## Delivered Artifacts
+
+- `custom_components/effy/calculation/__init__.py` → every top-level name of the
+  former `calculation.py`, listed in `__all__`
+- `calculation/{common,waterfall,smoothing,drain,noise,efficiency,loss,offset_scoring,battery}.py`
+- ADR-000 §3
+- External dependencies added: none
+
+## Comments
+
+- 2026-12-23: the proposed module `loss_fit` is named `loss`: the package also
+  offers the function `loss_fit`, which would hide a submodule of that name.
+- `rebuild_summary` reads the battery state and is in `battery`.
+- The code was moved unchanged. Tests changed where they reached the module
+  through a function's `__globals__` or patched a constant; no expected value
+  changed. Without the band patches, tests of all three patching files fail.
+- 3497 tests pass; pre-commit green.

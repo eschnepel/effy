@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    _MODULES,
     _history,
     _install,
     _World,
@@ -13,7 +14,7 @@ from tests.harness.history_recent_equivalence import (
 __all__ = ["CHARGING", "DISCHARGING", "SLOT", "_calc", "_rig", "classify_slot", "significant_flow"]
 
 SLOT = timedelta(minutes=5)
-_calc = _history.run_feed.__globals__  # the private calculation module history.py loaded
+_calc = vars(_MODULES["calculation"])
 classify_slot, significant_flow = _calc["classify_slot"], _calc["_significant_flow"]
 CHARGING, DISCHARGING = _calc["EFF_KIND_CHARGE"], _calc["EFF_KIND_DISCHARGE"]
 

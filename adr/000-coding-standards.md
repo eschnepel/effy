@@ -100,7 +100,7 @@ tested as such (see §6).
 ### 3 — Module boundaries and dependency direction
 
 ```
-calculation.py  (pure logic, no HA imports, no I/O)
+calculation/    (pure logic, no HA imports, no I/O)
        ↑
 sensor_utils.py (reads HA state → SensorReading)
        ↑
@@ -111,10 +111,17 @@ sensor.py / button.py / history.py  (HA entity glue)
 __init__.py     (wires platforms + coordinator into hass.data)
 ```
 
-Dependencies point upward only. `calculation.py` never imports from any other
-Effy module. This separation is what allows `calculation.py` to be unit-tested
-in complete isolation from Home Assistant (see §6) and is the foundation that
-ADR-001/002/005 build on.
+Dependencies point upward only. The `calculation` package never imports from any
+other Effy module. This separation is what allows `calculation` to be
+unit-tested in complete isolation from Home Assistant (see §6) and is the
+foundation that ADR-001/002/005 build on.
+
+`calculation/` has one module per calculation topic. A module imports only from
+modules listed before it, so there is no cycle: `common`, `waterfall`,
+`smoothing`, `drain`, `noise`, `efficiency`, `loss`, `offset_scoring`,
+`battery`. `__init__.py` offers every name of the package, and callers import
+from `calculation`, not from a submodule. A test that patches a constant patches
+the submodule that reads it.
 
 ### 4 — Type-hinting conventions
 
@@ -152,7 +159,7 @@ ADR-001/002/005 build on.
 
 ### 6 — Testing philosophy
 
-- `calculation.py` is unit-tested with **zero mocking** — no `unittest.mock`, no
+- `calculation` is unit-tested with **zero mocking** — no `unittest.mock`, no
   fake `hass` object. Because it has no Home Assistant dependency, tests call
   the real functions with real `SensorReading` instances and assert on real
   return values. This is only possible *because* of the module boundary in §3;

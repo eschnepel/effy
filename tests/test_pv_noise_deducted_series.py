@@ -8,17 +8,16 @@ against the faked recorder of ``tests.support``, the slot job on the real coordi
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from tests.support import FakeClock, FakeStorage, role_options
-from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_recent_equivalence import _MODULES, _history
 from tests.harness.history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 # The pure functions live in the private calculation module history.py loaded.
-_calc = SimpleNamespace(**_history.drain_feed.__globals__)
+_calc = _MODULES["calculation"]
 NoiseLevels = _calc.NoiseLevels
 
 UTC = timezone.utc

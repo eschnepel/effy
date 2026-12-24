@@ -40,8 +40,8 @@ LATE = T0 + timedelta(days=900)  # "now" far enough that every slot has settled
 def ten_point_bands(monkeypatch: pytest.MonkeyPatch) -> None:
     """The scenarios below are written for ten bands of 10 points: the logic does not depend on
     the width, so they run with that geometry whatever the module's own is."""
-    monkeypatch.setattr(_calculation, "EFFICIENCY_BAND_WIDTH", 10.0)
-    monkeypatch.setattr(_calculation, "EFFICIENCY_BAND_COUNT", 10)
+    monkeypatch.setattr(_calculation.battery, "EFFICIENCY_BAND_WIDTH", 10.0)
+    monkeypatch.setattr(_calculation.battery, "EFFICIENCY_BAND_COUNT", 10)
 
 
 NO_RUNS = tuple(_calculation.BandRun() for _ in range(10))

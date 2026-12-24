@@ -279,7 +279,7 @@ class TestTheExportAsWritten:
         self,
     ) -> None:
         computed = _computed()
-        summary = _history.run_feed.__globals__["rebuild_summary"]
+        summary = _MODULES["calculation"].rebuild_summary
         stored = _document()["result"]["rebuilds"]
         assert compare_values(stored["standby"], summary(computed.standby[True])) == []
         # the stored efficiency was regenerated with the standby judged (ADR-018 Amendment
@@ -422,7 +422,7 @@ class TestTheEfficiencies:
         )
 
     def test_the_measured_efficiencies_with_the_switch_off_and_on(self) -> None:
-        summary = _history.run_feed.__globals__["rebuild_summary"]
+        summary = _MODULES["calculation"].rebuild_summary
         off, on = summary(_computed().efficiency[False]), summary(_computed().efficiency[True])
         assert (off["charging_percent"], off["charging_counted_runs"]) == (93.021173, 58)
         assert (off["discharging_percent"], off["discharging_counted_runs"]) == (96.992863, 20)
@@ -476,7 +476,7 @@ class TestTheStandbyStatisticOfABurst:
     ) -> None:
         # the fixture's stored rebuilds were regenerated with the standby judged; the figures
         # the live run of 2026-12-21 recorded were 100.741105 % (41 runs, 23.9185 kWh)
-        summary = _history.run_feed.__globals__["rebuild_summary"]
+        summary = _MODULES["calculation"].rebuild_summary
         believed = summary(_computed().believed[True])
         assert (believed["discharging_percent"], believed["discharging_counted_runs"]) == (
             100.741105,

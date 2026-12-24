@@ -10,12 +10,11 @@ import gzip
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 import pytest
 from tests.harness.loader import source_files
 from tests.support import ExecutorHass, FakeClock, FakeStorage, role_options
-from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_recent_equivalence import _MODULES, _history
 from tests.harness.loss_feed import (
     CHARGE,
     DISCHARGE,
@@ -35,7 +34,7 @@ from tests.harness.loss_feed import (
 )
 
 # The pure functions live in the private calculation module history.py loaded.
-_calc = SimpleNamespace(**_history.drain_feed.__globals__)
+_calc = _MODULES["calculation"]
 SETTLED = datetime(2026, 12, 16, 9, 55, tzinfo=UTC)  # the last slot that is 125 min old
 LEVELS = {PV: _calc.NoiseLevels(gate=17.0, offset=12.0)}
 

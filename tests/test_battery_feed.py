@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from tests.support import role_options
 from tests.harness.history_recent_equivalence import (
+    _MODULES,
     _history,
     _SensorStateClass,
 )
@@ -49,7 +50,7 @@ from tests.harness.battery_feed import (
 BatteryState = _history.BatteryState
 BatSlot = _history.BatSlot
 battery_feed = _history.battery_feed
-_calc = _history.battery_feed.__globals__  # the calculation module history.py itself uses
+_calc = vars(_MODULES["calculation"])
 battery_restore_data = _calc["battery_restore_data"]
 battery_state_from_restore = _calc["battery_state_from_restore"]
 
@@ -58,8 +59,8 @@ battery_state_from_restore = _calc["battery_state_from_restore"]
 def ten_point_bands(monkeypatch: pytest.MonkeyPatch) -> None:
     """The scenarios below are written for ten bands of 10 points; the plumbing they check
     does not depend on the width."""
-    monkeypatch.setitem(_calc, "EFFICIENCY_BAND_WIDTH", 10.0)
-    monkeypatch.setitem(_calc, "EFFICIENCY_BAND_COUNT", 10)
+    monkeypatch.setattr(_MODULES["calculation"].battery, "EFFICIENCY_BAND_WIDTH", 10.0)
+    monkeypatch.setattr(_MODULES["calculation"].battery, "EFFICIENCY_BAND_COUNT", 10)
 
 
 def _slots_of(

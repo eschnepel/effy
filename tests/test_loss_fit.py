@@ -123,7 +123,7 @@ class TestTheSolverAtItsEdges:
             free[:] = False  # the variable leaves again and the slope stays positive
             return x + 1.0
 
-        monkeypatch.setattr(_calculation, "_loss_free_steps", never_settled)
+        monkeypatch.setattr(_calculation.loss, "_loss_free_steps", never_settled)
         x = loss_bounded_solve(
             np.array([[1.0]]), np.array([1e6]), np.array([0.0]), np.array([self.INF])
         )

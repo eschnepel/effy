@@ -28,6 +28,7 @@ from tests.harness.efficiency_feed import FIRST as EFF_FIRST
 from tests.harness.efficiency_feed import LAST as EFF_LAST
 from tests.harness.efficiency_feed import _world as _eff_world
 from tests.harness.history_recent_equivalence import (
+    _MODULES,
     _const,
     _history,
     _install,
@@ -46,7 +47,7 @@ PV_W = "sensor.pv_string_w"  # a power-family PV input, the one that toggles
 PV_KW = "sensor.pv_string_kw"
 NoiseLevels = _history.NoiseLevels
 RunState, DrainState = _history.RunState, _history.DrainState
-_calc = _history.run_feed.__globals__  # the private calculation module history.py loaded
+_calc = vars(_MODULES["calculation"])
 # a string that toggles between 0 W and about 9 W: its slot mean is 4.5 W, under the gate
 LEVELS = {PV_W: NoiseLevels(gate=9.5, offset=4.5)}
 TOGGLING = 4.5

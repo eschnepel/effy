@@ -32,7 +32,7 @@ from tests.replay import (
     with_estimated_soc_states,
 )
 from tests.support import RaisingStorage
-from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_recent_equivalence import _MODULES, _history
 from tests.harness.debug_export_fixtures import (
     check_fixture,
 )
@@ -101,9 +101,8 @@ async def test_the_battery_efficiency_per_band_of_the_fixture_is_what_the_episod
     """The bands of the real battery from the raw states of the SoC (estimated from the SoC means
     when the export holds no raw states, see ``with_estimated_soc_states``) and of the counters.
     The pinned numbers are those of ten bands of 10 points, so the test runs with that geometry."""
-    calculation = _history.battery_feed.__globals__
-    monkeypatch.setitem(calculation, "EFFICIENCY_BAND_WIDTH", 10.0)
-    monkeypatch.setitem(calculation, "EFFICIENCY_BAND_COUNT", 10)
+    monkeypatch.setattr(_MODULES["calculation"].battery, "EFFICIENCY_BAND_WIDTH", 10.0)
+    monkeypatch.setattr(_MODULES["calculation"].battery, "EFFICIENCY_BAND_COUNT", 10)
     document = debug_export.loads(path.read_bytes())
     if not _history.battery_enabled(document["config"]):
         pytest.skip("no battery in this fixture")

@@ -14,16 +14,15 @@ import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from tests.support import FakeClock, FakeStorage, role_options
-from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_recent_equivalence import _MODULES, _history
 
 # The pure functions live in the private calculation module history.py loaded.
-_calc = SimpleNamespace(**_history.drain_feed.__globals__)
+_calc = _MODULES["calculation"]
 NoiseLearned = _calc.NoiseLearned
 NoiseLevels = _calc.NoiseLevels
 
