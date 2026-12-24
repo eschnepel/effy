@@ -14,24 +14,21 @@ The pure rules are tested directly; the glue end to end on the simulations of
 """
 
 from __future__ import annotations
-
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
-
 import pytest
-
-from tests.test_efficiency_feed import (
+from tests.harness.efficiency_feed import (
     ETA_C,
     ETA_D,
     GI,
 )
-from tests.test_efficiency_feed import FIRST as EFF_FIRST
-from tests.test_efficiency_feed import LAST as EFF_LAST
-from tests.test_efficiency_feed import _cycles as _eff_cycles
-from tests.test_efficiency_feed import _opts as _eff_opts
-from tests.test_efficiency_feed import _world as _eff_world
-from tests.test_history_recent_equivalence import (
+from tests.harness.efficiency_feed import FIRST as EFF_FIRST
+from tests.harness.efficiency_feed import LAST as EFF_LAST
+from tests.harness.efficiency_feed import _cycles as _eff_cycles
+from tests.harness.efficiency_feed import _opts as _eff_opts
+from tests.harness.efficiency_feed import _world as _eff_world
+from tests.harness.history_recent_equivalence import (
     _const,
     _history,
     _install,
@@ -39,20 +36,25 @@ from tests.test_history_recent_equivalence import (
     _SensorStateClass,
     _World,
 )
-from tests.test_standby import T0
-from tests.test_standby_glue import BMS, OUT, PV
-from tests.test_standby_glue import FIRST as SB_FIRST
-from tests.test_standby_glue import LAST as SB_LAST
-from tests.test_standby_glue import _cycles as _sb_cycles
-from tests.test_standby_glue import _opts as _sb_opts
-from tests.test_standby_glue import _world as _sb_world
+from tests.harness.standby import T0
+from tests.harness.standby_glue import BMS, OUT, PV
+from tests.harness.standby_glue import FIRST as SB_FIRST
+from tests.harness.standby_glue import LAST as SB_LAST
+from tests.harness.standby_glue import _cycles as _sb_cycles
+from tests.harness.standby_glue import _opts as _sb_opts
+from tests.harness.standby_glue import _world as _sb_world
+from tests.harness.eps_activity import (
+    CHARGING,
+    DISCHARGING,
+    SLOT,
+    _calc,
+    _rig,
+    classify_slot,
+    significant_flow,
+)
 
-SLOT = timedelta(minutes=5)
 EPS = "sensor.eps_w"
-_calc = _history.run_feed.__globals__  # the private calculation module history.py loaded
 EffRoles, EffSlot = _calc["EffRoles"], _calc["EffSlot"]
-classify_slot, significant_flow = _calc["classify_slot"], _calc["_significant_flow"]
-CHARGING, DISCHARGING = _calc["EFF_KIND_CHARGE"], _calc["EFF_KIND_DISCHARGE"]
 
 
 def _hours(a: float, b: float) -> tuple[datetime, datetime]:
@@ -69,29 +71,6 @@ def _add_eps(world: _World, value_at: Callable[[datetime], float], hours: float 
         rows[slot] = value_at(slot)
         slot += SLOT
     world.power_means[EPS] = rows
-
-
-def _rig(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
-    """The faked recorder, serving a power-family *source* from ``power_means`` and every
-    statistic Effy wrote (and the standby) from ``store``."""
-    _install(monkeypatch, world)
-
-    def fetch(
-        _hass: Any, eids: list[str], start: datetime, end: datetime
-    ) -> dict[str, list[dict[str, Any]]]:
-        world.stats_calls.append((start, end))
-        served: dict[str, list[dict[str, Any]]] = {}
-        for eid in eids:
-            source = world.power_means.get(eid)
-            rows = source if source is not None else world.store.get(eid, {})
-            served[eid] = [
-                {"start": s, "mean": v}
-                for s, v in sorted(rows.items())
-                if start <= s and s + SLOT <= end
-            ]
-        return served
-
-    monkeypatch.setattr(_history, "_fetch_statistics", fetch)
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +191,7 @@ class TestActivityReading:
 class TestStandbyMachine:
     @staticmethod
     def _quiet_night() -> _World:
-        from tests.test_standby import _simulate_counter
+        from tests.harness.standby import _simulate_counter
 
         end = T0 + timedelta(hours=8)
         return _sb_world(discharge=_simulate_counter([(T0, end, 12)], T0, end))

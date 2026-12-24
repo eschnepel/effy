@@ -9,55 +9,30 @@ hands over.
 """
 
 from __future__ import annotations
-
-import importlib.util
-import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
-from types import ModuleType
 from typing import Any
-from zoneinfo import ZoneInfo
-
 import pytest
+from tests.harness.delta_integrals import (
+    BERLIN,
+    COMBINED_TODAY,
+    COMBINED_TOTAL,
+    MIDNIGHT,
+    NOW,
+    PV_A,
+    PV_B,
+    TODAY_A,
+    TODAY_B,
+    UTC,
+    YESTERDAY,
+    _all,
+    _calc,
+    _di,
+    _restore,
+)
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
-_PKG = "effy_delta_integrals_under_test"
-
-
-def _load() -> tuple[ModuleType, ModuleType]:
-    pkg = ModuleType(_PKG)
-    pkg.__path__ = [str(_BASE)]
-    pkg.__package__ = _PKG
-    sys.modules[_PKG] = pkg
-    loaded: dict[str, ModuleType] = {}
-    for name in ("calculation", "delta_integrals"):
-        spec = importlib.util.spec_from_file_location(f"{_PKG}.{name}", _BASE / f"{name}.py")
-        assert spec and spec.loader
-        mod = importlib.util.module_from_spec(spec)
-        mod.__package__ = _PKG
-        sys.modules[f"{_PKG}.{name}"] = mod
-        setattr(pkg, name, mod)
-        spec.loader.exec_module(mod)
-        loaded[name] = mod
-    return loaded["calculation"], loaded["delta_integrals"]
-
-
-_calc, _di = _load()
-
-UTC = timezone.utc
-BERLIN = ZoneInfo("Europe/Berlin")
-
-PV_A = "sensor.pv_a"
-PV_B = "sensor.pv_b"
-TODAY_A = "sensor.effy_pv_a_delta_integral_today"
-TODAY_B = "sensor.effy_pv_b_delta_integral_today"
-COMBINED_TODAY = "sensor.effy_pv_deltasum_integral_today"
-COMBINED_TOTAL = "sensor.effy_pv_deltasum_integral_total"
-
-NOW = datetime(2026, 11, 10, 12, 30, tzinfo=UTC)  # 13:30 in Berlin
-MIDNIGHT = datetime(2026, 11, 10, 0, 0, tzinfo=BERLIN)
-YESTERDAY = datetime(2026, 11, 9, 0, 0, tzinfo=BERLIN)
 
 
 @dataclass(frozen=True)
@@ -67,39 +42,6 @@ class _Base:
     state: float
     last_reset: datetime | None
     total: float = 0.0
-
-
-def _restore(
-    integrals: Any,
-    entity_id: str,
-    kind: str,
-    source: str | None,
-    value: float | None,
-    last_reset: datetime | None = MIDNIGHT,
-    unit: str = "kWh",
-    now: datetime = NOW,
-) -> Any:
-    return integrals.restore(
-        entity_id=entity_id,
-        kind=kind,
-        source=source,
-        unit=unit,
-        value=value,
-        last_reset=last_reset,
-        now=now,
-        tz=BERLIN,
-    )
-
-
-def _all(values: dict[str, float | None] | None = None) -> Any:
-    """All four sensors of two PV inputs, restored with ``values`` (None: nothing restored)."""
-    values = values or {}
-    integrals = _di.DeltaIntegrals()
-    _restore(integrals, TODAY_A, "today", PV_A, values.get(TODAY_A), unit="Wh")
-    _restore(integrals, TODAY_B, "today", PV_B, values.get(TODAY_B), unit="kWh")
-    _restore(integrals, COMBINED_TODAY, "today", None, values.get(COMBINED_TODAY))
-    _restore(integrals, COMBINED_TOTAL, "total", None, values.get(COMBINED_TOTAL), last_reset=None)
-    return integrals
 
 
 def _state(integrals: Any, entity_id: str) -> float | None:

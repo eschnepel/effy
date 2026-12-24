@@ -16,9 +16,9 @@ from typing import Any
 
 import pytest
 
-from tests.test_history_phase_timing import NOW, PV, _opts
-from tests.test_history_recent_equivalence import _history
-from tests.test_history_write_only_changed import (
+from tests.harness.history_phase_timing import NOW, PV, _opts
+from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_write_only_changed import (
     SLOT,
     StoredRecorder,
     _rig,

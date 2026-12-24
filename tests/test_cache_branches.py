@@ -5,22 +5,15 @@ Loaded by file path (ADR-000 §6) over the real-rule fake storage of ``tests.sup
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.harness.loader import load
 from tests.support import FakeClock, FakeStorage
 
-_PATH = Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "cache.py"
-_spec = importlib.util.spec_from_file_location("effy_cache_branches", _PATH)
-assert _spec is not None and _spec.loader is not None
-cache_mod: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_cache_branches"] = cache_mod
-_spec.loader.exec_module(cache_mod)
+cache_mod: Any = load("effy_cache_branches", "cache")
 
 T0 = datetime(2026, 10, 1, tzinfo=timezone.utc)
 FIVE = timedelta(minutes=5)

@@ -15,9 +15,9 @@ from typing import Any
 import pytest
 
 from tests.support import GROUP_KEYS
-from tests.test_published_sensors import _Coordinator, _Entry, _last
-from tests.test_sensor_setup import ENERGY, POWER, _Platform, _SetupEntry, _state
-from tests.test_standby_sensor import _Registry, _registry, _sensor
+from tests.harness.published_sensors import _Coordinator, _Entry, _last
+from tests.harness.sensor_setup import ENERGY, POWER, _Platform, _SetupEntry, _state
+from tests.harness.standby_sensor import _Registry, _registry, _sensor
 
 SHARE = "sensor.effy_pv_share_now"
 UNIQUE = "entry1_pv_share_now"

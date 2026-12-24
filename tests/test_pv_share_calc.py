@@ -6,18 +6,12 @@ The PV share's arithmetic (TASK-0046, CAP-13, ADR-027 amendment 2026-11-09).
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-from pathlib import Path
 
 import pytest
 
-_path = Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
-_spec = importlib.util.spec_from_file_location("effy_calculation_pv_share", _path)
-assert _spec is not None and _spec.loader is not None
-_calculation = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_pv_share"] = _calculation
-_spec.loader.exec_module(_calculation)
+from tests.harness.loader import load
+
+_calculation = load("effy_calculation_pv_share", "calculation")
 
 pv_share = _calculation.pv_share
 weighted_share = _calculation.weighted_share

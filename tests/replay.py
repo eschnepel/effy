@@ -15,22 +15,20 @@ Used by ``tests/test_debug_export.py``; whoever has an export file can use it th
 
 from __future__ import annotations
 
-import importlib.util
 import itertools
 import math
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
 
+from tests.harness.loader import load
 from tests.support import RaisingStorage
-from tests.test_history_recent_equivalence import _MODULES, _FrozenDatetime, _history
-from tests.test_history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
+from tests.harness.history_recent_equivalence import _MODULES, _FrozenDatetime, _history
+from tests.harness.history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _SLOT = timedelta(minutes=5)
@@ -155,16 +153,7 @@ def with_installed_capacity(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _load_pure(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"effy_replay_{name}", _BASE / f"{name}.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-debug_export = _load_pure("debug_export")
+debug_export = load("effy_replay", "debug_export")
 
 Key = tuple[str, str, datetime]
 

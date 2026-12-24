@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
-from tests.test_eps_waterfall import END, SLOTS, START, _add_power
-from tests.test_history_recent_equivalence import (
+from tests.harness.eps_waterfall import END, SLOTS, START, _add_power
+from tests.harness.history_recent_equivalence import (
     _const,
     _equivalent,
     _history,

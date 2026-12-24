@@ -37,9 +37,9 @@ the ``change`` of an hour.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import sys
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType, ModuleType, SimpleNamespace
@@ -47,11 +47,11 @@ from typing import Any
 
 import pytest
 
+from tests.harness.loader import load, new_package
 from tests.support import GROUP_KEYS
-from tests.test_catalog import exports
-from tests.test_eps_waterfall import _add_power
-from tests.test_history_recent_equivalence import (
-    _BASE,
+from tests.harness.catalog import exports
+from tests.harness.eps_waterfall import _add_power
+from tests.harness.history_recent_equivalence import (
     _MODULES,
     _PKG,
     _const,
@@ -61,13 +61,13 @@ from tests.test_history_recent_equivalence import (
     _options,
     _World,
 )
-from tests.test_history_write_only_changed import (
+from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     REAL_WRITE,
     StoredRecorder,
     _install_ha_api,
 )
-from tests.test_standby_sensor import _registry, _Registry, _sensor
+from tests.harness.standby_sensor import _registry, _Registry, _sensor
 
 UTC = timezone.utc
 SLOT = timedelta(minutes=5)
@@ -78,6 +78,19 @@ _TIMERS: list[tuple[str, Any, Any]] = []  # ("later" | "at", when, callback) of 
 # ---------------------------------------------------------------------------
 # The real coordinator and __init__ over the history of the in-memory world
 # ---------------------------------------------------------------------------
+
+
+class _EmptyStore:
+    """A store that holds nothing and keeps nothing."""
+
+    def __init__(self, hass: Any, version: int, key: str) -> None:
+        pass
+
+    async def async_load(self) -> None:
+        return None
+
+    def async_delay_save(self, data_func: Callable[[], Any], delay: float = 0) -> None:
+        pass
 
 
 def _load_integration() -> dict[str, ModuleType]:
@@ -110,6 +123,7 @@ def _load_integration() -> dict[str, ModuleType]:
     stub("homeassistant.core", HomeAssistant=object, callback=lambda f: f)
     stub("homeassistant.exceptions", ConfigEntryError=Exception)
     stub("homeassistant.helpers")
+    stub("homeassistant.helpers.storage", Store=_EmptyStore)
     stub(
         "homeassistant.helpers.event",
         async_call_later=call_later,
@@ -122,21 +136,12 @@ def _load_integration() -> dict[str, ModuleType]:
     loaded: dict[str, ModuleType] = {}
     try:
         sys.modules.update(stubs)
-        package = ModuleType(_PKG)
-        package.__path__ = [str(_BASE)]
-        package.__package__ = _PKG
-        sys.modules[_PKG] = package
+        package = new_package(_PKG)
         for name, module in _MODULES.items():
             sys.modules[f"{_PKG}.{name}"] = module
             setattr(package, name, module)
         for name in names:
-            spec = importlib.util.spec_from_file_location(f"{_PKG}.{name}", _BASE / f"{name}.py")
-            assert spec and spec.loader
-            module = importlib.util.module_from_spec(spec)
-            module.__package__ = _PKG
-            sys.modules[f"{_PKG}.{name}"] = module
-            setattr(package, name, module)
-            spec.loader.exec_module(module)
+            module = load(_PKG, name)
             loaded[name] = module
     finally:
         for name, previous in saved.items():

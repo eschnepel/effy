@@ -20,7 +20,7 @@ from tests.fixture_support import (
     with_rebuilds,
 )
 from tests.replay import debug_export, replay_rebuild_inputs
-from tests.test_debug_export_fixtures import check_fixture
+from tests.harness.debug_export_fixtures import check_fixture
 
 CURATED = Path(__file__).resolve().parent / "fixtures" / "debug_export" / "curated"
 

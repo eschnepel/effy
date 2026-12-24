@@ -8,16 +8,23 @@ whose states say what each source sensor is, and the late-binding listener
 """
 
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-
 import pytest
-
-from tests.support import role_options
-from tests.test_published_sensors import _Coordinator, _last
-from tests.test_standby_sensor import _sensor
+from tests.harness.published_sensors import _last
+from tests.harness.standby_sensor import _sensor
+from tests.harness.sensor_setup import (
+    ENERGY,
+    POWER,
+    _Platform,
+    _SetupCoordinator,
+    _SetupEntry,
+    _Tracker,
+    _event,
+    _kinds,
+    _state,
+)
 
 PV_E = "sensor.pv_energy"  # PV input, energy family
 PV_W = "sensor.pv_power"  # PV input, power family
@@ -25,92 +32,12 @@ OUT_E = "sensor.export_energy"  # output, energy family
 OUT_W = "sensor.export_power"  # output, power family
 SOURCE = "sensor.pv_south"  # the PV input the fake coordinator is configured with
 
-ENERGY = {"state_class": "total_increasing", "unit_of_measurement": "kWh"}
-POWER = {"state_class": "measurement", "unit_of_measurement": "W"}
-
-
-def _state(attributes: dict[str, Any]) -> SimpleNamespace:
-    return SimpleNamespace(state="1.0", attributes=attributes)
-
-
-class _SetupCoordinator(_Coordinator):
-    def __init__(self) -> None:
-        super().__init__()
-        self.standby_enabled = False
-        self.battery_enabled = False
-        self.grid_import_id = None
-        self.charge_id = None
-        self.discharge_id = None
-        self.grid_export_id = None
-        self.eps_id: str | None = None
-        self.refreshes = 0
-
-    def force_refresh(self) -> None:
-        self.refreshes += 1
-
-
-class _SetupEntry:
-    entry_id = "entry1"
-
-    def __init__(self, pv: list[str], out: list[str]) -> None:
-        self.options: dict[str, Any] = role_options(pv, (), out)
-        self.unloads: list[Any] = []
-
-    def async_on_unload(self, callback: Any) -> None:
-        self.unloads.append(callback)
-
-
-class _Platform:
-    """hass, the coordinator behind it, and what the platform added."""
-
-    def __init__(self, entry: _SetupEntry, states: dict[str, Any]) -> None:
-        self.entry = entry
-        self.states = states
-        self.coordinator = _SetupCoordinator()
-        self.hass = SimpleNamespace(
-            data={_sensor.DOMAIN: {entry.entry_id: self.coordinator}},
-            states=SimpleNamespace(get=states.get),
-        )
-        self.added: list[list[Any]] = []
-        self.add_kwargs: list[dict[str, Any]] = []
-
-    def add_entities(self, entities: list[Any], **kwargs: Any) -> None:
-        self.added.append(list(entities))
-        self.add_kwargs.append(kwargs)
-
-    async def setup(self) -> None:
-        await _sensor.async_setup_entry(self.hass, self.entry, self.add_entities)
-
-
-def _kinds(entities: list[Any]) -> list[tuple[str, str | None]]:
-    return [(type(e).__name__, getattr(e, "_source_entity_id", None)) for e in entities]
-
-
-class _Tracker:
-    """Stands in for ``async_track_state_change_event``."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, list[str], Any]] = []
-        self.unsubscribed = 0
-
-    def __call__(self, hass: Any, entity_ids: list[str], callback: Any) -> Any:
-        self.calls.append((hass, list(entity_ids), callback))
-
-        def unsub() -> None:
-            self.unsubscribed += 1
-
-        return unsub
-
 
 @pytest.fixture
 def tracker(monkeypatch: pytest.MonkeyPatch) -> _Tracker:
     stub = _Tracker()
     monkeypatch.setattr(_sensor, "async_track_state_change_event", stub)
     return stub
-
-
-def _event(entity_id: str, new_state: Any) -> Any:
-    return SimpleNamespace(data={"entity_id": entity_id, "new_state": new_state})
 
 
 # ---------------------------------------------------------------------------

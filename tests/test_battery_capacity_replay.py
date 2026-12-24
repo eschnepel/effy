@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from tests.replay import debug_export, replay_battery
-from tests.test_battery_capacity import _calculation
+from tests.harness.battery_capacity import _calculation
 
 FIXTURE = (
     Path(__file__).resolve().parent

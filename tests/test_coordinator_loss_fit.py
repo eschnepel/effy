@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_coordinator_slot import (
+from tests.harness.coordinator_slot import (
     EffyCoordinator,
     _calc_mod,
     _coord_mod,
@@ -399,7 +399,7 @@ class TestTheEfficiencyBasis:
     async def test_the_pv_scales_are_read_once_and_given_to_the_publication(
         self, monkeypatch: Any
     ) -> None:
-        from tests.test_coordinator_slot import _pv_scales_return
+        from tests.harness.coordinator_slot import _pv_scales_return
 
         _pv_scales_return[0] = {PV: 1000.0}
         seen: list[Any] = []

@@ -8,50 +8,29 @@ is due (the first job of a local day, after the levels were learned again), what
 attribute of the published loss fit, and that a failure never fails a job."""
 
 from __future__ import annotations
-
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
-
 import pytest
-
-from tests.test_coordinator_slot import (
+from tests.harness.coordinator_slot import (
     EffyCoordinator,
     _calc_mod,
     _coord_mod,
-    _FakeEntry,
-    _FakeHass,
-    _lock_probe,
     _offset_slot_calls,
     _offset_slot_raise_next,
     _offset_slot_return,
     _storage_seen,
     fresh_slot_job,  # noqa: F401
 )
-from tests.test_offset_scoring import _days
+from tests.harness.offset_scoring import _days
+from tests.harness.coordinator_offset_scores import (
+    _coordinator,
+)
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 16, 12, 0, 30, tzinfo=UTC)
-PV = "sensor.pv"
-DrainState = _calc_mod.DrainState
-NoiseLevels = _calc_mod.NoiseLevels
-STANDBY = DrainState(estimate=2.0, count=3)
 
 pytestmark = pytest.mark.usefixtures("fresh_slot_job")
-
-
-def _coordinator(
-    *, bms: list[str] | None = None, pv: list[str] | None = None, **options: Any
-) -> EffyCoordinator:
-    entry = _FakeEntry(
-        [PV] if pv is None else pv, ["sensor.export"], ["sensor.grid"] if bms is None else bms
-    )
-    entry.options.update(options)
-    coord = EffyCoordinator(_FakeHass(), entry)
-    coord._standby_state = STANDBY
-    coord._noise = _calc_mod.NoiseLearned(levels={PV: NoiseLevels(17.0, 12.0)})
-    _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
-    return coord
 
 
 async def _score(coord: EffyCoordinator, now: datetime = NOW) -> None:

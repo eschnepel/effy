@@ -3,20 +3,14 @@ Amendments 2026-11-29); ``calculation.py`` only, no mocks."""
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-_path = Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
-_spec = importlib.util.spec_from_file_location("effy_calculation_keep_estimates", _path)
-assert _spec is not None and _spec.loader is not None
-calc: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_keep_estimates"] = calc
-_spec.loader.exec_module(calc)
+from tests.harness.loader import load
+
+calc: Any = load("effy_calculation_keep_estimates", "calculation")
 
 SLOT = datetime(2026, 11, 29, 6, 15, tzinfo=timezone.utc)
 

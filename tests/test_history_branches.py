@@ -17,21 +17,21 @@ from typing import Any
 
 import pytest
 
-from tests.test_delta_derivation import (
+from tests.harness.delta_derivation import (
     COMBINED_TODAY,
     COMBINED_TOTAL,
     TODAY_A,
     TODAY_B,
 )
-from tests.test_delta_derivation import NOW as DERIVE_NOW
-from tests.test_delta_derivation import OPTIONS as DERIVE_OPTIONS
-from tests.test_delta_derivation import _hass as _derive_hass
-from tests.test_delta_derivation import _world as _derive_world
-from tests.test_history_phase_timing import NOW as RECALC_NOW
-from tests.test_history_phase_timing import PW as POWER_INPUT
-from tests.test_history_phase_timing import _opts as _recalc_options
-from tests.test_history_phase_timing import _world as _recalc_world
-from tests.test_history_recent_equivalence import (
+from tests.harness.delta_derivation import NOW as DERIVE_NOW
+from tests.harness.delta_derivation import OPTIONS as DERIVE_OPTIONS
+from tests.harness.delta_derivation import _hass as _derive_hass
+from tests.harness.delta_derivation import _world as _derive_world
+from tests.harness.history_phase_timing import NOW as RECALC_NOW
+from tests.harness.history_phase_timing import PW as POWER_INPUT
+from tests.harness.history_phase_timing import _opts as _recalc_options
+from tests.harness.history_phase_timing import _world as _recalc_world
+from tests.harness.history_recent_equivalence import (
     _energy_world,
     _FrozenDatetime,
     _history,
@@ -41,7 +41,7 @@ from tests.test_history_recent_equivalence import (
     _ts,
     _World,
 )
-from tests.test_history_write_only_changed import (
+from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     StoredRecorder,
     _install_ha_api,

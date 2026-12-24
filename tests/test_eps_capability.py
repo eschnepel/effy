@@ -30,11 +30,11 @@ from typing import Any
 
 import pytest
 
-from tests.test_calculation import SensorReading, distribute_loss, split_eps_readings
-from tests.test_catalog import catalog, exports
-from tests.test_eps_activity import CHARGING, _rig, classify_slot
-from tests.test_eps_waterfall import _add_power
-from tests.test_history_recent_equivalence import (
+from tests.harness.calculation import SensorReading, distribute_loss, split_eps_readings
+from tests.harness.catalog import catalog, exports
+from tests.harness.eps_activity import CHARGING, _rig, classify_slot
+from tests.harness.eps_waterfall import _add_power
+from tests.harness.history_recent_equivalence import (
     _const,
     _FrozenDatetime,
     _history,

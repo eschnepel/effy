@@ -8,26 +8,15 @@ bands kept by a replay.
 """
 
 from __future__ import annotations
-
-import importlib.util
 import json
-import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
-
 import pytest
-
-_calc_path = (
-    Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
+from tests.harness.battery_capacity import (
+    _calculation,
 )
-_spec = importlib.util.spec_from_file_location("effy_calculation_battery_capacity", _calc_path)
-assert _spec is not None and _spec.loader is not None
-_calculation: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_battery_capacity"] = _calculation
-_spec.loader.exec_module(_calculation)
 
 BatSlot = _calculation.BatSlot
 BatteryState = _calculation.BatteryState

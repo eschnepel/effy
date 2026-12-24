@@ -9,24 +9,16 @@ finds them.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import random
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-_calc_path = (
-    Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
-)
-_spec = importlib.util.spec_from_file_location("effy_calculation_efficiency_runs", _calc_path)
-assert _spec is not None and _spec.loader is not None
-_calculation: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_efficiency_runs"] = _calculation
-_spec.loader.exec_module(_calculation)
+from tests.harness.loader import load, source_files
+
+_calculation: Any = load("effy_calculation_efficiency_runs", "calculation")
 
 EffRoles = _calculation.EffRoles
 EffSlot = _calculation.EffSlot
@@ -87,8 +79,12 @@ def feed(slots: list[Any], state: Any = None, now: datetime = LATE) -> Any:
 
 class TestThePureModule:
     def test_calculation_py_imports_no_home_assistant_module(self) -> None:
-        source = _calc_path.read_text(encoding="utf-8")
-        imports = [line for line in source.splitlines() if line.startswith(("import ", "from "))]
+        lines = [
+            line
+            for path in source_files("calculation")
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+        imports = [line for line in lines if line.startswith(("import ", "from "))]
         assert imports and not any("homeassistant" in line for line in imports)
 
 

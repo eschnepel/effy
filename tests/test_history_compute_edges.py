@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_history_recent_equivalence import (
+from tests.harness.history_recent_equivalence import (
     _energy_world,
     _FrozenDatetime,
     _history,

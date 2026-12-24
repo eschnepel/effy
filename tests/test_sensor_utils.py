@@ -31,13 +31,14 @@ Uses the same importlib-by-file-path pattern as test_coordinator_slot.py
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from tests.harness.loader import load, new_package
 
 if TYPE_CHECKING:
     from effy.sensor_utils import (
@@ -85,26 +86,11 @@ _stub("homeassistant.components.sensor", SensorStateClass=_SensorStateClass)
 
 _base = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 
-_effy_pkg = ModuleType("effy")
-_effy_pkg.__path__ = [str(_base)]
-_effy_pkg.__package__ = "effy"
-sys.modules["effy"] = _effy_pkg
+_effy_pkg = new_package("effy")
 
 
-def _load(reg_name: str, filename: str) -> ModuleType:
-    path = _base / filename
-    spec = importlib.util.spec_from_file_location(reg_name, path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = "effy"
-    sys.modules[reg_name] = mod
-    setattr(_effy_pkg, filename.replace(".py", ""), mod)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-_calc_mod = _load("effy.calculation", "calculation.py")
-_su_mod = _load("effy.sensor_utils", "sensor_utils.py")
+_calc_mod = load("effy", "calculation")
+_su_mod = load("effy", "sensor_utils")
 
 if not TYPE_CHECKING:
     effective_unit_for = _su_mod.effective_unit_for

@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from tests.support import GROUP_KEYS
-from tests.test_history_recent_equivalence import (
+from tests.harness.history_recent_equivalence import (
     _const,
     _energy_world,
     _equivalent,
@@ -36,10 +36,10 @@ from tests.test_history_recent_equivalence import (
     _ts,
     _World,
 )
-from tests.test_history_write_only_changed import _recalculate, _rig
-from tests.test_published_sensors import _Coordinator, _Entry, _last
-from tests.test_sensor_setup import ENERGY, POWER, _Platform, _SetupEntry, _state
-from tests.test_standby_sensor import _Registry, _registry, _sensor
+from tests.harness.history_write_only_changed import _recalculate, _rig
+from tests.harness.published_sensors import _Coordinator, _Entry, _last
+from tests.harness.sensor_setup import ENERGY, POWER, _Platform, _SetupEntry, _state
+from tests.harness.standby_sensor import _Registry, _registry, _sensor
 
 PV_A = "sensor.pv_a_w"  # PV input, W
 PV_B = "sensor.pv_b_kw"  # PV input, kW

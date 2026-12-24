@@ -12,13 +12,14 @@ need to be installed to run these tests.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from tests.harness.loader import load, new_package
 
 if TYPE_CHECKING:
     from effy.config_flow import _outputs_missing_device_class as _outputs_missing_device_class
@@ -110,25 +111,11 @@ _stub("homeassistant.helpers.selector", selector=lambda cfg: cfg)
 
 _base = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 
-_effy_pkg = ModuleType("effy")
-_effy_pkg.__path__ = [str(_base)]
-_effy_pkg.__package__ = "effy"
-sys.modules["effy"] = _effy_pkg
+_effy_pkg = new_package("effy")
 
 
-def _load(reg_name: str, filename: str) -> ModuleType:
-    path = _base / filename
-    spec = importlib.util.spec_from_file_location(reg_name, path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = "effy"
-    sys.modules[reg_name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-_unused_const = _load("effy.const", "const.py")
-_config_flow = _load("effy.config_flow", "config_flow.py")
+_unused_const = load("effy", "const")
+_config_flow = load("effy", "config_flow")
 
 _outputs_missing_device_class = _config_flow._outputs_missing_device_class
 _const = sys.modules["effy.const"]

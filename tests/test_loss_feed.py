@@ -6,50 +6,38 @@ and an oracle that builds the slots of the pure fit (TASK-0060) by hand from the
 """
 
 from __future__ import annotations
-
 import gzip
 import json
-import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-
 import pytest
-
+from tests.harness.loader import source_files
 from tests.support import ExecutorHass, FakeClock, FakeStorage, role_options
-from tests.test_history_recent_equivalence import _history
+from tests.harness.history_recent_equivalence import _history
+from tests.harness.loss_feed import (
+    CHARGE,
+    DISCHARGE,
+    EXPORT,
+    FIRST,
+    GRID,
+    NOW,
+    OPTIONS,
+    PV,
+    SLOT,
+    STANDBY_ID,
+    STANDBY_W,
+    UTC,
+    _span,
+    _storage,
+    _values,
+)
 
 # The pure functions live in the private calculation module history.py loaded.
 _calc = SimpleNamespace(**_history.drain_feed.__globals__)
-
-UTC = timezone.utc
-SLOT = timedelta(minutes=5)
-NOW = datetime(2026, 12, 16, 12, 0, 30, tzinfo=UTC)
 SETTLED = datetime(2026, 12, 16, 9, 55, tzinfo=UTC)  # the last slot that is 125 min old
-FIRST = datetime(2026, 12, 16, 6, 0, tzinfo=UTC)
-PV, GRID, DISCHARGE, CHARGE, EXPORT = (
-    "sensor.pv",
-    "sensor.grid",
-    "sensor.discharge",
-    "sensor.charge",
-    "sensor.export",
-)
-STANDBY_ID = "sensor.effy_standby_power"
-STANDBY_W = 2.0
 LEVELS = {PV: _calc.NoiseLevels(gate=17.0, offset=12.0)}
-OPTIONS = role_options([PV], [GRID, DISCHARGE], [CHARGE, EXPORT], max_history_days=2)
-
-
-def _values(start: datetime) -> dict[str, float]:
-    """What a slot carries: the raw PV mean, the derived powers (W) closing the balance."""
-    rng = random.Random(int(start.timestamp()))
-    raw = rng.choice([0.0, 12.0, 17.0, rng.uniform(30.0, 300.0)])
-    grid = rng.choice([0.0, rng.uniform(30.0, 300.0)])
-    discharge = rng.choice([0.0, 0.0, rng.uniform(30.0, 300.0)])
-    pv = 0.0 if raw <= 17.0 else raw - 12.0
-    charge = max(pv + 0.9 * grid + 0.95 * discharge - STANDBY_W, 0.0)
-    return {"raw": raw, "pv": pv, "grid": grid, "discharge": discharge, "charge": charge}
 
 
 def _slot(start: datetime) -> Any:
@@ -61,26 +49,6 @@ def _slot(start: datetime) -> Any:
         STANDBY_W,
         frozenset({PV}),
     )
-
-
-def _span(first: datetime, last: datetime) -> list[datetime]:
-    return [first + i * SLOT for i in range(int((last - first) / SLOT) + 1)]
-
-
-def _storage(first: datetime = FIRST, last: datetime = NOW - SLOT) -> Any:
-    """The faked recorder with the rows of every slot from ``first`` to ``last``."""
-    storage = FakeStorage(FakeClock(NOW))
-    for sid in (PV, GRID, DISCHARGE, CHARGE, EXPORT):
-        storage.state_classes[sid] = "measurement"
-    for start in _span(first, last):
-        v = _values(start)
-        storage.add_row(PV, start, v["raw"])
-        storage.add_row(_history._effy_smoothed_entity_id(GRID), start, v["grid"])
-        storage.add_row(_history._effy_smoothed_entity_id(DISCHARGE), start, v["discharge"])
-        storage.add_row(CHARGE, start, v["charge"])
-        storage.add_row(EXPORT, start, 0.0)
-        storage.add_row(STANDBY_ID, start, STANDBY_W)
-    return storage
 
 
 def _oracle(first: datetime, last: datetime, skip: frozenset[datetime] = frozenset()) -> Any:
@@ -409,9 +377,7 @@ class TestRebuild:
         assert jobs.at_bound == full.at_bound
 
     def test_the_hook_is_at_the_caller_not_inside_the_history_recalculation(self) -> None:
-        source = (Path(__file__).parent.parent / "custom_components/effy/history.py").read_text(
-            encoding="utf-8"
-        )
+        source = "\n".join(path.read_text(encoding="utf-8") for path in source_files("history"))
         inside = source.split("async def _recalculate_history(")[1].split("\nasync def ")[0]
         assert "async_rebuild_loss" not in inside
 

@@ -23,8 +23,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tests.test_history_recent_equivalence import _history, _options
-from tests.test_history_write_only_changed import (
+from tests.harness.history_recent_equivalence import _history, _options
+from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     StoredRecorder,
     _install_ha_api,
@@ -360,7 +360,7 @@ class TestTheBasesFitTheLiveIntegrals:
     async def test_a_rewritten_combined_base_becomes_the_state_of_the_sensors(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from tests.test_delta_integrals import _di
+        from tests.harness.delta_integrals import _di
 
         recorder = _world(monkeypatch)
         _inputs(recorder)
@@ -389,7 +389,7 @@ class TestTheBasesFitTheLiveIntegrals:
     async def test_the_last_stored_row_becomes_the_state_of_a_waiting_sensor(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from tests.test_delta_integrals import _di
+        from tests.harness.delta_integrals import _di
 
         recorder = _world(monkeypatch)
         _put(recorder, TODAY_A, "Wh", five={_u(10, 0): 100.0, _u(10, 5): 130.0})

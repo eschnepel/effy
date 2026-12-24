@@ -14,34 +14,23 @@ Every test drives the REAL history code and the REAL writer.
 """
 
 from __future__ import annotations
-
 import logging
 from datetime import datetime, timedelta
 from typing import Any
-
 import pytest
-
-from tests.support import StrictRecorderMixin
-from tests.test_history_phase_timing import _opts, _world
-from tests.test_history_recent_equivalence import _FrozenDatetime, _history, _install, _ts
-from tests.test_history_write_only_changed import (
-    REAL_UNITS,
-    REAL_WRITE,
-    StoredRecorder,
-    _install_ha_api,
+from tests.harness.history_phase_timing import _opts
+from tests.harness.history_recent_equivalence import _FrozenDatetime, _history
+from tests.harness.history_recorder_rollup import (
+    EFFY,
+    OTHER,
+    StrictRecorder,
+    _at,
+    _compiled_through,
+    _rig,
 )
 
 REAL_FETCH = _history._fetch_statistics  # before any test replaces it with the world's
 SLOT = timedelta(minutes=5)
-EFFY = [
-    "sensor.effy_effective_pv_sum_now",  # the PV combined series (TASK-0045a), a recorded sensor
-    "sensor.effy_out_power",
-    "sensor.effy_pv",
-    "sensor.effy_pv_power",
-    "sensor.effy_pv_share_now",  # the PV share (TASK-0046), a recorded sensor with a % unit
-    "sensor.effy_pv_w",
-    "sensor.effy_pv_w_smoothed",
-]
 # The series for which Effy has a value in every slot of the world's last hour (the world
 # has no power-family data after 11:45, so the others keep the recorder's native row there).
 FULL = [
@@ -51,37 +40,7 @@ FULL = [
     "sensor.effy_pv_power",
     "sensor.effy_pv_share_now",  # a share in every slot, the PV input being energy family
 ]
-SOURCES = ["sensor.pv", "sensor.out", "sensor.pv_w"]
-OTHER = "sensor.house_energy"  # an entity of another integration, recorded natively
 NATIVE = 99.0  # what the recorder compiles for a slot; an Effy row never has this value
-
-
-def _at(hour: int, minute: int, second: int = 0) -> datetime:
-    return _ts(hour, minute, second, day=10)
-
-
-class StrictRecorder(StrictRecorderMixin, StoredRecorder):
-    pass
-
-
-def _rig(
-    monkeypatch: pytest.MonkeyPatch, *, effy_recorded: bool = True
-) -> tuple[StrictRecorder, dict[str, str]]:
-    """The real writer and read over a recorder that rejects a duplicate insert."""
-    world = _world()
-    _install(monkeypatch, world)
-    recorder = StrictRecorder()
-    recorder.strict_setup((EFFY if effy_recorded else []) + SOURCES + [OTHER])
-    _install_ha_api(monkeypatch, recorder)
-    monkeypatch.setattr(_history, "get_recorder", lambda _hass: recorder)
-    monkeypatch.setattr(_history, "_write_recorder_statistics", REAL_WRITE)
-    sources = dict(world.units)
-    monkeypatch.setattr(
-        _history,
-        "_get_statistics_units",
-        lambda hass, ids: {**sources, **REAL_UNITS(hass, list(ids))},
-    )
-    return recorder, sources
 
 
 async def _press(
@@ -99,11 +58,6 @@ def _tick(recorder: StrictRecorder, slot: datetime) -> None:
     """The recorder's tick at the end of ``slot`` + 10 s: compile it, in queue order."""
     recorder.queue_compile(slot)
     recorder.run_queue()
-
-
-def _compiled_through(recorder: StrictRecorder, last: datetime) -> None:
-    """The recorder has been running since 10:00 and compiled every period up to ``last``."""
-    recorder.compile_through(last, first=_at(10, 0))
 
 
 def _tick_through(recorder: StrictRecorder, first: datetime, last: datetime) -> None:

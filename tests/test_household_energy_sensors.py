@@ -20,9 +20,9 @@ from typing import Any
 import pytest
 
 from tests.support import GROUP_KEYS
-from tests.test_delta_integrals import BERLIN, MIDNIGHT, NOW
-from tests.test_history_recent_equivalence import _const
-from tests.test_pv_delta_sensors import (
+from tests.harness.delta_integrals import BERLIN, MIDNIGHT, NOW
+from tests.harness.history_recent_equivalence import _const
+from tests.harness.pv_delta_sensors import (
     _TRANSLATIONS,
     _Base,
     _DeltaCoordinator,
@@ -30,8 +30,8 @@ from tests.test_pv_delta_sensors import (
     _hass,
     _last,
 )
-from tests.test_sensor_setup import POWER, _Platform, _SetupEntry, _state
-from tests.test_standby_sensor import _registry, _Registry, _sensor
+from tests.harness.sensor_setup import POWER, _Platform, _SetupEntry, _state
+from tests.harness.standby_sensor import _registry, _Registry, _sensor
 
 TODAY_ID = "sensor.effy_household_consumption_today"
 TOTAL_ID = "sensor.effy_household_consumption_total"

@@ -24,9 +24,9 @@ import pytest
 
 from tests.replay import assert_same, debug_export, replay, written_rows
 from tests.support import UnrecordedRead
-from tests.test_history_cache import _Logging, _cache_over, _recorder_storage
-from tests.test_history_phase_timing import NOW, OUT, PV, PW, _opts, _world
-from tests.test_history_recent_equivalence import (
+from tests.harness.history_cache import _Logging, _cache_over, _recorder_storage
+from tests.harness.history_phase_timing import NOW, OUT, PV, PW, _opts, _world
+from tests.harness.history_recent_equivalence import (
     _energy_world,
     _FrozenDatetime,
     _history,
@@ -35,7 +35,7 @@ from tests.test_history_recent_equivalence import (
     _ts,
     _World,
 )
-from tests.test_history_write_only_changed import (
+from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     REAL_WRITE,
     StoredRecorder,

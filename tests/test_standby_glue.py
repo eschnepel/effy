@@ -9,51 +9,34 @@ activity, replay after a restart, bounded reads, and that the machine only reads
 """
 
 from __future__ import annotations
-
 from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-
 import pytest
-
-from tests.test_history_recent_equivalence import (
-    _energy_world,
+from tests.harness.history_recent_equivalence import (
     _FrozenDatetime,
     _history,
     _install,
     _options,
     _World,
 )
-from tests.test_standby import T0, _simulate_counter
-
-SLOT = timedelta(minutes=5)
-BMS = "sensor.bms_discharge"
-PV = "sensor.pv"
-OUT = "sensor.grid_out"
+from tests.harness.standby import T0, _simulate_counter
+from tests.harness.standby_glue import (
+    BMS,
+    DrainState,
+    FIRST,
+    LAST,
+    OUT,
+    PV,
+    SLOT,
+    _cycles,
+    _opts,
+    _world,
+)
 
 # The pure functions live in the private calculation module history.py loaded.
 _calc = SimpleNamespace(**_history.drain_feed.__globals__)
-DrainState = _history.DrainState
-
-
-def _world(
-    *,
-    discharge: list[tuple[datetime, str]],
-    pv: list[tuple[datetime, str]] | None = None,
-    out: list[tuple[datetime, str]] | None = None,
-) -> _World:
-    return _energy_world(
-        **{
-            BMS: discharge,
-            PV: pv or [(T0, "100.00")],
-            OUT: out or [(T0, "50.00")],
-        }
-    )
-
-
-def _opts(*, bms: bool = True) -> dict[str, Any]:
-    return _options([PV], [OUT], [BMS] if bms else None)
 
 
 def _fetch_statistics_from_store(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,40 +61,6 @@ def _fetch_statistics_from_store(world: _World, monkeypatch: pytest.MonkeyPatch)
 def _rig(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
     _install(monkeypatch, world)
     _fetch_statistics_from_store(world, monkeypatch)
-
-
-async def _cycles(
-    world: _World,
-    options: dict[str, Any],
-    first: datetime,
-    last: datetime,
-    *,
-    state: Any = None,
-    standby: bool = True,
-) -> Any:
-    """Recent recalculation then standby update every 5 minutes at HH:MM:05, as
-    the coordinator's slot job does, under one reading cache."""
-    cache: dict[str, tuple[datetime, str]] = {}
-    previous: datetime | None = None
-    state = DrainState() if state is None else state
-    now = first
-    while now <= last:
-        await _history.async_recalculate_recent(
-            object(),
-            options,
-            now,
-            energy_reading_cache=cache,
-            trigger_since=_history.recent_trigger_since(previous, now),
-        )
-        previous = now
-        if standby:
-            state = await _history.async_update_standby(object(), options, state, now)
-        now += SLOT
-    return state
-
-
-FIRST = T0 + timedelta(minutes=10, seconds=5)
-LAST = T0 + timedelta(hours=8, seconds=5)
 
 
 class TestEndToEnd:

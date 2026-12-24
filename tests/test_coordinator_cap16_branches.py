@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 
-from tests.test_coordinator_offset_scores import _coordinator
-from tests.test_coordinator_slot import (
+from tests.harness.coordinator_offset_scores import _coordinator
+from tests.harness.coordinator_slot import (
     _calc_mod,
     _coord_mod,
     fresh_slot_job,  # noqa: F401

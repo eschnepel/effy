@@ -8,24 +8,16 @@ one, with the stage 1 values pinned.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import random
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-_calc_path = (
-    Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
-)
-_spec = importlib.util.spec_from_file_location("effy_calculation_two_stage", _calc_path)
-assert _spec is not None and _spec.loader is not None
-_calc: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_two_stage"] = _calc
-_spec.loader.exec_module(_calc)
+from tests.harness.loader import load
+
+_calc: Any = load("effy_calculation_two_stage", "calculation")
 
 LossSlot = _calc.LossSlot
 LossState = _calc.LossState

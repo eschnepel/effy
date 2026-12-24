@@ -16,8 +16,8 @@ from typing import Any
 import pytest
 
 from tests.support import GROUP_KEYS
-from tests.test_published_sensors import _Coordinator
-from tests.test_sensor_setup import (
+from tests.harness.published_sensors import _Coordinator
+from tests.harness.sensor_setup import (
     ENERGY,
     POWER,
     _event,
@@ -27,7 +27,7 @@ from tests.test_sensor_setup import (
     _state,
     _Tracker,
 )
-from tests.test_standby_sensor import _Entry, _registry, _Registry, _sensor
+from tests.harness.standby_sensor import _Entry, _registry, _Registry, _sensor
 
 GRID = "sensor.house_grid_import"
 HOUSE = "sensor.house_power"

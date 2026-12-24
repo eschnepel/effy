@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_history_recent_equivalence import _history, _load_history, _ts
+from tests.harness.history_recent_equivalence import _history, _load_history, _ts
 
 UTC_LOGGER = _history._LOGGER.name
 

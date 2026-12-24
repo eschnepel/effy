@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_additional_sensors_series import (
+from tests.harness.additional_sensors_series import (
     GRID,
     OUT,
     POWER,
@@ -24,7 +24,7 @@ from tests.test_additional_sensors_series import (
     _slots,
     _world,
 )
-from tests.test_history_recent_equivalence import (
+from tests.harness.history_recent_equivalence import (
     _const,
     _equivalent,
     _FrozenDatetime,
@@ -37,7 +37,7 @@ from tests.test_history_recent_equivalence import (
     _ts,
 )
 
-from tests.test_history_write_only_changed import (
+from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     REAL_WRITE,
     StoredRecorder,

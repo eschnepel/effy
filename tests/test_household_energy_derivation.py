@@ -17,9 +17,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tests.test_delta_integrals import _di
-from tests.test_history_recent_equivalence import _const, _history, _options
-from tests.test_history_write_only_changed import REAL_UNITS, StoredRecorder, _install_ha_api
+from tests.harness.delta_integrals import _di
+from tests.harness.history_recent_equivalence import _const, _history, _options
+from tests.harness.history_write_only_changed import REAL_UNITS, StoredRecorder, _install_ha_api
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")

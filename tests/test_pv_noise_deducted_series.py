@@ -14,8 +14,8 @@ from typing import Any
 import pytest
 
 from tests.support import FakeClock, FakeStorage, role_options
-from tests.test_history_recent_equivalence import _history
-from tests.test_history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
+from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 # The pure functions live in the private calculation module history.py loaded.
 _calc = SimpleNamespace(**_history.drain_feed.__globals__)

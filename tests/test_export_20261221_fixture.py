@@ -37,8 +37,8 @@ from tests.replay import (
     with_installed_capacity,
 )
 from tests.support import ExecutorHass, RaisingStorage
-from tests.test_history_recent_equivalence import _MODULES, _history
-from tests.test_history_write_only_changed import StoredRecorder, _install_ha_api
+from tests.harness.history_recent_equivalence import _MODULES, _history
+from tests.harness.history_write_only_changed import StoredRecorder, _install_ha_api
 
 _calc, _inputs = _MODULES["calculation"], _MODULES["inputs"]
 SLOT = timedelta(minutes=5)

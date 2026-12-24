@@ -8,27 +8,22 @@ the global efficiency over the bands, and the raw states as the steps of each sl
 """
 
 from __future__ import annotations
-
-import importlib.util
 import json
 import random
-import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta
 from typing import Any
-
 import pytest
-
-_calc_path = (
-    Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
+from tests.harness.loader import load, source_files
+from tests.harness.battery_bands import (
+    T0,
+    WALK,
+    minute,
+    when,
 )
-_spec = importlib.util.spec_from_file_location("effy_calculation_battery_bands", _calc_path)
-assert _spec is not None and _spec.loader is not None
-_calculation: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_battery_bands"] = _calculation
-_spec.loader.exec_module(_calculation)
+
+_calculation: Any = load("effy_calculation_battery_bands", "calculation")
 
 BatSlot = _calculation.BatSlot
 BatteryState = _calculation.BatteryState
@@ -38,10 +33,6 @@ battery_restore_data = _calculation.battery_restore_data
 battery_state_from_restore = _calculation.battery_state_from_restore
 DecayedRatio = _calculation.DecayedRatio
 EFF_VALIDATION_DELAY: timedelta = _calculation.EFF_VALIDATION_DELAY
-
-UTC = timezone.utc
-SLOT = timedelta(minutes=5)
-T0 = datetime(2026, 3, 1, 0, 0, tzinfo=UTC)
 LATE = T0 + timedelta(days=900)  # "now" far enough that every slot has settled
 
 
@@ -54,14 +45,6 @@ def ten_point_bands(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 NO_RUNS = tuple(_calculation.BandRun() for _ in range(10))
-
-
-def when(i: int) -> datetime:
-    return T0 + SLOT * i
-
-
-def minute(m: float) -> datetime:
-    return T0 + timedelta(minutes=m)
 
 
 def bat(i: int, soc: float | None, **kw: Any) -> Any:
@@ -126,11 +109,6 @@ def flow(
     return result
 
 
-# A walk of the state of charge up and down through the bands, one value per slot.
-WALK = [20, 35, 55, 75, 90, 70, 50, 30, 15, 30, 50, 70, 90, 65, 45, 25, 10, 30, 55, 80, 60, 35]
-WALK += [15, 40, 65, 85, 60, 30, 12, 10, 10, 20, 45, 80, 55, 25, 12, 30, 60, 88, 62, 33, 14, 40]
-
-
 def walk(levels: Sequence[float] = WALK) -> list[Any]:
     """The sensor steps to each value of ``levels`` a different time into its slot."""
     timeline = [(0.0, float(levels[0]))]
@@ -154,8 +132,8 @@ def dump(state: Any) -> Any:
 
 class TestThePureModule:
     def test_calculation_py_imports_no_home_assistant_module(self) -> None:
-        source = _calc_path.read_text(encoding="utf-8")
-        assert "homeassistant" not in source
+        for path in source_files("calculation"):
+            assert "homeassistant" not in path.read_text(encoding="utf-8"), path
 
 
 @pytest.mark.usefixtures("ten_point_bands")

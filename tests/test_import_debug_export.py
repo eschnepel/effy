@@ -4,24 +4,19 @@ keeps, that it refuses to leave an original name behind, and that it is determin
 from __future__ import annotations
 
 import gzip
-import importlib.util
 import json
 import re
-import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.test_history_recent_equivalence import _MODULES
+from tests.harness.loader import load_top_level
+from tests.harness.history_recent_equivalence import _MODULES
 
 _path = Path(__file__).resolve().parent.parent / "utils" / "import_debug_export.py"
-_spec = importlib.util.spec_from_file_location("effy_import_debug_export", _path)
-assert _spec is not None and _spec.loader is not None
-tool: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_import_debug_export"] = tool
-_spec.loader.exec_module(tool)
+tool: Any = load_top_level(_path, "effy_import_debug_export")
 
 PV, GI, SOC = "sensor.acme_roof_west_power", "sensor.acme_grid_in_total", "sensor.acme_soc"
 

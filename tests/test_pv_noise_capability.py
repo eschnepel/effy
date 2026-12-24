@@ -38,8 +38,8 @@ from typing import Any
 import pytest
 
 from tests.replay import Replayed, replay
-from tests.test_history_recent_equivalence import _MODULES, _const
-from tests.test_pv_noise_replay import _FIXTURE, _GATES, _OFFSETS, _figures
+from tests.harness.history_recent_equivalence import _MODULES, _const
+from tests.harness.pv_noise_replay import _FIXTURE, _GATES, _OFFSETS, _figures
 
 NoiseLevels = _MODULES["calculation"].NoiseLevels
 _ROOT = Path(__file__).resolve().parent.parent

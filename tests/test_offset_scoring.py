@@ -2,41 +2,30 @@
 (ADR-030 decision 6, Amendment 2026-12-18)."""
 
 from __future__ import annotations
-
 import functools
 import gzip
-import importlib.util
 import json
 import random
-import sys
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
-
 import pytest
-
-_calc_path = (
-    Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
+from tests.harness.offset_scoring import (
+    OffsetScoreSlot,
+    SLOT,
+    T0,
+    _calculation,
+    _days,
 )
-_spec = importlib.util.spec_from_file_location("effy_calculation_offset_scoring", _calc_path)
-assert _spec is not None and _spec.loader is not None
-_calculation: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_offset_scoring"] = _calculation
-_spec.loader.exec_module(_calculation)
 
 OffsetScore = _calculation.OffsetScore
-OffsetScoreSlot = _calculation.OffsetScoreSlot
 offset_scorer = _calculation.offset_scorer
 offset_search = _calculation.offset_search
 WIDER = _calculation.OFFSET_SEARCH_WIDER_GAP
 PV_SLOTS = _calculation.OFFSET_SCORE_PV_SLOTS
 ALL_SLOTS = _calculation.OFFSET_SCORE_ALL_SLOTS
 TWO_BEST = _calculation.OFFSET_SEARCH_TWO_BEST
-
-UTC = timezone.utc
-SLOT = timedelta(minutes=5)
-T0 = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
 
 
 class _Curve:
@@ -198,40 +187,6 @@ class TestTwoBest:
         offset_search(a, TWO_BEST)
         offset_search(b, WIDER)
         assert len(a.asked) <= len(b.asked)
-
-
-def _days(
-    days: int,
-    *,
-    noise: float = 10.0,
-    leak_share: float = 0.5,
-    seed: int = 3,
-) -> list[Any]:
-    """A site with one PV string whose noise toggles between 0 W and 17 W (slot means between
-    4 W and ``noise`` + 4 W, maximum 17 W) and a real PV flow that charges the battery. A
-    day has 20 noise-only silent slots, 20 slots with PV flow and 4 slots with grid import."""
-    rng = random.Random(seed)
-    slots: list[Any] = []
-    for day in range(days):
-        for k in range(44):
-            start = T0 + timedelta(days=day) + k * SLOT
-            if k < 20:  # noise only: nothing flows, the standby is the only load
-                mean = 4.0 + rng.random() * noise
-                slots.append(OffsetScoreSlot(start, True, {}, {"pv": mean}, {"pv": 17.0}, {}, 2.0))
-            elif k < 40:  # real PV
-                power = 60.0 + rng.random() * 200.0
-                mean = power + 8.0
-                charge = (power - 2.0) * 0.95
-                slots.append(
-                    OffsetScoreSlot(
-                        start, False, {}, {"pv": mean}, {"pv": mean + 5}, {"c": charge}, 2.0
-                    )
-                )
-            else:  # grid import, no PV
-                slots.append(
-                    OffsetScoreSlot(start, False, {"grid": 100.0}, {}, {}, {"c": 90.0}, 2.0)
-                )
-    return slots
 
 
 def _site(days: int, slot_type: Any = OffsetScoreSlot) -> list[Any]:

@@ -7,32 +7,20 @@ downstream project meets it: as a plain module of its own namespace.
 from __future__ import annotations
 
 import ast
-import importlib.util
 import shutil
-import sys
 import typing
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from tests.harness.loader import load_top_level
+
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _SOURCE = _BASE / "effy_exports.py"
 
 
-def _load_as_top_level(path: Path, name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.modules.pop(name, None)
-    return mod
-
-
-exports = _load_as_top_level(_SOURCE, "effy_exports_under_test")
+exports = load_top_level(_SOURCE, "effy_exports_under_test")
 
 # Every symbol of the contract and its value. A change here is a change of the
 # published contract: a breaking one (a key or a meaning that existed) raises
@@ -157,7 +145,7 @@ class TestTheFileIsCopyable:
     def test_it_loads_as_a_top_level_module_under_any_name(self, tmp_path: Path) -> None:
         copy = tmp_path / "chargy_effy_exports.py"
         shutil.copyfile(_SOURCE, copy)
-        mod = _load_as_top_level(copy, "chargy_effy_exports")
+        mod = load_top_level(copy, "chargy_effy_exports")
         assert _constants(mod) == _constants(exports)
 
     def test_it_defines_symbols_only(self) -> None:
@@ -389,7 +377,7 @@ class TestEffyHasNoSecondCopy:
         quoted = (f'"{literal}"', f"'{literal}'")
         offenders = [
             path.name
-            for path in sorted(_BASE.glob("*.py"))
+            for path in sorted(_BASE.rglob("*.py"))
             if path != _SOURCE and any(q in path.read_text(encoding="utf-8") for q in quoted)
         ]
         assert offenders == []

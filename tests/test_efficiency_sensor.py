@@ -9,7 +9,6 @@ coordinator is a small fake that uses the real restore functions of
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -20,6 +19,8 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+
+from tests.harness.loader import load, new_package
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _PKG = "effy_efficiency_sensor_under_test"
@@ -162,10 +163,7 @@ def _load() -> tuple[ModuleType, ModuleType]:
             RestoreEntity=_RestoreEntity,
         )
 
-        pkg = ModuleType(_PKG)
-        pkg.__path__ = [str(_BASE)]
-        pkg.__package__ = _PKG
-        sys.modules[_PKG] = pkg
+        pkg = new_package(_PKG)
 
         fake_coordinator = ModuleType(f"{_PKG}.coordinator")
         fake_coordinator.EffyCoordinator = object  # type: ignore[attr-defined]
@@ -184,13 +182,7 @@ def _load() -> tuple[ModuleType, ModuleType]:
             "sensor_utils",
             "sensor",
         ):
-            spec = importlib.util.spec_from_file_location(f"{_PKG}.{name}", _BASE / f"{name}.py")
-            assert spec and spec.loader
-            mod = importlib.util.module_from_spec(spec)
-            mod.__package__ = _PKG
-            sys.modules[f"{_PKG}.{name}"] = mod
-            setattr(pkg, name, mod)
-            spec.loader.exec_module(mod)
+            mod = load(_PKG, name)
             loaded[name] = mod
     finally:
         for name, previous in saved.items():

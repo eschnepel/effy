@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from tests.test_migration import _CALLS, _FakeConfigEntries, _FakeEntry, _FakeHass, _init
+from tests.harness.migration import _CALLS, _FakeConfigEntries, _FakeEntry, _FakeHass, _init
 
 DOMAIN = "effy"
 ENTRY_ID = "entry-1"

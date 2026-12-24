@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 
-from tests.test_pv_delta_sensors import _input, _today, _total
-from tests.test_published_sensors import PV, _Coordinator, _Entry, _recalculated
-from tests.test_standby_sensor import _calc, _sensor
+from tests.harness.pv_delta_sensors import _input, _today, _total
+from tests.harness.published_sensors import PV, _Coordinator, _Entry, _recalculated
+from tests.harness.standby_sensor import _calc, _sensor
 
 OTHER = "sensor.house_power"
 

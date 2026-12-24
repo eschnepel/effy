@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_delta_integrals import (
+from tests.harness.delta_integrals import (
     BERLIN,
     COMBINED_TODAY,
     COMBINED_TOTAL,
@@ -26,7 +26,7 @@ from tests.test_delta_integrals import (
     YESTERDAY,
     _di,
 )
-from tests.test_household_consumption import (
+from tests.harness.household_consumption import (
     MIXED,
     PV,
     SYS_IMPORT,
@@ -34,8 +34,8 @@ from tests.test_household_consumption import (
     _options_for,
     _Rig,
 )
-from tests.test_history_recent_equivalence import _const, _history, _ts
-from tests.test_household_consumption import CONSUMPTION as CONSUMPTION_ID
+from tests.harness.history_recent_equivalence import _const, _history, _ts
+from tests.harness.household_consumption import CONSUMPTION as CONSUMPTION_ID
 
 TODAY = _const.HOUSEHOLD_CONSUMPTION_TODAY_ENTITY_ID
 TOTAL = _const.HOUSEHOLD_CONSUMPTION_TOTAL_ENTITY_ID

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_history_recent_equivalence import (
+from tests.harness.history_recent_equivalence import (
     _MODULES,
     _const,
     _equivalent,
@@ -23,13 +23,13 @@ from tests.test_history_recent_equivalence import (
     _run_timer_cycles,
     _ts,
 )
-from tests.test_history_write_only_changed import (
+from tests.harness.history_write_only_changed import (
     REAL_UNITS,
     REAL_WRITE,
     StoredRecorder,
     _install_ha_api,
 )
-from tests.test_pv_delta_values import _deltas, _energy, _rows
+from tests.harness.pv_delta_values import _deltas, _energy, _rows
 
 NoiseLevels = _MODULES["calculation"].NoiseLevels
 

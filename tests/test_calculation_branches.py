@@ -5,22 +5,14 @@ Loaded by file path like the others (ADR-000 §6): no Home Assistant, no mocks.
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-_calc_path = (
-    Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
-)
-_spec = importlib.util.spec_from_file_location("effy_calculation_branches", _calc_path)
-assert _spec is not None and _spec.loader is not None
-_calculation: Any = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_branches"] = _calculation
-_spec.loader.exec_module(_calculation)
+from tests.harness.loader import load
+
+_calculation: Any = load("effy_calculation_branches", "calculation")
 
 SensorReading = _calculation.SensorReading
 DrainState = _calculation.DrainState

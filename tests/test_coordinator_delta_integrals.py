@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tests.test_coordinator_slot import (
+from tests.harness.coordinator_slot import (
     EffyCoordinator,
     _coord_mod,
     _delta_skip_seen,

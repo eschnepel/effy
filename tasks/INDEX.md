@@ -82,7 +82,7 @@
 | TASK-0065-two-stage-loss-fit-and-efficiencies | Two-stage loss fit (non-PV ports on slots without PV, pinned; PV ports with the pins, no constant loss, optimised noise offset published as a recommendation); charge and discharge efficiency from the pinned factors with the switch on (CAP-16, ADR-030 Amendment 2026-12-21) | done (2026-12-21) | TASK-0062-loss-fit-diagnostic-sensor, TASK-0063-walk-forward-offset-scoring | — |
 | TASK-0066-standby-burst-in-the-efficiencies | The discharge efficiency above 100 %: a standby statistic the machine could not hold (233 W for 2.4 days, a counted burst) no longer enters the efficiency machine or the loss fit (CAP-16, ADR-018 Amendment 2026-12-21) | done (2026-12-21; the rule approved 2026-12-23) | TASK-0065-two-stage-loss-fit-and-efficiencies | — |
 | TASK-0067-branch-review-fixes | Branch review fixes: 1 W noise bins for kW sensors, levels for inputs that have none, bounded day sums of the loss fit, UI texts (CAP-16, ADR-030 Amendment 2026-12-23) | done (2026-12-23) | TASK-0065-two-stage-loss-fit-and-efficiencies | — |
-| TASK-0068-shared-test-harness | One test harness (loader, stubs, fakes); split `test_coordinator_slot.py`; prefactor for the module splits | todo — pending Gate 1 | — | — |
+| TASK-0068-shared-test-harness | One test harness (loader, stubs, fakes); split `test_coordinator_slot.py`; prefactor for the module splits | done (2026-12-23) | — | — |
 | TASK-0069-calculation-package | Split `calculation.py` into a pure sub-package (left open by TASK-0067 for this task) | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
 | TASK-0070-history-recorder-seam | Recorder reads behind the storage; writer, timings and IDs out of `history.py` | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
 | TASK-0071-history-package | One module per history topic | todo — pending Gate 1 | TASK-0070-history-recorder-seam | — |
@@ -330,6 +330,7 @@ so merge 0074 before the code tasks touch it.
 | 2026-12-23 | TASK-0067-branch-review-fixes | done: the remaining review findings (EPS slots left out of the loss fit, scorer levels from every silent reading, loss fit in an executor and loaded at setup, discovery date anonymised, docs, small smells, `LossState` as two stages); module split and ADR-000 comment rules skipped | the maintainer's "fix the remaining points"; the split and the comment rules declined by the maintainer |
 | 2026-12-23 | TASK-0068 to TASK-0080 | proposed: six split tasks for the large Python modules (test harness first) and seven tasks that merge ADR amendments into the main text; all pending Gate 1, nothing changed in code or ADRs | the human's request of 2026-12-23 for split and cleanup candidates, one task file per group |
 | 2026-12-23 | TASK-0067, TASK-0069, TASK-0074 | clarified: TASK-0067 left `calculation.py` unsplit on purpose, the split happens in TASK-0069; a change to an ADR edits its main text (rule 6 of TASK-0074). Gates unchanged | the human's answers of 2026-12-23 |
+| 2026-12-23 | TASK-0068-shared-test-harness | done: released by the maintainer's "work on task 67 ff."; harness in `tests/harness/`, no test module imports another, `test_coordinator_slot.py` split into five files, ADR-000 §6 updated; 3497 tests pass; an order dependency of `test_pv_delta_capability.py` fixed | the maintainer's chat of 2026-12-23 |
 
 ## Audit Groups
 

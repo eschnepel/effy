@@ -12,13 +12,10 @@ input (``calculation.split_eps_readings``).
 """
 
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 from typing import Any
-
 import pytest
-
-from tests.test_history_recent_equivalence import (
+from tests.harness.history_recent_equivalence import (
     _const,
     _energy_world,
     _equivalent,
@@ -28,29 +25,24 @@ from tests.test_history_recent_equivalence import (
     _run_full_recalc,
     _run_timer_cycles,
     _screenshot_readings,
-    _SensorStateClass,
     _ts,
     _World,
+)
+from tests.harness.eps_waterfall import (
+    END,
+    SLOT,
+    SLOTS,
+    START,
+    _add_power,
 )
 
 PV = "sensor.pv_w"  # power-family input, 1000 W
 OUT = "sensor.out_w"  # power-family output (charge counter), 800 W
 EPS = "sensor.eps_w"  # the signed EPS/UPS sensor
 
-START = _ts(10, 0, day=10)
-END = _ts(12, 0, day=10)
-SLOT = timedelta(minutes=5)
-SLOTS = [START + SLOT * i for i in range(24)]  # every 5-minute slot of [START, END)
-
 PV_EFF = _history._effy_entity_id(PV)
 EPS_EFF = _history._effy_entity_id(EPS)
 EPS_SMOOTHED = _history._effy_smoothed_entity_id(EPS)
-
-
-def _add_power(world: _World, eid: str, rows: dict[datetime, float]) -> None:
-    world.units[eid] = "W"
-    world.state_classes[eid] = _SensorStateClass.MEASUREMENT
-    world.power_means[eid] = dict(rows)
 
 
 def _world(eps_rows: dict[datetime, float], pv: float = 1000.0, out: float = 800.0) -> _World:

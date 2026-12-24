@@ -157,19 +157,26 @@ ADR-001/002/005 build on.
   the real functions with real `SensorReading` instances and assert on real
   return values. This is only possible *because* of the module boundary in §3;
   it is the practical payoff of that design choice.
-- Tests are loaded via direct file-path import
-  (`importlib.util.spec_from_file_location`) rather than package import,
-  specifically to avoid pulling in `custom_components/effy/__init__.py` (which
-  imports `homeassistant.*`) just to test a dependency-free module. This keeps
-  the test environment lightweight (`pytest` only — no
+- Tests import a production module by its import name through the harness
+  (`tests/harness/loader.py`): `load(package, name)` registers an empty package
+  over `custom_components/effy` and imports the submodule through it, which
+  avoids pulling in `custom_components/effy/__init__.py` (which imports
+  `homeassistant.*`) just to test a dependency-free module. A module and a
+  package load the same way, so no test names a source file to load it
+  (`source_files(name)` gives the files to a test that reads the source). This
+  keeps the test environment lightweight (`pytest` only — no
   `pytest-homeassistant-custom-component` needed).
-- Because file-path loading yields plain `ModuleType` objects, mypy cannot see
-  the real classes on attributes such as `_calc_mod.SensorReading` — it only
-  sees `Any`. Test files still get full static typing for these names via a
+- No test module imports another. What two test files share is in the harness:
+  `tests/harness/`, `tests/support.py`, `tests/replay.py` and
+  `tests/fixture_support.py`. Each test file passes on its own and in the full
+  run.
+- Because this loading yields plain `ModuleType` objects, mypy cannot see the
+  real classes on attributes such as `_calc_mod.SensorReading` — it only sees
+  `Any`. Test files still get full static typing for these names via a
   `TYPE_CHECKING`-only static import that mirrors the runtime path
   (`if TYPE_CHECKING: from effy.calculation import SensorReading as SensorReading`).
   This import is never executed (it runs only under static analysis), so it does
-  not reintroduce the `homeassistant` dependency the file-path loading was
+  not reintroduce the `homeassistant` dependency the harness loading was
   designed to avoid; the runtime assignment
   (`SensorReading = _calc_mod.SensorReading`) is correspondingly guarded with
   `if not TYPE_CHECKING:` so the two bindings never conflict. This is mandatory

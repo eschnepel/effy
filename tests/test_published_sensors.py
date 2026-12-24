@@ -7,98 +7,29 @@ module and a small fake coordinator that keeps the registry's semantics.
 """
 
 from __future__ import annotations
-
 from collections.abc import Callable
-from datetime import datetime, timezone
-from types import SimpleNamespace
+from datetime import datetime
 from typing import Any
-
-from tests.support import GROUP_KEYS, role_options
-
+from tests.harness.loader import source_files
+from tests.support import GROUP_KEYS
 import pytest
+from tests.harness.standby_sensor import _sensor
+from tests.harness.published_sensors import (
+    BMS,
+    OUT,
+    PV,
+    UTC,
+    _Coordinator,
+    _Entry,
+    _last,
+    _recalculated,
+)
 
-from tests.test_standby_sensor import _sensor
-
-UTC = timezone.utc
-PV, BMS, OUT = "sensor.pv_south", "sensor.bms_discharge", "sensor.bms_charge"
 RESTORED_AT = datetime(2026, 10, 18, 9, 0, 5, tzinfo=UTC)
-
-
-class _Entry:
-    entry_id = "entry1"
-
-    def __init__(self, max_history_days: int | None = 28) -> None:
-        self.options: dict[str, Any] = role_options(outputs=[OUT])
-        if max_history_days is not None:
-            self.options["max_history_days"] = max_history_days
-
-
-class _Coordinator:
-    """Keeps what the entities use: the registry, the channels, the two role lists."""
-
-    pv_input_ids = [PV]
-    bms_input_ids = [BMS]
-    grid_import_id: str | None = None
-    discharge_id: str | None = BMS
-    charge_id: str | None = OUT
-    grid_export_id: str | None = None
-    eps_id: str | None = None
-    additional_ids: list[str] = []
-    household_import_id: str | None = None
-    household_export_id: str | None = None
-    household_ids: list[str] = []
-
-    def __init__(self) -> None:
-        self.recalculated_from: datetime | None = None
-        self.registry: dict[str, dict[str, Any]] = {}
-        self.updates: dict[str, Callable[..., None]] = {}
-        self.closing: list[Callable[[datetime], None]] = []
-
-    def subscribe(self, _entity_id: str, _cb: Callable[..., None]) -> Callable[[], None]:
-        return lambda: None
-
-    def subscribe_updates(self, entity_id: str, cb: Callable[..., None]) -> Callable[[], None]:
-        self.updates[entity_id] = cb
-        return lambda: None
-
-    def subscribe_recalculated_from(self, cb: Callable[[datetime], None]) -> Callable[[], None]:
-        self.closing.append(cb)
-        return lambda: self.closing.remove(cb)
-
-    def register_published(self, descriptor: dict[str, Any]) -> Callable[[], None]:
-        stored = dict(descriptor)
-        self.registry[stored["entity_id"]] = stored
-
-        def unregister() -> None:
-            if self.registry.get(stored["entity_id"]) is stored:
-                del self.registry[stored["entity_id"]]
-
-        return unregister
-
-    def published_descriptors(self) -> list[dict[str, Any]]:
-        return [dict(d) for d in self.registry.values()]
-
-    def close(self, ts: datetime) -> None:
-        for cb in list(self.closing):
-            cb(ts)
-
-
-def _last(state: str, attributes: dict[str, Any] | None = None, **kw: Any) -> Any:
-    return SimpleNamespace(
-        state=state,
-        attributes=attributes or {},
-        last_updated=kw.get("last_updated", datetime(2026, 10, 18, 8, 55, tzinfo=UTC)),
-    )
 
 
 def _series(cls: str, source: str, coordinator: _Coordinator | None = None) -> Any:
     return getattr(_sensor, cls)(object(), _Entry(), coordinator or _Coordinator(), source)
-
-
-def _recalculated(coordinator: _Coordinator | None = None, entry: _Entry | None = None) -> Any:
-    return _sensor.EffyRecalculatedFromSensor(
-        object(), entry or _Entry(), coordinator or _Coordinator()
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -802,20 +733,22 @@ class TestRecalculatedFromRestore:
 
 
 def _sensor_classes() -> dict[str, tuple[Any, str]]:
-    """The ``Effy…Sensor`` classes of ``sensor.py`` (the recalculated-from sensor left out)
-    with their source, a subclass using the methods of its base class in the same file."""
+    """The ``Effy…Sensor`` classes of ``sensor`` (the recalculated-from sensor left out)
+    with their source, a subclass using the methods of its Effy base class."""
     import ast
-    from pathlib import Path
 
-    sensor_file = _sensor.__file__
-    assert sensor_file is not None
-    source = Path(sensor_file).read_text(encoding="utf-8")
-    nodes = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)}
+    nodes: dict[str, ast.ClassDef] = {}
+    sources: dict[str, str] = {}  # the file each class is written in
+    for path in source_files("sensor"):
+        source = path.read_text(encoding="utf-8")
+        for n in ast.parse(source).body:
+            if isinstance(n, ast.ClassDef):
+                nodes[n.name], sources[n.name] = n, source
 
     def text(node: Any, method: str) -> str:
         for item in node.body:
             if isinstance(item, ast.AsyncFunctionDef) and item.name == method:
-                return ast.get_source_segment(source, item) or ""
+                return ast.get_source_segment(sources[node.name], item) or ""
         for base in node.bases:
             if isinstance(base, ast.Name) and base.id in nodes:
                 return text(nodes[base.id], method)

@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_history_phase_timing import (
+from tests.harness.history_phase_timing import (
     DIST_S,
     JOB_S,
     NOW,
@@ -45,7 +45,7 @@ from tests.test_history_phase_timing import (
     _timing_records,
     _world,
 )
-from tests.test_history_recent_equivalence import (
+from tests.harness.history_recent_equivalence import (
     _FakeRecorder,
     _FrozenDatetime,
     _history,

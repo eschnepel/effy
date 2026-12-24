@@ -19,15 +19,15 @@ from typing import Any
 
 import pytest
 
-from tests.test_battery_feed import _install_rig as _battery_rig
-from tests.test_battery_feed import _now_of as _battery_now
-from tests.test_battery_feed import _opts as _battery_opts
-from tests.test_battery_feed import _sim_slots as _battery_slots
-from tests.test_efficiency_feed import ETA_C, ETA_D, GI
-from tests.test_efficiency_feed import FIRST as EFF_FIRST
-from tests.test_efficiency_feed import LAST as EFF_LAST
-from tests.test_efficiency_feed import _world as _eff_world
-from tests.test_history_recent_equivalence import (
+from tests.harness.battery_feed import _install_rig as _battery_rig
+from tests.harness.battery_feed import _now_of as _battery_now
+from tests.harness.battery_feed import _opts as _battery_opts
+from tests.harness.battery_feed import _sim_slots as _battery_slots
+from tests.harness.efficiency_feed import ETA_C, ETA_D, GI
+from tests.harness.efficiency_feed import FIRST as EFF_FIRST
+from tests.harness.efficiency_feed import LAST as EFF_LAST
+from tests.harness.efficiency_feed import _world as _eff_world
+from tests.harness.history_recent_equivalence import (
     _const,
     _history,
     _install,
@@ -35,11 +35,11 @@ from tests.test_history_recent_equivalence import (
     _SensorStateClass,
     _World,
 )
-from tests.test_standby import T0, _simulate_counter
-from tests.test_standby_glue import BMS, OUT, PV
-from tests.test_standby_glue import FIRST as SB_FIRST
-from tests.test_standby_glue import LAST as SB_LAST
-from tests.test_standby_glue import _world as _sb_world
+from tests.harness.standby import T0, _simulate_counter
+from tests.harness.standby_glue import BMS, OUT, PV
+from tests.harness.standby_glue import FIRST as SB_FIRST
+from tests.harness.standby_glue import LAST as SB_LAST
+from tests.harness.standby_glue import _world as _sb_world
 
 SLOT = timedelta(minutes=5)
 PV_W = "sensor.pv_string_w"  # a power-family PV input, the one that toggles

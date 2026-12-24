@@ -9,27 +9,17 @@ Uses the same importlib-by-file-path pattern as the other test modules
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from tests.harness.loader import load, new_package
 
 _base = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
-_pkg = ModuleType("effy_inputs_pkg")
-_pkg.__path__ = [str(_base)]
-_pkg.__package__ = "effy_inputs_pkg"
-sys.modules["effy_inputs_pkg"] = _pkg
+_pkg = new_package("effy_inputs_pkg")
 
 
 def _load(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"effy_inputs_pkg.{name}", _base / f"{name}.py")
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = "effy_inputs_pkg"
-    sys.modules[f"effy_inputs_pkg.{name}"] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return load("effy_inputs_pkg", name)
 
 
 _const = _load("const")

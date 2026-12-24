@@ -18,12 +18,12 @@ from typing import Any
 
 import pytest
 
-from tests.test_history_phase_timing import NOW as NOW_FOR_JOB
-from tests.test_history_phase_timing import OUT, PV, PW, _readings
-from tests.test_history_phase_timing import _opts as _plain_options
-from tests.test_history_recent_equivalence import _const, _history, _options
-from tests.test_history_write_only_changed import StoredRecorder, _rig
-from tests.test_pv_delta_values import EFF_PV, EFF_PW, _energy, _rows
+from tests.harness.history_phase_timing import NOW as NOW_FOR_JOB
+from tests.harness.history_phase_timing import OUT, PV, PW, _readings
+from tests.harness.history_phase_timing import _opts as _plain_options
+from tests.harness.history_recent_equivalence import _const, _history, _options
+from tests.harness.history_write_only_changed import StoredRecorder, _rig
+from tests.harness.pv_delta_values import EFF_PV, EFF_PW, _energy, _rows
 
 NoiseLevels = _history.NoiseLevels
 OFFSET = 20.0

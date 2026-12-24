@@ -15,24 +15,18 @@ refuses a read it does not contain.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import random
 import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.harness.loader import load, source_files
 from tests.support import FakeClock, FakeStorage, RaisingStorage, UnrecordedRead
 
-_PATH = Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "cache.py"
-_spec = importlib.util.spec_from_file_location("effy_cache", _PATH)
-assert _spec is not None and _spec.loader is not None
-cache_mod = importlib.util.module_from_spec(_spec)
-sys.modules["effy_cache"] = cache_mod
-_spec.loader.exec_module(cache_mod)
+cache_mod = load("effy_cache", "cache")
 Cache = cache_mod.Cache
 
 T0 = datetime(2026, 10, 1, tzinfo=timezone.utc)
@@ -593,8 +587,8 @@ class TestPurity:
         """No Home Assistant, no other Effy module (a type-only import is fine)."""
         import ast
 
-        for name in ("cache.py", "storage.py"):
-            tree = ast.parse((_PATH.parent / name).read_text(encoding="utf-8"))
+        for name in [*source_files("cache"), *source_files("storage")]:
+            tree = ast.parse(name.read_text(encoding="utf-8"))
             for node in tree.body:  # module level; ``if TYPE_CHECKING`` is an ``If``, skipped
                 modules: list[str] = []
                 if isinstance(node, ast.Import):

@@ -12,26 +12,18 @@ consumption part so the arithmetic stays checkable by hand.
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+
+from tests.harness.loader import load
 
 if TYPE_CHECKING:
     # Static-only import (ADR-000 §6) — runtime loads the module by file path.
     from effy.calculation import SensorReading as SensorReading
 
-_calc_path = (
-    Path(__file__).resolve().parent.parent / "custom_components" / "effy" / "calculation.py"
-)
-_spec = importlib.util.spec_from_file_location("effy_calculation_standby", _calc_path)
-assert _spec is not None and _spec.loader is not None
-_calculation = importlib.util.module_from_spec(_spec)
-sys.modules["effy_calculation_standby"] = _calculation
-_spec.loader.exec_module(_calculation)
+_calculation = load("effy_calculation_standby", "calculation")
 
 if not TYPE_CHECKING:
     SensorReading = _calculation.SensorReading

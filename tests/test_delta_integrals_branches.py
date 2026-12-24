@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.test_delta_integrals import (
+from tests.harness.delta_integrals import (
     COMBINED_TODAY,
     COMBINED_TOTAL,
     TODAY_A,

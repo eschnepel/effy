@@ -131,7 +131,7 @@ the ADR-019 amendment is in force: four counter pickers, no update listener;
   sensor shows `first_processed_slot` (ADR-018 and ADR-023 Amendments
   2026-11-01, human). None of the three has statistics that Effy writes: the
   rebuild does not rewrite their past.
-- `calculation.py` tested with zero mocking, loaded via file-path import
+- `calculation.py` tested with zero mocking, loaded through the test harness
   (ADR-000 §6).
 
 ## Explicit exclusions ("we deliberately do NOT …")

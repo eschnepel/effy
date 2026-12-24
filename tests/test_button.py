@@ -8,7 +8,6 @@ and a fake coordinator that records what the button asks of it.
 
 from __future__ import annotations
 
-import importlib.util
 import logging
 import sys
 from pathlib import Path
@@ -16,6 +15,8 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+
+from tests.harness.loader import load, new_package
 
 _BASE = Path(__file__).resolve().parent.parent / "custom_components" / "effy"
 _PKG = "effy_button_under_test"
@@ -69,10 +70,7 @@ def _load() -> ModuleType:
         stub("homeassistant.helpers.entity", DeviceInfo=dict, EntityCategory=_EntityCategory)
         stub("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
 
-        pkg = ModuleType(_PKG)
-        pkg.__path__ = [str(_BASE)]
-        pkg.__package__ = _PKG
-        sys.modules[_PKG] = pkg
+        pkg = new_package(_PKG)
 
         coordinator = ModuleType(f"{_PKG}.coordinator")
         coordinator.EffyCoordinator = object  # type: ignore[attr-defined]
@@ -82,13 +80,7 @@ def _load() -> ModuleType:
 
         loaded: dict[str, ModuleType] = {}
         for name in ("const", "button"):
-            spec = importlib.util.spec_from_file_location(f"{_PKG}.{name}", _BASE / f"{name}.py")
-            assert spec and spec.loader
-            mod = importlib.util.module_from_spec(spec)
-            mod.__package__ = _PKG
-            sys.modules[f"{_PKG}.{name}"] = mod
-            setattr(pkg, name, mod)
-            spec.loader.exec_module(mod)
+            mod = load(_PKG, name)
             loaded[name] = mod
     finally:
         for name, previous in saved.items():

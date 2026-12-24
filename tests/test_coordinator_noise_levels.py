@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_coordinator_slot import (
+from tests.harness.coordinator_slot import (
     EffyCoordinator,
     _calc_mod,
     _FakeEntry,

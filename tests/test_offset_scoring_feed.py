@@ -12,8 +12,8 @@ from typing import Any
 import pytest
 
 from tests.support import role_options
-from tests.test_history_recent_equivalence import _MODULES, _history
-from tests.test_loss_feed import (
+from tests.harness.history_recent_equivalence import _MODULES, _history
+from tests.harness.loss_feed import (
     CHARGE,
     DISCHARGE,
     EXPORT,

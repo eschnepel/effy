@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from tests.test_migration import (
+from tests.harness.migration import (
     _BACKGROUND,
     _CALLS,
     _FakeEntry,

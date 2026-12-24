@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_delta_integrals import BERLIN, _calc
+from tests.harness.delta_integrals import BERLIN, _calc
 
 UTC = timezone.utc
 SLOT = timedelta(minutes=5)
