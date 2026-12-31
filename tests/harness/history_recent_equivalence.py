@@ -12,6 +12,7 @@ from tests.harness.loader import load, new_package
 from tests.support import role_options
 
 __all__ = [
+    "patch_history",
     "_reads",
     "patch_get_recorder",
     "_FakeRecorder",
@@ -214,10 +215,23 @@ class _FrozenDatetime(datetime):
         return cls.frozen  # type: ignore[return-value]
 
 
+def patch_history(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
+    """Replace ``name`` in every module of the history code that looks it up: the
+    ``history`` package, its submodules and ``recorder_storage``."""
+    modules = [_history, _reads] + [
+        module
+        for module in vars(_history).values()
+        if isinstance(module, ModuleType) and module.__name__.startswith(f"{_history.__name__}.")
+    ]
+    holders = [module for module in modules if name in vars(module)]
+    assert holders, f"no history module has {name!r}"
+    for module in holders:
+        monkeypatch.setattr(module, name, value)
+
+
 def patch_get_recorder(monkeypatch: pytest.MonkeyPatch, get_recorder: Any) -> None:
-    """Replace ``get_recorder`` in every module of the history code that looks it up."""
-    for module in (_history, _history.timings, _history.writer, _reads):
-        monkeypatch.setattr(module, "get_recorder", get_recorder)
+    """Replace ``get_recorder`` wherever the history code looks it up."""
+    patch_history(monkeypatch, "get_recorder", get_recorder)
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
@@ -295,7 +309,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
     monkeypatch.setattr(_reads, "_fetch_last_valid_state_before", fetch_anchor)
     monkeypatch.setattr(_reads, "_fetch_statistics", fetch_stats)
     monkeypatch.setattr(h.writer, "_write_recorder_statistics", write)
-    monkeypatch.setattr(h, "datetime", _FrozenDatetime)
+    patch_history(monkeypatch, "datetime", _FrozenDatetime)
 
 
 def _options(

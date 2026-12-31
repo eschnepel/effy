@@ -1,10 +1,10 @@
 # Task: History, step 2: one module per history topic
 
-- **Status:** todo — pending Gate 1
+- **Status:** done (2026-12-25, Lead Agent)
 - **Capability:** none (cross-cutting maintenance; human request 2026-12-23)
 - **Related ADRs:** ADR-000 §5, ADR-011, ADR-018, ADR-023, ADR-027, ADR-030
 - **Dependencies:** TASK-0070-history-recorder-seam
-- **Gate:** pending; drafted 2026-12-23 from the split survey, not yet reviewed
+- **Gate:** released by the maintainer's "work on task 67 ff." and "continue".
 
 ## Goal
 
@@ -46,3 +46,26 @@ functions the coordinator imports today, under the same names.
 `_compute_effective_slots` is one function of about 470 lines. Deepening it into
 stages changes structure inside a behaviour-critical path and would get its own
 task if wanted.
+
+## Consumed Interfaces
+
+- `history/{ids,timings,writer}`, `recorder_storage` (→ task: TASK-0070)
+
+## Delivered Artifacts
+
+- `custom_components/effy/history/{common,compute,recalculate,integrals,standby,efficiency,loss,noise}.py`
+- `history/__init__.py` → the names callers and tests read
+- `tests/harness/history_recent_equivalence.py` →
+  `patch_history(monkeypatch, name, value)`
+- ADR-000 §3
+- External dependencies added: none
+
+## Comments
+
+- Tests patch through `patch_history`, which replaces a name in every history
+  module that has it and fails if none does. A patch on the package alone would
+  no longer reach the callers.
+- No function changed; no assertion changed.
+- `test_slot_job_calls_recalculate_recent_with_current_time` failed once in a
+  full run on a time comparison and passed on every rerun. Its code is not
+  touched by this task; the cause is not known.

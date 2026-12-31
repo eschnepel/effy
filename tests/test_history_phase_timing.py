@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _energy_world,
     _FrozenDatetime,
     _history,
@@ -167,7 +168,7 @@ class TestHistoryRecalculationRecord:
             clock.advance(1.5)
             return real_drop(series, when)
 
-        monkeypatch.setattr(_history, "_drop_open_slot", slow_drop)
+        patch_history(monkeypatch, "_drop_open_slot", slow_drop)
         with caplog.at_level(logging.INFO, logger=_history.__name__):
             await _history_recalc(world)
         msg = _timing_records(caplog, "history")[0].getMessage()
@@ -258,7 +259,7 @@ class TestParseProbe:
 
         monkeypatch.undo()
         _install(monkeypatch, without_probe)
-        monkeypatch.setattr(_history, "_PhaseTimings", _no_probe_timings())
+        patch_history(monkeypatch, "_PhaseTimings", _no_probe_timings())
         await _history.async_recalculate_history(object(), _opts())
 
         assert with_probe.write_calls == without_probe.write_calls

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     patch_get_recorder,
     _MODULES,
@@ -89,7 +90,7 @@ def _losses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
         calls.append(result.total_loss_w)
         return result
 
-    monkeypatch.setattr(_history, "distribute_loss", spy)
+    patch_history(monkeypatch, "distribute_loss", spy)
     return calls
 
 

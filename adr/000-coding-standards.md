@@ -109,6 +109,10 @@ other Effy module. This separation is what allows `calculation` to be
 unit-tested in complete isolation from Home Assistant (see §6) and is the
 foundation that ADR-001/002/005 build on.
 
+- `history/` has one module per topic, imported only from modules listed before
+  it: `common`, `compute`, `recalculate`, `integrals`, `standby`, `efficiency`,
+  `loss`, `noise`; `ids`, `timings` and `writer` sit below them. The package
+  offers the names its callers import.
 - `storage.py` is the `Storage` protocol and `cache.py` a `Storage` over another
   `Storage`; both are pure and sit at the layer of `calculation`.
 - `recorder_storage.py` is the only module that reads from the recorder

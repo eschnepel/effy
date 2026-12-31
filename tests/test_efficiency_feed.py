@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     _history,
     _install,
@@ -304,7 +305,7 @@ class TestWhatIsRead:
             seen.extend(slots)
             return real(state, slots, roles, now)
 
-        monkeypatch.setattr(_history, "run_feed", spy)
+        patch_history(monkeypatch, "run_feed", spy)
         await _history.async_update_efficiency(object(), _opts(), RunState(), LAST)
         by_start = {slot.start: slot for slot in seen}
         assert gap not in by_start  # missing, not an empty slot of zeros
@@ -420,7 +421,7 @@ class TestRebuildAfterTheHistoryRecalculation:
                 **({} if window is None else {"window": window}),
             )
 
-        monkeypatch.setattr(_history, "async_update_efficiency", spy)
+        patch_history(monkeypatch, "async_update_efficiency", spy)
         await _history.async_rebuild_efficiency(object(), _opts(), LAST)
         assert asked == [(RunState(), timedelta(days=5))]  # empty, and max_history_days = 5
 

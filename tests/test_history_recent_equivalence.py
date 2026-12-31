@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 import pytest
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     patch_get_recorder,
     _FrozenDatetime,
     _SensorStateClass,
@@ -94,7 +95,7 @@ class TestSlotTimerEqualsFullRecalc:
         scenario loses about half the energy (the production bug)."""
         world = _energy_world(**{SENSOR: _screenshot_readings()})
         _install(monkeypatch, world)
-        monkeypatch.setattr(_history, "recent_rewrite_start", _fixed_window_rule)
+        patch_history(monkeypatch, "recent_rewrite_start", _fixed_window_rule)
         options = _options([SENSOR])
 
         timer = await _run_timer_cycles(world, options, _ts(10, 0, 5), _ts(13, 5, 5))
@@ -184,7 +185,7 @@ class TestSlotTimerEqualsFullRecalc:
         world2.state_classes[c] = _SensorStateClass.MEASUREMENT
         world2.power_means = world.power_means
         _install(monkeypatch, world2)
-        monkeypatch.setattr(_history, "recent_rewrite_start", _fixed_window_rule)
+        patch_history(monkeypatch, "recent_rewrite_start", _fixed_window_rule)
         timer2 = await _run_timer_cycles(world2, options, _ts(10, 0, 5), _ts(13, 5, 5))
         full2 = await _run_full_recalc(world2, options, _ts(13, 5, 5))
         assert not _equivalent(timer2, full2, _ts(10, 0), _ts(13, 5))

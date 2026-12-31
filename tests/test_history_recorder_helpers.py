@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     patch_get_recorder,
     _history,
@@ -127,9 +128,7 @@ class TestShortTermRetentionDays:
         caplog: pytest.LogCaptureFixture,
         keep_days: Any,
     ) -> None:
-        monkeypatch.setattr(
-            _history, "get_recorder", lambda _h: SimpleNamespace(keep_days=keep_days)
-        )
+        patch_history(monkeypatch, "get_recorder", lambda _h: SimpleNamespace(keep_days=keep_days))
         with caplog.at_level(logging.WARNING, logger=UTC_LOGGER):
             days = _reads._get_short_term_retention_days(object())
         assert days == _reads._FALLBACK_SHORT_TERM_RETENTION_DAYS == 10

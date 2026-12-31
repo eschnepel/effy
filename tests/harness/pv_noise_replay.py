@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 import pytest
 from tests.replay import replay
-from tests.harness.history_recent_equivalence import _MODULES, _const, _history
+from tests.harness.history_recent_equivalence import patch_history, _MODULES, _const, _history
 
 __all__ = ["NoiseLevels", "_FIXTURE", "_GATES", "_OFFSETS", "_figures"]
 
@@ -46,8 +46,8 @@ async def _figures(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> tuple[float,
         computed.append(await real_compute(*args, **kwargs))
         return computed[-1]
 
-    monkeypatch.setattr(_history, "distribute_loss", waterfall)
-    monkeypatch.setattr(_history, "_compute_effective_slots", compute)
+    patch_history(monkeypatch, "distribute_loss", waterfall)
+    patch_history(monkeypatch, "_compute_effective_slots", compute)
     await replay(document, monkeypatch, noise=levels)
     per_sensor = computed[0][0]
     pv_sum = per_sensor[_const.PV_SUM_ENTITY_ID]["slot_values"]

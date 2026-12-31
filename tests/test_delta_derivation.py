@@ -19,6 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 import pytest
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     patch_get_recorder,
     _const,
@@ -404,7 +405,7 @@ class TestTheButtonDoesNotDerive:
         async def boom(*_a: Any, **_k: Any) -> Any:
             raise AssertionError("the button must not derive (ADR-027 decision 4)")
 
-        monkeypatch.setattr(_history, "async_derive_pv_delta_integrals", boom)
+        patch_history(monkeypatch, "async_derive_pv_delta_integrals", boom)
         result = await _history.async_recalculate_history(
             object(), _options(["sensor.pv"], ["sensor.out"])
         )

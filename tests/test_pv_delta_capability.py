@@ -52,6 +52,7 @@ from tests.support import GROUP_KEYS
 from tests.harness.catalog import exports
 from tests.harness.eps_waterfall import _add_power
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     patch_get_recorder,
     _MODULES,
@@ -308,7 +309,7 @@ class _Rig:
             "_get_statistics_units",
             lambda hass, ids: {**sources, **REAL_UNITS(hass, list(ids))},
         )
-        monkeypatch.setattr(_history, "datetime", _Clock)
+        patch_history(monkeypatch, "datetime", _Clock)
         monkeypatch.setattr(_coordinator_module.EffyCoordinator, "_now", lambda _c: self.now)
         _registry[0] = _Registry({})
         states = {

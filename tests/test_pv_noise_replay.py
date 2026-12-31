@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 import pytest
 from tests.support import FakeClock, FakeStorage
-from tests.harness.history_recent_equivalence import _history
+from tests.harness.history_recent_equivalence import patch_history, _history
 from tests.harness.pv_noise_replay import (
     NoiseLevels,
     _FIXTURE,
@@ -82,7 +82,7 @@ class TestThePastSeriesOnTheCuratedFixture:
             written.append({sid: dict(info) for sid, info in series.items()})
             return 0
 
-        monkeypatch.setattr(_history, "_write_and_forget", write)
+        patch_history(monkeypatch, "_write_and_forget", write)
 
         await _history.async_push_noise_deducted_history(
             object(), config, levels, ran_at, storage=storage, force=True

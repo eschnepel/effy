@@ -28,6 +28,7 @@ import pytest
 from tests.harness.loader import load
 from tests.support import RaisingStorage
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     patch_get_recorder,
     _MODULES,
     _FrozenDatetime,
@@ -207,7 +208,7 @@ async def replay(
     _install_ha_api(monkeypatch, recorder)
     patch_get_recorder(monkeypatch, lambda _hass: recorder)
     monkeypatch.setattr(_history.writer, "_write_recorder_statistics", REAL_WRITE)
-    monkeypatch.setattr(_history, "datetime", _FrozenDatetime)
+    patch_history(monkeypatch, "datetime", _FrozenDatetime)
     cache = _history.Cache.from_snapshot(
         document["cache"],
         RaisingStorage(),

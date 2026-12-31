@@ -13,7 +13,12 @@ from typing import Any
 import pytest
 
 from tests.support import FakeClock, FakeStorage, role_options
-from tests.harness.history_recent_equivalence import patch_get_recorder, _MODULES, _history
+from tests.harness.history_recent_equivalence import (
+    patch_history,
+    patch_get_recorder,
+    _MODULES,
+    _history,
+)
 from tests.harness.history_write_only_changed import REAL_WRITE, StoredRecorder, _install_ha_api
 
 # The pure functions live in the private calculation module history.py loaded.
@@ -107,7 +112,7 @@ def _rig(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeStorage, list[dict[str, A
         assert options == {"include_long_term": False}  # the hour is rewritten by the slot job
         return sum(len(info["slot_values"]) for info in series.values())
 
-    monkeypatch.setattr(_history, "_write_and_forget", write)
+    patch_history(monkeypatch, "_write_and_forget", write)
     return storage, written
 
 
@@ -226,7 +231,7 @@ def _rig_past(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeStorage, _Past]:
         past.writes.append(({sid: dict(info) for sid, info in series.items()}, options))
         return sum(len(info["slot_values"]) for info in series.values())
 
-    monkeypatch.setattr(_history, "_write_and_forget", write)
+    patch_history(monkeypatch, "_write_and_forget", write)
     return storage, past
 
 

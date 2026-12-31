@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from tests.support import role_options
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     _MODULES,
     _history,
@@ -685,7 +686,7 @@ class TestTheCapacityInTheFeed:
             seen.append(kwargs["context"])
             return real(state, slots, now, *args, **kwargs)
 
-        monkeypatch.setattr(_history, "battery_feed", spy)
+        patch_history(monkeypatch, "battery_feed", spy)
         await _history.async_update_battery(
             object(),
             _opts(installed_capacity_sensor=INSTALLED),
@@ -711,7 +712,7 @@ class TestTheCapacityInTheFeed:
             seen.append(kwargs["context"])
             return real(state, slots, now, *args, **kwargs)
 
-        monkeypatch.setattr(_history, "battery_feed", spy)
+        patch_history(monkeypatch, "battery_feed", spy)
         await _history.async_rebuild_battery(
             object(), _opts(), _now_of(3), resolution={CH: 0.01, DIS: 0.01}
         )

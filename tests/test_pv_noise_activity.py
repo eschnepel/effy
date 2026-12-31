@@ -28,6 +28,7 @@ from tests.harness.efficiency_feed import FIRST as EFF_FIRST
 from tests.harness.efficiency_feed import LAST as EFF_LAST
 from tests.harness.efficiency_feed import _world as _eff_world
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     _MODULES,
     _const,
@@ -451,7 +452,7 @@ class TestBatteryMachine:
         async def refuse(*_args: Any, **_kwargs: Any) -> Any:
             raise AssertionError("the battery machine must not read the PV activity")
 
-        monkeypatch.setattr(_history, "async_read_drain_activity", refuse)
+        patch_history(monkeypatch, "async_read_drain_activity", refuse)
         now = _battery_now(299)
         results = []
         for on in (False, True):

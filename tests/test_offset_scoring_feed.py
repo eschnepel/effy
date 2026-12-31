@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from tests.support import role_options
-from tests.harness.history_recent_equivalence import _MODULES, _history
+from tests.harness.history_recent_equivalence import patch_history, _MODULES, _history
 from tests.harness.loss_feed import (
     CHARGE,
     DISCHARGE,
@@ -46,7 +46,7 @@ def no_bursts(monkeypatch: pytest.MonkeyPatch) -> None:
     async def update(hass: Any, options: Any, state: Any, now: Any, **kwargs: Any) -> Any:
         return state
 
-    monkeypatch.setattr(_history, "async_update_standby", update)
+    patch_history(monkeypatch, "async_update_standby", update)
 
 
 async def _read(storage: Any, options: Any = None, **kwargs: Any) -> list[Any]:
@@ -94,7 +94,7 @@ class TestSlots:
 
     async def test_a_heating_burst_slot_is_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
         burst = FIRST + 3 * SLOT
-        monkeypatch.setattr(_history, "drain_burst_slots", lambda state: frozenset({burst}))
+        patch_history(monkeypatch, "drain_burst_slots", lambda state: frozenset({burst}))
         slots = await _read(_with_maxima(_storage()))
         assert burst not in {slot.start for slot in slots}
         assert FIRST + 2 * SLOT in {slot.start for slot in slots}

@@ -46,6 +46,7 @@ from tests.harness.history_phase_timing import (
     _world,
 )
 from tests.harness.history_recent_equivalence import (
+    patch_history,
     _reads,
     patch_get_recorder,
     _FakeRecorder,
@@ -295,7 +296,7 @@ class TestComputeStages:
             clock.advance(INTERP_S)
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(_history, "interpolate_slot_gaps", slow)
+        patch_history(monkeypatch, "interpolate_slot_gaps", slow)
         _FrozenDatetime.frozen = NOW
         with caplog.at_level(logging.INFO, logger=_history.__name__):
             await _history.async_recalculate_history(object(), _opts())
@@ -337,8 +338,8 @@ class TestComputeStages:
             clock.advance(CONVERT_S)
             return convert(*args)
 
-        monkeypatch.setattr(_history, "_readings_for_slot", timed_readings)
-        monkeypatch.setattr(_history, "effective_in_original_unit", timed_convert)
+        patch_history(monkeypatch, "_readings_for_slot", timed_readings)
+        patch_history(monkeypatch, "effective_in_original_unit", timed_convert)
         _FrozenDatetime.frozen = NOW
         with caplog.at_level(logging.INFO, logger=_history.__name__):
             await _history.async_recalculate_history(object(), _opts())
@@ -477,7 +478,7 @@ class TestCpuAgainstWall:
             cpu.advance(1.0)  # CPU work only in the trapezoid
             return timed(*args, **kwargs)
 
-        monkeypatch.setattr(_history, "trapezoidal_slot_contributions", busy)
+        patch_history(monkeypatch, "trapezoidal_slot_contributions", busy)
         _FrozenDatetime.frozen = NOW
         with caplog.at_level(logging.INFO, logger=_history.__name__):
             await _history.async_recalculate_history(object(), _opts())
@@ -549,7 +550,7 @@ class TestNothingChanges:
 
         monkeypatch.undo()
         _install(monkeypatch, without)
-        monkeypatch.setattr(_history, "_PhaseTimings", lambda *_a, **_k: _history._NO_TIMINGS)
+        patch_history(monkeypatch, "_PhaseTimings", lambda *_a, **_k: _history._NO_TIMINGS)
         result_b = await _history.async_recalculate_history(
             object(), _opts(), energy_reading_cache={}
         )

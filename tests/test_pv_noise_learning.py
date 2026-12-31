@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from tests.support import FakeClock, FakeStorage, role_options
-from tests.harness.history_recent_equivalence import _MODULES, _history
+from tests.harness.history_recent_equivalence import patch_history, _MODULES, _history
 
 # The pure functions live in the private calculation module history.py loaded.
 _calc = _MODULES["calculation"]
@@ -218,7 +218,7 @@ def standby_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         calls.append({"state": state, "now": now, "window": window})
         return state
 
-    monkeypatch.setattr(_history, "async_update_standby", update)
+    patch_history(monkeypatch, "async_update_standby", update)
     return calls
 
 
@@ -229,7 +229,7 @@ def _bursts(monkeypatch: pytest.MonkeyPatch, kinds: str) -> None:
         for start in (first + index * SLOT for index in range(48 * 12))
         if _kind(start) in kinds
     )
-    monkeypatch.setattr(_history, "drain_burst_slots", lambda state: slots)
+    patch_history(monkeypatch, "drain_burst_slots", lambda state: slots)
 
 
 async def _learn(storage: Any, **kwargs: Any) -> Any:
@@ -356,7 +356,7 @@ async def _fixture_levels(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, bool]:
     async def no_bursts(hass: Any, opts: Any, state: Any, at: Any, **kwargs: Any) -> Any:
         return state
 
-    monkeypatch.setattr(_history, "async_update_standby", no_bursts)
+    patch_history(monkeypatch, "async_update_standby", no_bursts)
     result: tuple[Any, bool] = await _history.async_learn_noise_levels(
         object(), options, now, storage=storage
     )
