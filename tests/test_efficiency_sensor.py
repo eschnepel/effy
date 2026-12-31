@@ -38,7 +38,8 @@ class _Stub:
 
 
 class _SensorEntity(_Stub):
-    pass
+    async def async_added_to_hass(self) -> None:  # every Home Assistant entity has it
+        return None
 
 
 class _RestoreEntity(_Stub):
@@ -156,7 +157,10 @@ def _load() -> tuple[ModuleType, ModuleType]:
         sys.modules["homeassistant.helpers"].entity_registry = sys.modules[  # type: ignore[attr-defined]
             "homeassistant.helpers.entity_registry"
         ]
-        stub("homeassistant.helpers.event", async_track_state_change_event=lambda *a, **k: None)
+        stub(
+            "homeassistant.helpers.event",
+            async_track_state_change_event=lambda *a, **k: lambda: None,
+        )
         stub(
             "homeassistant.helpers.restore_state",
             ExtraStoredData=object,

@@ -113,6 +113,9 @@ foundation that ADR-001/002/005 build on.
   it: `common`, `compute`, `recalculate`, `integrals`, `standby`, `efficiency`,
   `loss`, `noise`; `ids`, `timings` and `writer` sit below them. The package
   offers the names its callers import.
+- `sensor/` is the sensor platform: `base` (the abstract `EffyEntity`, which
+  every Effy sensor inherits), `series`, `integrals`, `estimates`,
+  `diagnostics`, and `__init__` (setup, entity builders, registry cleanup).
 - `storage.py` is the `Storage` protocol and `cache.py` a `Storage` over another
   `Storage`; both are pure and sit at the layer of `calculation`.
 - `recorder_storage.py` is the only module that reads from the recorder

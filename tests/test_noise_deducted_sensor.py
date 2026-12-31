@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from tests.harness.loader import patch_package
 from tests.support import GROUP_KEYS
 from tests.harness.published_sensors import _Coordinator, _Entry, _last
 from tests.harness.sensor_setup import ENERGY, POWER, _Platform, _SetupEntry, _state
@@ -110,7 +111,7 @@ class TestLiveStateAndRestore:
             tracked.append((ids, callback))
             return lambda: tracked.append("unsubscribed")
 
-        monkeypatch.setattr(_sensor, "async_track_state_change_event", track)
+        patch_package(monkeypatch, _sensor, "async_track_state_change_event", track)
         states: dict[str, Any] = {PV: SimpleNamespace(state=reading, attributes=POWER)}
         coordinator = _PvCoordinator()
         coordinator.noise_levels = {} if levels is None else {PV: levels}

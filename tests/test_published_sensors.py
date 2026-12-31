@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
-from tests.harness.loader import source_files
+from tests.harness.loader import source_files, patch_package
 from tests.support import GROUP_KEYS
 import pytest
 from tests.harness.standby_sensor import _sensor
@@ -34,7 +34,7 @@ def _series(cls: str, source: str, coordinator: _Coordinator | None = None) -> A
 
 @pytest.fixture(autouse=True)
 def _fixed_restore_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_sensor, "_utcnow", lambda: RESTORED_AT)
+    patch_package(monkeypatch, _sensor, "_utcnow", lambda: RESTORED_AT)
 
 
 SERIES = [
@@ -757,13 +757,14 @@ def _sensor_classes() -> dict[str, tuple[Any, str]]:
     return {
         name: (
             node,
-            text(node, "async_added_to_hass") + "\n#\n" + text(node, "async_will_remove_from_hass"),
+            text(node, "_async_attach") + "\n#\n" + text(node, "async_will_remove_from_hass"),
         )
         for name, node in nodes.items()
         if name.startswith("Effy")
         and name.endswith("Sensor")
         and name != "EffyRecalculatedFromSensor"
         and name != "EffyDeltaIntegralSensor"  # the base class of the PV one: tested through it
+        and name != "EffyPushSensor"  # the base class of the push sensors, likewise
         and not name.startswith("EffyBase")
     }
 
@@ -797,5 +798,7 @@ class TestEveryEffySensorIsPublished:
     @pytest.mark.parametrize("name", sorted(_sensor_classes()))
     def test_the_sensor_registers_when_added_and_unregisters_when_removed(self, name: str) -> None:
         added, removed = _sensor_classes()[name][1].split("\n#\n")
-        assert "register_published" in added, name
-        assert "_unregister_published" in removed, name
+        assert "_release_on_removal(self._coordinator.register_published(" in "".join(
+            added.split()
+        ), name
+        assert "release()" in removed, name

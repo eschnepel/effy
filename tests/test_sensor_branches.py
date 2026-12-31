@@ -198,7 +198,7 @@ class TestRemovalOfAnEntityNeverAdded:
         await entity.async_will_remove_from_hass()
 
         assert coordinator.closing == []
-        assert entity._unsub_coordinator is None
+        assert entity._releases == []
 
 
 class TestRemovalTwice:

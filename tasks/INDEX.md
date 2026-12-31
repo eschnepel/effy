@@ -86,7 +86,7 @@
 | TASK-0069-calculation-package | Split `calculation.py` into a pure sub-package (left open by TASK-0067 for this task) | done (2026-12-23) | TASK-0068-shared-test-harness | — |
 | TASK-0070-history-recorder-seam | Recorder reads behind the storage; writer, timings and IDs out of `history.py` | done (2026-12-24) | TASK-0068-shared-test-harness | — |
 | TASK-0071-history-package | One module per history topic | done (2026-12-25) | TASK-0070-history-recorder-seam | — |
-| TASK-0072-sensor-base-class-and-package | Abstract `EffyEntity`, then a `sensor` package per entity family | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
+| TASK-0072-sensor-base-class-and-package | Abstract `EffyEntity`, then a `sensor` package per entity family | done (2026-12-25) | TASK-0068-shared-test-harness | — |
 | TASK-0073-coordinator-collaborators | Coordinator deepened into collaborators behind the same interface | todo — pending Gate 1 | TASK-0068-shared-test-harness | — |
 | TASK-0074-adr-amendment-merge-rule | Rule for merging ADR amendments, proven on ADR-000 | done (2026-12-24) | — | — |
 | TASK-0075-merge-amendments-slot-pipeline | Merge amendments: ADR-002, 003, 006, 007, 010 to 016 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
@@ -335,6 +335,7 @@ so merge 0074 before the code tasks touch it.
 | 2026-12-24 | TASK-0070 | done: recorder reads are in `recorder_storage.py`; `history` is a package with `ids`, `timings`, `writer`; 3497 tests pass | released by the maintainer's "Continue" |
 | 2026-12-24 | TASK-0074 | done: merge rule in ADR-000 §7 without a History table (the human's decision); ADR-000 merged into one text | maintainer: "No history table." |
 | 2026-12-25 | TASK-0071 | done: `history` split into one module per topic; tests patch through `patch_history`; 3497 tests pass | maintainer: "continue" |
+| 2026-12-25 | TASK-0072 | done: `EffyEntity` base and `sensor/` package; same entities and restored values on HA 2026.3.4 and 2026.12.3 | maintainer: "Continue", current HA 2026.12.3 |
 
 ## Audit Groups
 

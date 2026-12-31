@@ -16,6 +16,7 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 SOURCE = Path(__file__).resolve().parents[2] / "custom_components" / "effy"
 
@@ -69,3 +70,16 @@ def source_files(name: str) -> list[Path]:
     """The source of the module ``name``: its one file, or every file of its package."""
     package = SOURCE / name
     return sorted(package.rglob("*.py")) if package.is_dir() else [SOURCE / f"{name}.py"]
+
+
+def patch_package(monkeypatch: Any, package: ModuleType, name: str, value: Any) -> None:
+    """Replace ``name`` in ``package`` and in every submodule that looks it up."""
+    modules = [package] + [
+        module
+        for module in vars(package).values()
+        if isinstance(module, ModuleType) and module.__name__.startswith(f"{package.__name__}.")
+    ]
+    holders = [module for module in modules if name in vars(module)]
+    assert holders, f"no module of {package.__name__} has {name!r}"
+    for module in holders:
+        monkeypatch.setattr(module, name, value)

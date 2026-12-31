@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 import pytest
+from tests.harness.loader import patch_package
 from tests.harness.published_sensors import _last
 from tests.harness.standby_sensor import _sensor
 from tests.harness.sensor_setup import (
@@ -36,7 +37,7 @@ SOURCE = "sensor.pv_south"  # the PV input the fake coordinator is configured wi
 @pytest.fixture
 def tracker(monkeypatch: pytest.MonkeyPatch) -> _Tracker:
     stub = _Tracker()
-    monkeypatch.setattr(_sensor, "async_track_state_change_event", stub)
+    patch_package(monkeypatch, _sensor, "async_track_state_change_event", stub)
     return stub
 
 
@@ -279,7 +280,7 @@ class TestLateBindingUnload:
 
     async def _platform(self, monkeypatch: pytest.MonkeyPatch) -> tuple[_Platform, _StrictTracker]:
         tracker = _StrictTracker()
-        monkeypatch.setattr(_sensor, "async_track_state_change_event", tracker)
+        patch_package(monkeypatch, _sensor, "async_track_state_change_event", tracker)
         platform = _Platform(_SetupEntry([PV_W], []), {})
         await platform.setup()
         return platform, tracker

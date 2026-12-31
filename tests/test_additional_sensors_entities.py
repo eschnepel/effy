@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from tests.harness.loader import patch_package
 from tests.support import GROUP_KEYS
 from tests.harness.published_sensors import _Coordinator
 from tests.harness.sensor_setup import (
@@ -39,7 +40,7 @@ EXTRAS = (GRID, HOUSE)
 @pytest.fixture
 def tracker(monkeypatch: pytest.MonkeyPatch) -> _Tracker:
     stub = _Tracker()
-    monkeypatch.setattr(_sensor, "async_track_state_change_event", stub)
+    patch_package(monkeypatch, _sensor, "async_track_state_change_event", stub)
     return stub
 
 
