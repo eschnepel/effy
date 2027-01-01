@@ -1,7 +1,8 @@
 # ADR-015 – Skip the Offline-Anchor Lookback When Nothing Changed, and Cache Its Answer
 
 **Date:** 2026-07-13 **Status:** Accepted — amends ADR-014 Decision 3
-(`_fetch_last_valid_state_before`'s trigger condition and cost).
+(`_fetch_last_valid_state_before`'s trigger condition and cost). **Last
+updated:** 2026-12-25
 
 ---
 
@@ -74,11 +75,15 @@ The cache is deliberately **not** persisted: it's rebuilt naturally within the
 first few cycles after any restart (the cost this ADR is optimizing away only
 matters for a *sustained* outage anyway, and a fresh restart's own first
 lookback, if needed at all, is already the bounded, staged one from ADR-014, not
-the original unbounded one from ADR-013). `history.py`'s recalculation functions
+the original unbounded one from ADR-013). The history recalculation functions
 accept it as an optional parameter (`energy_reading_cache`, default `None`)
 rather than reaching into a global — this keeps them testable and explicit about
 the one piece of cross-call state they now use, matching how `entry_options` is
 already passed explicitly rather than read from `hass.data`.
+
+This cache stays beside the cache of what Effy reads from the recorder
+(ADR-025): folding it into that one (ADR-025's answer 8) is deferred to a
+follow-up task. *(Decided by the Lead Agent, not yet confirmed by the human.)*
 
 ---
 
@@ -98,14 +103,3 @@ already passed explicitly rather than read from `hass.data`.
   refinement; the anchor found (whether from cache or recorder) is the same
   value either way, and Decision 1's skip never omits a search that would
   otherwise have produced a usable contribution.
-
-## Amendment — 2026-10-31
-
-**Reason:** ADR-025 (TASK-0036) adds a cache of what Effy reads from the
-recorder.
-
-**Decision:** This cache is unchanged and stays beside it for now. ADR-025's
-answer 8 (fold this one into the other) is deferred to a follow-up task;
-`energy_reading_cache` keeps its parameter and its behaviour.
-
-**Decided by:** Lead Agent (not yet confirmed by the human)

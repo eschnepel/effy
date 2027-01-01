@@ -3,16 +3,12 @@
 **Date:** 2026-07-13 **Status:** Accepted — amends ADR-006 (`EffyCoordinator`
 push channels), ADR-011 (`RECENT_RECALC_WINDOW`), ADR-012
 (`trapezoidal_slot_contributions`, derived-power sensor, recalculated-from
-tracking), and `sensor.py`'s / `history.py`'s entity-creation and recalculation
-paths.
+tracking), and the entity-creation and recalculation paths. **Last updated:**
+2026-12-25
 
-**See also:** ADR-014 (same day) amends Decision 4/5 below further: the
-trapezoidal cap grows from 15 to 120 minutes (fixing visible oscillation in
-low-resolution meters' derived data), `RECENT_RECALC_WINDOW` is explicitly
-decoupled from that cap rather than growing with it, and
-`_fetch_last_valid_state_before`'s lookback becomes staged (30 min → 1 day →
-full history) instead of a single unbounded search — the latter having caused a
-real Home Assistant bootstrap timeout.
+**See also:** ADR-014 owns the distribution cap, the recent rewrite range and
+the stages of the offline lookback; ADR-015 when that lookback is skipped or
+answered from memory; ADR-016 what the push of Decision 3 carries.
 
 ---
 
@@ -99,38 +95,33 @@ values as their own `effy_*_smoothed` statistic (`EffySmoothedSensor`,
 an invisible internal correction. Scope is deliberately narrow: input sensors
 only, power-family only (energy-family sensors have their own, different,
 mechanism — the trapezoidal rule already handles their gaps).
-`EffySmoothedSensor` is created via the same `_build_derived_entities` /
-late-binding path as `EffyDerivedPowerSensor` (Decision 1) — it needed the same
-fix, not a second one.
 
-## Decision 3 — a "push unknown" channel so dashboard cards notice a recalculation happened
+The EPS sensor (ADR-026) is one signed power sensor that is an input and an
+output in turn. It is smoothed like a power-family input, on its signed series
+and before its split into an EPS output and an EPS input, so both halves see the
+same filled value; its smoothed series is signed. It is in the input list, so
+the same code serves it. `EffySmoothedSensor` is created via the same
+`_build_derived_entities` / late-binding path as `EffyDerivedPowerSensor`
+(Decision 1) — it needed the same fix, not a second one.
 
-`EffySensor`/`EffyDerivedPowerSensor`/`EffySmoothedSensor` never receive a live
-numeric push while the live path is disabled (ADR-011 Decision 4) — their
-statistics are written directly to the recorder by `history.py`. This means no
-`state_changed` event ever fires for them, which is a problem specifically for
-dashboard cards that only refresh their history view on that event (e.g.
-history/statistics graph cards): such a card could keep showing stale data
-indefinitely, with no way to know a recalculation had just rewritten its
-underlying statistics.
+## Decision 3 — a push after a recalculation, so dashboard cards notice it
 
-**Fix:** `EffyCoordinator` gained a second push registry, independent of the
-existing (currently dormant) live-distribution one:
-`subscribe_updates(entity_id, cb)` / `notify_updated(entity_ids)`, keyed by each
-derived entity's *own* entity_id. `async_recalculate_history` and
-`async_recalculate_recent` both now return a third value, `touched_entity_ids` —
-every `effy_*` entity_id that got at least one slot actually written that run.
-The slot timer (`_async_recalculate_recent_and_report`) and the manual
-recalculation button (`button.py`) both call
-`coordinator.notify_updated(touched)` afterwards. Each subscribed entity's
-callback
-(`EffySensor`/`EffyDerivedPowerSensor`/`EffySmoothedSensor._on_updated`) sets
-its own `_attr_native_value = None` and calls `async_write_ha_state()` — i.e. it
-pushes **`unknown`**, never the real computed value. This isn't a compromise:
-per ADR-011 Decision 4, there is no public API to backdate a live entity state
-into an already-closed slot, so there is no correct *value* to push at all —
-this exists purely to make a `state_changed` event fire, and only for entities
-actually touched this run, not every configured sensor.
+The statistics of the `effy_*` entities are written directly to the recorder, so
+no `state_changed` event fires for them by itself. Dashboard cards that refresh
+their history view on that event (history/statistics graph cards) would show
+stale data indefinitely.
+
+`EffyCoordinator` has a push registry for this, independent of the dormant
+live-distribution one: `subscribe_updates(entity_id, cb)` /
+`notify_updated(entity_ids, …)`, keyed by each entity's *own* entity_id.
+`async_recalculate_history` and `async_recalculate_recent` return
+`touched_entity_ids` — every `effy_*` entity_id that got at least one slot
+computed that run — and both the slot job and the manual recalculation button
+call `notify_updated` with them. Only those entities push, not every configured
+sensor. The push cannot backdate a state into a closed slot (ADR-011 Decision
+4); what value it carries is ADR-016's.
+
+---
 
 ## Decision 4 — `trapezoidal_slot_contributions` writes explicit 0 for a genuinely idle stretch
 
@@ -143,9 +134,9 @@ contribution — not a 0 — for a stretch where the answer should have been exa
   or 5 days. A battery sitting at 0 discharge, or several zero-grid-import days,
   showed as "no statistics found" instead of 0.
 - A normal (non-offline), `delta > 0` transition further apart than
-  `TRAPEZOID_MAX_MINUTES` had its distribution capped to the last 15 minutes
-  before the new reading — correctly — but the prefix before that window (during
-  which the counter was still sitting at its old value, i.e. also genuinely
+  `TRAPEZOID_MAX_MINUTES` had its distribution capped to the last minutes before
+  the new reading — correctly — but the prefix before that window (during which
+  the counter was still sitting at its old value, i.e. also genuinely
   contributing 0) was left with no entry at all.
 - An input with fewer than 2 valid readings in the queried range produced
   nothing, even when the *reason* was simply "no new reading has arrived yet"
@@ -185,59 +176,33 @@ raw data — an idle stretch is zero-filled the same way regardless of which
 recalculation found it, and a real jump's capped/prefix-zero-filled split is
 identical either way.
 
-## Decision 5 — `RECENT_RECALC_WINDOW` shrinks from 4 hours to ~20 minutes, with a targeted offline-anchor lookback replacing its old role
+## Decision 5 — a short recent range, with a targeted offline-anchor lookback
 
-`RECENT_RECALC_WINDOW` was 4 hours specifically so one blanket fetch would also
-comfortably contain a multi-hour offline gap (ADR-011/012). This had two costs:
-every ~5-minute cycle re-fetched and reprocessed a 4-hour raw history window for
-every configured sensor (almost all of which, in the common case, produces the
-exact same result as the previous cycle), and `async_recalculate_recent`'s
-reported `earliest` touched-slot timestamp was essentially always ≈ `now − 4h`,
-since real data almost always exists somewhere near the start of that window —
-regardless of whether anything in it had actually changed. Decision 4's
-zero-fill, applied against a 4-hour window, would have made this strictly worse:
-with every slot in the window now getting an explicit value (real or
-zero-filled), the "touched" set would have become the *entire* window on every
-single cycle, permanently pinning `recalculated_from` at "~4 hours ago".
+One blanket fetch wide enough to contain a multi-hour offline gap (rejected: 4
+hours) re-fetches and reprocesses that window for every sensor every ~5 minutes,
+almost always with the same result, and it pins `recalculated_from` at "~4 hours
+ago": real data almost always exists near the start of the window, and with the
+zero-fill of Decision 4 the whole window would count as touched on every cycle.
 
-**Fix:** `RECENT_RECALC_WINDOW` shrinks to `TRAPEZOID_MAX_MINUTES + 5` (the same
-value as `_RAW_HISTORY_BOUNDARY_MARGIN`, ~20 minutes) — just enough to
-comfortably cover the trapezoidal cap plus a missed timer tick or two. This
-window is no longer responsible for containing a whole offline gap; instead,
-`_compute_effective_slots` performs a single, targeted lookback when needed:
-after fetching each energy-family sensor's raw states for the (now small)
-window, if the chronologically-*first* fetched entry is itself invalid
-(unavailable/unknown/non-numeric) — i.e. the window happens to start mid-outage,
-so there's no valid reading anywhere in it to anchor a redistribution against
-once the sensor comes back online —
-`_fetch_last_valid_state_before(hass, entity_id, before, search_days=_OFFLINE_ANCHOR_SEARCH_DAYS)`
-runs one descending, `include_start_time_state=False` query to find the real
-pre-outage baseline, however far back it is (bounded only by
-`_OFFLINE_ANCHOR_SEARCH_DAYS`, defaulted to the same reach as a full history
-recalc). If found, it's prepended to the fetched raw states before handing them
-to `trapezoidal_slot_contributions`. This lookback is a single targeted query,
-run only when this specific pattern is detected — not a per-cycle cost for every
-sensor the way widening the whole window would be.
+So `RECENT_RECALC_WINDOW` is 20 minutes — enough for a missed timer tick or two,
+and independent of the distribution cap (ADR-014) — and it is not responsible
+for containing a whole offline gap. Instead `_compute_effective_slots` performs
+a targeted lookback when needed: if the chronologically *first* fetched entry of
+an energy-family sensor is invalid (unavailable/unknown/non-numeric) — the
+window starts mid-outage, with no valid reading to anchor a redistribution
+against — `_fetch_last_valid_state_before` finds the pre-outage baseline with
+descending, `include_start_time_state=False` queries (ADR-014 Decision 3 stages
+them, ADR-015 skips and caches them). If found, the baseline is prepended to the
+raw states handed to `trapezoidal_slot_contributions`. This is not a per-cycle
+cost for every sensor, as widening the window would be.
 
-This has no effect on `async_recalculate_history` (the full history recalc)
-beyond gaining the same lookback for consistency — its own `raw_history_start`
-already comfortably spans the entire configured `max_history_days`, so the
-"window starts mid-outage" case is already rare there; a genuinely
-still-uncovered case (the outage started before `max_history_days` even began)
-is accepted as an edge case with no baseline to redistribute against, same as
-before.
+The full history recalculation gains the same lookback for consistency; its raw
+history already spans `max_history_days`, so the case is rare there, and an
+outage that started before `max_history_days` is accepted as having no baseline.
 
-`recalculated_from` is unchanged in *how* it's computed (still the earliest slot
-timestamp among everything `_compute_effective_slots` touched this run) — only
-in what that now means in practice: normally a handful of minutes, occasionally
-further back on the rare cycle where the offline-anchor lookback actually fires
-and finds a baseline from further away, and — as an accepted limitation — a run
-touching *only* a genuinely long-idle sensor (zero-filled by Decision 4, but
-with a baseline reading found via this lookback) can still report `earliest` as
-far back as that baseline, since "touched" doesn't distinguish a real value from
-a zero-fill. This was considered and accepted rather than adding a real-vs-fill
-distinction: the small window bounds how often this can happen to the rare
-offline-recovery case, rather than every cycle.
+A lookback can move the earliest computed slot far back for a long-idle sensor.
+That does not move `recalculated_from`, which follows what was written because
+it changed (ADR-012).
 
 ---
 
@@ -251,58 +216,15 @@ offline-recovery case, rather than every cycle.
   smoothed, gap-free `effy_*_smoothed` statistic, and the waterfall calculation
   itself uses the smoothed series rather than the raw gappy one.
 - Dashboard cards that key off `state_changed` (history/statistics graph cards)
-  now reliably refresh shortly after a recalculation, via a content-free
-  `unknown` push — this is a UX fix only; it changes no computed value and
-  writes no statistic itself.
+  refresh shortly after a recalculation; the push writes no statistic itself.
 - A genuinely idle energy-family sensor's statistic reads as an explicit 0 (an
   empty battery's 0 discharge, several zero-import days, …) instead of appearing
   as missing data — and the incremental (slot-timer) and full (button/service)
   recalculations now produce identical results for the same underlying raw data,
   since both call the same, now-unified, `trapezoidal_slot_contributions` with
   the same `now` semantics.
-- `RECENT_RECALC_WINDOW` shrinking to ~20 minutes reduces the raw-history query
-  volume of the slot-timer-driven recalculation by roughly 12x per cycle (4h →
-  ~20min) for the common case, at the cost of one extra targeted query per
-  energy-family sensor on the rare cycle where a sensor's return-from-offline is
-  first observed.
-- `sensor.effy_recalculated_from` now normally reads within a few minutes of
-  "now" rather than reading ~4 hours back on every single cycle, making it
-  meaningful again as a "how far back might something have just changed" signal
-  for anything built on top of Effy's output — with the accepted limitation
-  noted in Decision 5 for the rare zero-fill-only-via-lookback case.
-
----
-
-## Amendment — 2026-10-06
-
-**Reason:** Audit AUDIT-0002 — Decision 5 (`RECENT_RECALC_WINDOW`, ~20 minutes)
-and the Consequence "`recalculated_from` is normally within a few minutes of
-now" still read as the final word on the recent window.
-
-**Decision:** Cross-reference only. `RECENT_RECALC_WINDOW` remains the *base*
-window of an idle cycle, but the slot-timer rewrite range is extended by ADR-014
-(Amendment 2026-10-05: back to the start of a newly arrived jump's distribution
-window; Amendment 2026-10-06: offline recoveries of any delta trigger it — which
-also keeps Decision 4's zero-fill of an outage in sync with a full recalc — and
-the trigger window follows the last completed cycle).
-`sensor.effy_recalculated_from` therefore reads within a few minutes of now on
-idle cycles and up to the extended start (≤ 1 day) on a cycle where a jump or
-recovery arrived.
-
-**Decided by:** Lead Agent (documentation only) — pending human confirmation.
-
----
-
-## Amendment — 2026-11-06 (EPS sensor; in force, ADR-026 accepted 2026-11-06)
-
-**Reason:** Decision 2 limits the gap-interpolated `effy_*_smoothed` sensor to
-power-family *input* sensors. The EPS sensor of ADR-026 is one signed power
-sensor that is an input and an output in turn.
-
-**Decision:** The EPS sensor is smoothed like a power-family input, on its
-signed series and before its split into an EPS output and an EPS input, so both
-halves see the same filled value; its smoothed series is signed. The sensor is
-in the input list, so the code of decision 2 serves it unchanged. The scope
-"input sensors only" otherwise stands.
-
-**Decided by:** human (Gate 1, 2026-11-06: smoothing, option A)
+- The 20-minute base range keeps the raw-history query volume of the recent
+  recalculation low, at the cost of one targeted query per energy-family sensor
+  on the rare cycle where a return from offline is first observed.
+- On idle cycles `sensor.effy_recalculated_from` moves only when a stored value
+  changes (ADR-012).

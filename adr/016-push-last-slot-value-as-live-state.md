@@ -1,9 +1,9 @@
 # ADR-016 – Push the Last Recalculated Slot's Value as a Live State
 
-**Date:** 2026-07-16 **Status:** Accepted — implements the "additive live push"
-ADR-011 Decision 4 concluded was possible; supersedes the "unknown"-only push
-described there (and in effect since, in `EffyCoordinator.notify_updated` /
-`EffySensor._on_updated` and its siblings).
+**Date:** 2026-07-16 **Last updated:** 2026-12-25 **Status:** Accepted —
+implements the "additive live push" ADR-011 Decision 4 concluded was possible;
+supersedes the "unknown"-only push described there (and in effect since, in
+`EffyCoordinator.notify_updated` / `EffySensor._on_updated` and its siblings).
 
 ---
 
@@ -81,6 +81,31 @@ wrong at all.
 
 ---
 
+## The open slot and unsettled slots
+
+Effy writes **no statistic for the open slot**, in the slot job and in the
+history recalculation alike (`calculation.drop_open_slot`). `sensor.effy_*` are
+recorded, so the recorder inserts its own short-term row for every slot when the
+slot ends, with a plain insert: a row Effy had already written for the open slot
+makes that insert fail with a UNIQUE constraint error. The recorder inserts the
+row from the live states, and Effy updates it with the calculated values after
+the recorder-synchronised trigger (ADR-011) has seen it compiled.
+
+The live push therefore carries the value of the last *completed* slot, and the
+statistics graph ends at that slot. The open slot holds only seconds of data, so
+its computed value would be about 0: neither a value to push nor one to draw.
+
+The slot that ended less than 30 s ago may not be compiled either (ADR-020). The
+history recalculation computes it, so the live push still carries the last
+completed slot's value, but writes no statistic for a slot that is not settled;
+the slot job writes it after the recorder's compile. *(Decided by the Lead
+Agent, not yet confirmed by the human.)*
+
+The base start of the recent window, `now − RECENT_RECALC_WINDOW`, is not
+aligned to a slot boundary.
+
+---
+
 ## Consequences
 
 - A plain entity/current-value card for `sensor.effy_*` / `sensor.effy_*_power`
@@ -106,73 +131,3 @@ wrong at all.
   or to the "recalculated from" tracking (ADR-012) — this is purely an
   additional, best-effort live-state push layered on top of the existing,
   unchanged statistics write.
-
----
-
-## Amendment — 2026-10-06
-
-**Reason:** Audit AUDIT-0002 (Issue 2). The slot timer runs ~5 seconds after a
-boundary, so the slot that contains `now` is still open: only seconds of data
-stand behind it and its computed value is ≈ 0. The timer path writes that slot
-like any other, and this ADR's push picks it as the "last slot" — so the pushed
-live state was almost always ≈ 0 and the statistics graph ended in a drop to 0
-until the next cycle overwrote the slot.
-
-**Decision:** In the slot-timer path (`async_recalculate_recent`) the open slot
-is written with a *provisional* value: that of the previous (closed) slot, for
-the effective and the derived-power series
-(`calculation.carry_forward_open_slot`). It is a guess; the next cycle
-overwrites it with the real value once the slot has closed ("with the rewrite,
-this changes to the correct value" — but a guess is better than 0). Because the
-push uses the last slot written, the live state now carries that value too;
-`_last_slot_values` is unchanged. Details: only if both the open slot and its
-immediate predecessor exist in the entity's series — a sensor that is offline
-right now (no entry for the open slot) is not extended, and a series with no
-predecessor is left as computed. The smoothed series is not touched (it only
-ever contains compiled, closed slots, so there is no drop to fix). **Scope: the
-slot-timer path only** — the full history recalc (`async_recalculate_history`,
-button) is unchanged and still writes the ≈ 0 open slot (and pushes it) until
-the next timer cycle. Not decided and left as is: the unaligned base start
-`now − RECENT_RECALC_WINDOW`, which makes the idle window effectively 15 minutes
-of closed slots plus the open slot.
-
-**Decided by:** human (AUDIT-0002, Issue 2, new option c: "assume the next slot
-has the same value as the last slot"); scope and the adjacency/offline details
-by Lead Agent — pending human confirmation.
-
-## Amendment — 2026-10-16
-
-**Reason:** TASK-0007a. With `sensor.effy_*` recorded (ADR-017 superseded by
-TASK-0007b) the recorder inserts its own short-term row for every slot when the
-slot ends, with a plain insert. A row Effy had already inserted for the
-still-open slot makes that insert fail with a UNIQUE constraint error (ADR-017's
-root cause). The provisional value of the 2026-10-06 amendment is such a row.
-
-**Decision:** Effy writes **no statistic for the open slot**, in the slot job
-and in the history recalculation alike (`calculation.drop_open_slot` replaces
-`carry_forward_open_slot`, which is removed). The live push of this ADR is
-unchanged: the last slot written is now the last *completed* slot, which has the
-same value the provisional row carried, so the live state is "better than
-nothing" as before. At the next slot the recorder inserts the row for the slot
-that just ended, natively, from the live states, and Effy updates it with the
-calculated values after the recorder-synchronized trigger (ADR-011 Amendment
-2026-10-16) has seen it compiled. The history recalculation no longer pushes the
-≈ 0 sliver of the open slot either. The statistics graph ends at the last
-completed slot. The unaligned base start `now − RECENT_RECALC_WINDOW` stays as
-it is.
-
-**Decided by:** human (2026-10-16, option A of the recorder question); wording
-by Lead Agent.
-
-## Amendment — 2026-10-30
-
-**Reason:** TASK-0035. The open slot is not the only slot the recorder has yet
-to insert: the slot that ended less than 30 s ago may not be compiled either
-(ADR-020 Amendment 2026-10-30).
-
-**Decision:** The history recalculation still computes that slot, so the live
-push carries the last completed slot's value as before, but it writes no
-statistic for a slot that is not settled. The slot job writes it after the
-recorder's compile.
-
-**Decided by:** Lead Agent (not yet confirmed by the human)

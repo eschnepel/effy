@@ -1,10 +1,11 @@
 # Task: Merge amendments: statistics, slot timer and derived power
 
-- **Status:** todo — pending Gate 1
+- **Status:** review (2026-12-25, Lead Agent) — merged; wants a read by the
+  human
 - **Capability:** none (cross-cutting maintenance; human request 2026-12-23)
 - **Related ADRs:** ADR-002, 003, 006, 007, 010, 011, 012, 013, 014, 015, 016
 - **Dependencies:** TASK-0074-adr-amendment-merge-rule
-- **Gate:** pending; drafted 2026-12-23, not yet reviewed
+- **Gate:** released by the maintainer's "Continue".
 
 ## Goal
 
@@ -43,3 +44,28 @@ them together by the rule of TASK-0074.
 ## Evidence
 
 Unconfirmed markers exist in ADR-011, 012, 013, 014, 015 and 016.
+
+## Delivered Artifacts
+
+- `adr/002, 003, 006, 007, 010–016` → each one current text, no amendment
+  sections. ADR-009 is unchanged.
+- External dependencies added: none
+
+## Comments
+
+Values changed more than once are owned by one ADR, checked against the code:
+distribution cap 120 min, recent range 20 min, rewrite bound 1 day and the
+lookback stages in ADR-014; the slot job's probe and watchdog in ADR-011.
+
+Decisions marked unconfirmed stay marked: ADR-011 (trigger signature, hour
+rewrite details), ADR-014 (items of the rewrite range), ADR-015 (the second
+cache), ADR-016 (unsettled slots). Task and audit numbers that only dated a
+decision are gone; git has them.
+
+Left as found (the merge changes no decision):
+
+- ADR-006's consequences still speak of a "clear upgrade path to Option C",
+  which the same ADR says is implemented.
+
+No separate reviewer pass was run. The acceptance criterion "a reviewer finds
+every removed statement" is therefore not yet met; hence "review".

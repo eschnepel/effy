@@ -1,13 +1,10 @@
 # ADR-007 – Live Accumulation and Wh→W Conversion for Energy Sensors
 
-**Date:** 2026-07-01 **Status:** Accepted — supersedes initial revision
-(slot-anchor approach) **Amended:** 2026-07-01 (LiveReading accumulator;
-time-based Wh→W conversion)
+**Date:** 2026-07-01 **Status:** Accepted; the live path it describes is
+disabled (`disabled/coordinator_live.py`) **Last updated:** 2026-12-25
 
-**See also:** ADR-010 (2026-07-07) amends `LiveReading.reset()` for the ENERGY
-family (idle entities no longer collapse `reset_ts`/`updated_ts` together) and
-corrects the now-outdated "`reset` zeroes `avg`" statement in the POWER section
-below (see ADR-006's 2026-07-03 amendment instead).
+**See also:** ADR-006 (coordinator cache and its reset), ADR-010 (idle
+entities).
 
 ---
 
@@ -38,12 +35,12 @@ grid.
 
 ---
 
-## Initial approach (slot-anchor, now superseded)
+## Rejected: a slot anchor per entity
 
-The first revision of this ADR introduced a `_slot_anchor` dict mapping each
-`TOTAL_INCREASING` entity to `(slot_start_dt, absolute_at_slot_start)`. On every
-event the coordinator computed `delta = current − anchor`, rolling the anchor at
-each 5-minute wall-clock boundary.
+A `_slot_anchor` dict mapped each `TOTAL_INCREASING` entity to
+`(slot_start_dt, absolute_at_slot_start)`; on every event the coordinator
+computed `delta = current − anchor`, rolling the anchor at each 5-minute
+wall-clock boundary. It was implemented first and replaced:
 
 **Problem 1 – No Wh→W conversion.** The slot-delta Wh value was passed directly
 to `distribute_loss`. For a `MEASUREMENT` W sensor with value 1 000 and a
@@ -123,26 +120,18 @@ W_equiv   = delta_Wh / elapsed_h          # Wh/h = W
 If `elapsed_h == 0` (only one event has fired, window has no duration yet) the
 result is 0 W — a conservative fallback that avoids division by zero.
 
-> **Amendment (see ADR-010, 2026-07-07):** this fallback is also what ran on
-> *every* cycle where some other entity's event triggered recalculation before
-> this entity reported again — which, for entities updating less often than
-> whatever else is triggering cycles, was most cycles. ADR-010 fixes this at the
-> `reset()` level (see below), not by changing this formula or this fallback.
-
-After recalculation, `reset` rolls the window:
+After recalculation, `reset` rolls the window of an entity that reported an
+event since its last reset:
 
 ```
 reset_ts  = updated_ts      # no gap between windows
 raw_start = raw_last        # next window starts from last known absolute
 ```
 
-> **Amendment (see ADR-010, 2026-07-07):** this roll-forward is now conditional
-> on whether the entity itself reported an event since its last reset. If it did
-> not (idle), `reset_ts` stays put and only `updated_ts` advances to the real
-> current time — see ADR-010 for the full mechanism and why an unconditional
-> roll-forward caused live values to flatline at whatever `elapsed_h == 0`
-> produces (0 W) on almost every cycle for entities that update less often than
-> whatever else triggers recalculation.
+For an entity that did not (idle), `reset_ts` stays put and only `updated_ts`
+advances to the current time (ADR-010). An unconditional roll-forward keeps
+`elapsed_h` at 0 for entities that update less often than whatever triggers
+recalculation, so their live values read 0 W on almost every cycle.
 
 ### POWER family (`MEASUREMENT`, `TOTAL` with W/kW)
 
@@ -170,13 +159,8 @@ else:
 `to_sensor_reading` returns `avg` in the original unit (W or kW); no time
 conversion is needed because the unit is already instantaneous power.
 
-After recalculation, `reset` zeroes `avg` and moves `reset_ts = updated_ts`.
-
-> **Correction (see ADR-006, amendment 2026-07-03):** `avg` is *not* zeroed here
-> — it is carried forward unchanged across the reset. Zeroing it caused live
-> values to read ~0 W on almost every cycle for any sensor that didn't happen to
-> fire within the same debounce window as whichever sensor triggered the
-> recalculation.
+After recalculation, `reset` carries `avg` forward unchanged and moves
+`reset_ts = updated_ts` (ADR-006, *`_do_refresh` cache reset*).
 
 ---
 
@@ -196,7 +180,8 @@ After recalculation, `reset` zeroes `avg` and moves `reset_ts = updated_ts`.
 
 ## History path alignment
 
-The history path uses `_to_power_equivalent(change_Wh, unit, slot_minutes)`:
+The history path uses `to_power_equivalent(change_Wh, unit, slot_minutes)`
+(ADR-012 owns how energy is spread over history slots today):
 
 ```
 W_equiv = change_Wh / (slot_minutes / 60)
@@ -207,7 +192,7 @@ actual elapsed time; over a full 5-minute window the two are numerically
 identical. Mid-window the live value reflects partial accumulation, which is
 correct — it represents the average power produced *so far* in the interval.
 
-The `_stat_field_for` function in `history.py` now treats `TOTAL` with Wh/kWh
+The `_stat_field_for` function of the history code treats `TOTAL` with Wh/kWh
 the same as `TOTAL_INCREASING`, reading `change` instead of `mean`. This mirrors
 the live path's `_state_class_family` mapping.
 

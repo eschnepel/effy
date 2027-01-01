@@ -1,14 +1,12 @@
 # ADR-010 – Idle-Entity Staleness in the Live Path & a Slot-Aligned Recalculation Timer
 
 **Date:** 2026-07-07 **Status:** Accepted — amends ADR-006 (Option C flow) and
-ADR-007 (`LiveReading.reset`)
+ADR-007 (`LiveReading.reset`); the live path is disabled since 2026-07-09
+(`disabled/README.md`) **Last updated:** 2026-12-25
 
-**See also:** the live path this ADR describes was disabled 2026-07-09
-(`disabled/README.md`). ADR-011 (2026-07-10) repurposes the slot-aligned timer
-introduced here to drive single-slot history recalculation instead of live
-recalculation, and changes it to fire *after* each boundary instead of *before*
-— the "Decision" section below (lead time, `Option C` live flow) reflects the
-pre-ADR-011 live design.
+**See also:** ADR-011 uses a slot-aligned timer for the history recalculation
+and owns when it fires. Today that timer is only the watchdog of the
+recorder-synchronised trigger.
 
 ---
 
@@ -20,14 +18,15 @@ plus a third problem that isn't about the accumulator math at all:
 
 **Bug A — ENERGY mirrors the pre-2026-07-03 POWER bug.** `_reset_all_cache`
 resets *every* watched entity on *every* debounce cycle, not just the entity
-that triggered it (ADR-006 Option C). ADR-006's 2026-07-03 amendment fixed this
-for POWER by carrying `avg` forward instead of zeroing it. The analogous fix was
-never applied to ENERGY's `to_sensor_reading`: whenever `elapsed_h <= 0` — which
-is true on almost every cycle for any entity that updates less often than
-whatever else is triggering recalculation — it returned a hardcoded `0.0`. An
-entity updating every few minutes while a fast power sensor triggers debounce
-cycles every 0.3 s would read ~0 W on nearly all of them, with the true rate
-visible only in the single cycle immediately following its own event.
+that triggered it (ADR-006 Option C). ADR-006 (*`_do_refresh` cache reset*)
+fixed this for POWER by carrying `avg` forward instead of zeroing it. The
+analogous fix was never applied to ENERGY's `to_sensor_reading`: whenever
+`elapsed_h <= 0` — which is true on almost every cycle for any entity that
+updates less often than whatever else is triggering recalculation — it returned
+a hardcoded `0.0`. An entity updating every few minutes while a fast power
+sensor triggers debounce cycles every 0.3 s would read ~0 W on nearly all of
+them, with the true rate visible only in the single cycle immediately following
+its own event.
 
 **Bug B — naively carrying the rate forward doesn't expire.** An initial fix
 mirrored ADR-006's approach directly: store the last computed rate (`last_rate`)
@@ -123,36 +122,22 @@ already a running average), so there is nothing to decouple there.
 
 ### 2. An independent, slot-aligned recalculation timer (solves Problem C)
 
-`EffyCoordinator` now schedules a second, self-rescheduling timer alongside the
-debounce timer, firing `SLOT_TIMER_LEAD_SECONDS` (5 s) before every
-`SLOT_MINUTES`-aligned wall-clock boundary — the same 5-minute grid already used
-by the history path (`sensor_utils.SLOT_MINUTES`, ADR-003/008/009), not a
-separately invented interval:
+`EffyCoordinator` schedules a second, self-rescheduling timer alongside the
+debounce timer, aligned to `SLOT_MINUTES` wall-clock boundaries — the same
+5-minute grid the history path uses (`sensor_utils.SLOT_MINUTES`,
+ADR-003/008/009), not a separately invented interval. When it fires, and what it
+drives today, is ADR-011's.
 
-```python
-def _next_slot_trigger_delay(
-    now, slot_minutes=SLOT_MINUTES, lead_seconds=SLOT_TIMER_LEAD_SECONDS
-) -> float:
-    slot_seconds = slot_minutes * 60
-    epoch = now.timestamp()
-    current_slot_start = epoch - (epoch % slot_seconds)
-    trigger_at = current_slot_start + slot_seconds - lead_seconds
-    if trigger_at <= epoch:
-        trigger_at += slot_seconds
-    return trigger_at - epoch
-```
-
-This is **additive, not a replacement** for the debounce timer from ADR-006: it
-calls the same recalculation logic (extracted into `_recalculate_and_reset`,
-shared by both `_do_refresh` and the new `_on_slot_timer`) but deliberately
-never touches `_refresh_pending` / `_unsub_refresh` — a pending debounce cycle
-is left completely alone. The two timers coexist and either may fire a given
-recalculation; nothing cancels the other.
+In the live path it is **additive, not a replacement** for the debounce timer of
+ADR-006: both call the same recalculation logic (`_recalculate_and_reset`,
+shared by `_do_refresh` and `_on_slot_timer`), and the slot timer never touches
+`_refresh_pending` / `_unsub_refresh`, so a pending debounce cycle is left
+alone.
 
 ```
 state_change event → _on_state_change → debounce timer (0.3 s) ─┐
                                                                   ├─→ _recalculate_and_reset → reset
-slot boundary − 5 s → _on_slot_timer (self-rescheduling) ────────┘
+slot-aligned timer → _on_slot_timer (self-rescheduling) ─────────┘
 ```
 
 This guarantees at least one recalculation per slot even if no watched entity
@@ -183,30 +168,3 @@ recalculation *computes*, not whether one *happens*.
   ENERGY.
 - **Neutral:** `last_rate`, `STALE_AFTER_SECONDS`, and `last_event_ts` from the
   rejected intermediate approach do not exist in the shipped code.
-
----
-
-## Corrections to earlier ADRs
-
-- **ADR-007**, *"After recalculation, `reset` zeroes `avg`..."* (POWER section):
-  already outdated independently of this ADR — ADR-006's 2026-07-03 amendment
-  carries `avg` forward instead. Noted here since this ADR touches the same
-  method; see ADR-006 for the authoritative POWER behaviour.
-- **ADR-007**, *"`reset_ts = updated_ts` / `raw_start = raw_last`"* (ENERGY
-  roll-forward): still correct for the case where the entity was touched since
-  its last reset. Superseded by this ADR for the idle case, where `reset_ts` now
-  stays put and only `updated_ts` advances.
-- **ADR-006**, *Flow* section: superseded by this ADR to the extent it described
-  a single debounce timer as the only trigger for `_do_refresh`. The
-  slot-aligned timer is a second, independent trigger for the same underlying
-  recalculation.
-
-## Amendment — 2026-10-16
-
-**Reason:** TASK-0006. The wall-clock slot timer is no longer the trigger.
-
-**Decision:** The slot-aligned timer described here is only the watchdog of the
-recorder-synchronized trigger now; see ADR-011 Amendment 2026-10-16. Nothing
-else in this ADR changes.
-
-**Decided by:** human (TASK-0006 release, 2026-10-16).

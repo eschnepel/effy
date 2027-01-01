@@ -1,13 +1,10 @@
 # ADR-003 – Statistics API Usage for History Recalculation
 
-**Date:** 2026-06-30 **Status:** Accepted
+**Date:** 2026-06-30 **Status:** Accepted **Last updated:** 2026-12-25
 
-**See also:** ADR-012 (2026-07-11) changes *where* the per-slot `change` value
-for TOTAL_INCREASING/energy-family sensors comes from — no longer
-`statistics_during_period`'s `change` field (still used for
-MEASUREMENT/TOTAL-as-power sensors' `mean`, unchanged), but a trapezoidal-rule
-redistribution over raw state history instead. The "which field" decision below
-is otherwise unaffected.
+**See also:** ADR-012 owns where the per-slot energy of TOTAL_INCREASING and
+energy-family sensors comes from, ADR-004 the overwrite mechanics, ADR-016 which
+slots are written, ADR-025 what is read and cached, ADR-027 the integral series.
 
 ---
 
@@ -29,29 +26,59 @@ Several design questions arose:
 
 ### Reading
 
-Use `statistics_during_period` with `types={"mean", "change"}` in a **single
-call** for all sensors:
+`statistics_during_period` with `types={"mean", "change"}`, in a **single call**
+for all sensors (`period="5minute"`, `units=None`). Series whose maximum is also
+needed are read in a second call that adds `max` (ADR-025):
 
-- `TOTAL_INCREASING` sensors → read `change` (HA computes the per-interval delta
-  internally, including counter-reset handling). No manual `sum[t] − sum[t−1]`
-  bookkeeping is needed and there is no risk of negative deltas from sensor
-  resets leaking into the calculation.
-- `TOTAL` / `MEASUREMENT` sensors → read `mean` (already an instantaneous rate
-  or average).
+- `TOTAL` / `MEASUREMENT` power sensors → read `mean` (already an instantaneous
+  rate or average).
+- Energy-family sensors (`TOTAL_INCREASING`, or `TOTAL` with Wh/kWh) → the
+  per-interval `change`, which HA computes including counter-reset handling.
+  Where the slot's energy comes from raw state history instead, ADR-012 owns it.
 
 Requesting both fields in one call is simpler and cheaper than splitting sensors
 into two groups and issuing two separate requests.
+
+Negative deltas (counter resets) are clamped to 0, on the history path and on
+the live path alike. When a slot closes, the history path writes the
+authoritative value over whatever the live path had (ADR-004).
+
+#### Units come from the statistics metadata, not the live entity
+
+`units=None` means *no* conversion: `change`/`mean` come in the unit recorded in
+`statistics_meta` for that statistic_id. HA normalises that unit for certain
+device classes, so it is **not guaranteed to equal** the live entity's
+`unit_of_measurement` (after a unit change in the source integration, or HA-side
+normalisation). Interpreting the values with the wrong unit compounds with the
+kWh→kW (or Wh→W) scaling and puts every downstream conversion off by an extra
+factor. `_get_statistics_units` therefore reads each entity's unit from
+`get_metadata` — the source `statistics_during_period` itself draws from — and
+the recalculation prefers it over the live entity's unit, logging a `WARNING`
+(entity id, both units) whenever they differ. It falls back to the live unit if
+metadata is unavailable or the API shape has changed. This rests on HA's
+documented behaviour; the warning is how a real installation shows whether the
+two diverge.
+
+#### Effective values of energy sources carry a power unit
+
+For an energy-family source, `to_power_equivalent` converts the raw energy delta
+to a W-equivalent reading *before* `distribute_loss` (ADR-008), so the effective
+value is a power. It is labelled, and converted back, with
+`effective_unit_for(unit)` (`sensor_utils`: `Wh`→`W`, `kWh`→`kW`, `W`/`kW`
+unchanged), never with the source's raw Wh/kWh unit. `_from_w` only strips a
+kilo prefix and has no notion of "per hour", so it cannot turn a Watts figure
+into an energy: the raw unit would mislabel power as energy.
 
 ### Writing
 
 Every `effy_*` statistic is computed as
 `{"start": ts, "mean": val, "state": val}` – **mean and state, no sum field** –
-regardless of the source sensor's `state_class` (see the 2026-07-02 amendment
-below for why `state` was added after this ADR was first written):
+regardless of the source sensor's `state_class` (the integral series of ADR-027,
+which carry a `sum`, are the exception):
 
 | Source state class | Field read | Written as |
 | -- | -- | -- |
-| `TOTAL_INCREASING` | `change` | `mean=val`, `state=val` |
+| `TOTAL_INCREASING` | `change` (ADR-012) | `mean=val`, `state=val` |
 | `TOTAL` | `mean` | `mean=val`, `state=val` |
 | `MEASUREMENT` | `mean` | `mean=val`, `state=val` |
 
@@ -60,7 +87,7 @@ manage counter resets itself across recalculation runs, which provides no
 benefit here (see the `has_sum=False` rationale below).
 
 Importantly, this is **not** a per-source-state_class branch in code – there is
-no logic anywhere in `history.py` that inspects `state_class` to decide what to
+no logic in the history code that inspects `state_class` to decide what to
 write. The `StatisticMetaData` registered for every `effy_*` statistic is
 unconditionally:
 
@@ -86,6 +113,19 @@ output, but this falls out naturally from always writing
 `has_mean=True`/`has_sum=False` for every sensor — it is not a conditional code
 path that treats `TOTAL_INCREASING` differently from `TOTAL`/`MEASUREMENT`
 sources.
+
+#### `state`
+
+Frontend cards that read statistics directly — `apexcharts-card` with a
+`statistics`/`data_generator` series — use `state`, not `mean`, and draw a gap
+where it is `null`. `state` is not a running total (that is `sum`): it only
+needs a value for the timestamp.
+
+- **Short-term (5-minute):** `state == mean` — there is exactly one effective
+  reading per slot.
+- **Long-term (hourly):** `state` is the chronologically **last** 5-minute value
+  within the hour, `mean` the **average** of the hour's values, as HA's own
+  compiler distinguishes "state at end of period" from "mean over period".
 
 #### Why `async_add_external_statistics` could not be used
 
@@ -216,7 +256,7 @@ Assistant's documented, versioned API surface**:
   `homeassistant.components.recorder.statistics.async_import_statistics`)
   deliberately restrict callers to `table=Statistics` and validate the `source`
   field, specifically to prevent integrations from writing directly into
-  `statistics_short_term`. Effy's history module intentionally bypasses that
+  `statistics_short_term`. Effy's history code intentionally bypasses that
   restriction because no other path satisfies the 5-minute requirement.
 - This was verified to actually work — including the overwrite case and a full
   read-back via the public `statistics_during_period` API — using a real
@@ -244,8 +284,8 @@ See ADR-004 for the overwrite mechanics in more detail.
 
 ## Consequences
 
-- **Pro:** Counter-reset handling is delegated to HA's own statistics engine (on
-  the read side via `change`).
+- **Pro:** Where `change` is read, counter-reset handling is delegated to HA's
+  own statistics engine.
 - **Pro:** A single `statistics_during_period` call is simpler and has lower
   overhead than per-state-class calls.
 - **Pro:** The write path is fully uniform – one
@@ -262,147 +302,5 @@ See ADR-004 for the overwrite mechanics in more detail.
   `Statistics` models keeping their current shape — neither is a documented,
   versioned contract. A future HA core release could break this without warning;
   this is accepted as the only way to satisfy the 5-minute requirement, and is
-  clearly flagged in `history.py`'s module docstring for whoever maintains this
-  integration through a future HA core upgrade.
-
----
-
-## Amendment – 2026-07-01: Symmetry with the live path
-
-ADR-007 introduced slot-aligned delta computation for `TOTAL_INCREASING` sensors
-in the live coordinator. The two paths are now symmetric:
-
-| Path | Mechanism | Window |
-| -- | -- | -- |
-| History (`history.py`) | `statistics_during_period` → `change` field | 5-minute slot from recorder |
-| Live (`coordinator.py`) | `_slot_anchor` difference | 5-minute wall-clock slot (`_slot_start`) |
-
-Both clamp negative deltas to 0 (counter resets). The slot alignment function
-`_slot_start` uses the same truncation as HA's own recorder, so live and history
-slots are identical in boundary position.
-
-A seamless transition occurs when a slot closes: the history path writes the
-authoritative `change` value via `async_import_statistics` (ADR-004), which
-overwrites whatever the live coordinator had accumulated.
-
----
-
-## Amendment – 2026-07-02: Filling `state` for frontend statistics cards
-
-This ADR originally omitted `state` on the grounds that it "represents the live
-cumulative sensor reading at the end of the interval, which is not available
-during history recalculation" — conflating `state` with `sum`. In practice,
-`state` on a `StatisticData` row is simply "the raw value associated with this
-row"; it does not require a cumulative running total, only *a* value for that
-timestamp, which Effy already has: the same per-slot effective value used for
-`mean`.
-
-The omission surfaced as a real problem: frontend cards that read statistics
-directly — `apexcharts-card` in particular, when configured with a
-`statistics`/`data_generator` series — use the `state` field rather than `mean`,
-and render a gap for any row where `state` is `null`. Since Effy's recalculation
-left `state` unset on every row it wrote, graphs built on `effy_*` statistics
-had visible gaps even though `mean` was fully populated and correct.
-
-**Fix:** both short-term and long-term rows now include `state`:
-
-- **Short-term (5-minute):** `state == mean` — there is exactly one effective
-  reading per 5-minute slot, so "the value at this timestamp" and "the mean of
-  this interval" are the same number.
-- **Long-term (hourly):** `state` is the chronologically **last** 5-minute
-  effective value within that hour, while `mean` remains the **average** of all
-  5-minute values in that hour — the two fields intentionally diverge here,
-  matching how HA's own compiler distinguishes "state at end of period" from
-  "mean over period" for regular (non-externally-imported) statistics.
-
-`has_sum`/`sum` remain unchanged (`False`/omitted) — this amendment only
-concerns `state`, not the sum-statistic question addressed in the original
-decision above.
-
----
-
-## Amendment – 2026-07-07: read units from statistics metadata, not the live entity
-
-**Context:** investigating a report of BMS (battery) `effy_*` effective values
-reading consistently 0 despite non-zero raw input data.
-
-`_fetch_statistics` calls `statistics_during_period(..., units=None, ...)`. Per
-HA's own developer documentation, `units=None` means *no* conversion is applied
-— the returned `change`/`mean` values are in whatever unit is recorded in
-`statistics_meta` for that statistic_id. HA documents that "for certain device
-classes, the unit of the statistics is normalized" — i.e.
-`statistics_meta.unit_of_measurement` is **not guaranteed to equal** the live
-entity's current `unit_of_measurement` (`_get_unit`, which reads
-`hass.states.get(entity_id).attributes`). These are two independent sources of
-truth that can diverge (e.g. after a unit change in the source integration, or
-HA-side normalization for the entity's device class), and
-`async_recalculate_history` was using the live-entity unit to interpret values
-that actually came from — and are only guaranteed correct in — the
-statistics-metadata unit.
-
-If the two units differ, feeding `to_power_equivalent` the wrong one compounds
-with its own kWh→kW (or Wh→W) scaling, throwing off every downstream conversion
-by an extra, unintended factor on top of the correct one — this was the concrete
-mechanism suspected, and the closest match found, for a "divide by 1,000,000
-instead of 1,000" style symptom.
-
-**Fix:** a new `_get_statistics_units` helper fetches each entity's unit
-directly from `get_metadata` (`homeassistant.components.recorder.statistics`) —
-the same source `statistics_during_period` itself draws from — and
-`async_recalculate_history` now prefers that unit over the live entity's,
-logging a `WARNING` (entity id, both units) whenever they differ so a mismatch
-is visible in the log rather than silently producing wrong numbers. Falls back
-to the live-entity unit if metadata is unavailable or the API shape has changed
-(defensive, matching the existing `StatisticMeanType` version-compat approach in
-this ADR).
-
-**Caveat:** this was derived from HA's documented behaviour and known issues
-around statistics unit normalization, not verified against a running HA instance
-with real BMS sensor data (no test harness for `history.py` exists in this repo
-— see ADR-000 §6 acknowledgment that some of this module is necessarily tested
-against real HA logs rather than pure unit tests). The new `WARNING` log is the
-way to confirm on a real installation whether this was actually the mechanism at
-play.
-
----
-
-## Amendment – 2026-07-07: `effy_*` effective values for energy sensors were mislabeled, not mis-scaled
-
-**Context:** same investigation as the amendment above. A second, distinct issue
-was found by tracing the actual unit used to convert an *effective*
-(post-loss-distribution) value back out of `distribute_loss`'s internal Watts
-representation.
-
-For an energy-family (Wh/kWh) source, `to_power_equivalent` converts the raw
-energy delta to a W-equivalent power reading *before* it ever reaches
-`distribute_loss` (ADR-008) — `distribute_loss` and `effective_values_w` always
-deal in Watts, never in Wh/kWh, regardless of the source's own state class. Both
-the live path (`sensor.py`'s `EffySensor._on_distribution`) and the history
-write path (`per_sensor[...]["unit"]` in `async_recalculate_history`) were
-nonetheless labeling — and, for the live path, converting via
-`effective_in_original_unit` — the resulting value using the *source's own raw*
-Wh/kWh unit, not the W/kW unit it was actually computed in. `_from_w`
-(`calculation.py`) only strips a kilo- prefix (÷1000 for "kW"/"kWh", treated
-identically); it has no notion of "per hour", so it cannot turn a Watts figure
-into a genuine Wh/kWh one — this was a category error (power reported/labeled as
-energy), not a magnitude error: the *number* written for a kWh source was
-numerically identical either way (since `_from_w` treats "kWh" exactly like
-"kW"), only the unit label was wrong. For a Wh source it was fully invisible
-numerically ("Wh" and "W" both pass through `_from_w` unchanged).
-
-**Fix:** a new `effective_unit_for(unit)` helper in `sensor_utils.py` (`Wh`→`W`,
-`kWh`→`kW`, `W`/`kW` unchanged) — extracted from `to_power_equivalent`'s
-existing unit-remapping so both call sites can reuse the identical mapping.
-`sensor.py`'s live path now declares `native_unit_of_measurement` and calls
-`effective_in_original_unit` using `effective_unit_for(raw_unit)` instead of the
-raw unit. The history write path uses `effective_unit_for(units[eid])` for
-`per_sensor[...]["unit"]` instead of `units[eid]` directly.
-
-**Note:** confirmed as a real mislabeling bug via code tracing and new
-regression tests (`tests/test_sensor_utils.py`), but — being a label-only issue
-for the numbers already in the system — it does **not** by itself explain a
-value reading exactly 0. The two other candidates considered for that: the
-statistics-unit-mismatch amendment above (which *can* affect magnitude), and
-ADR-001's waterfall model legitimately assigning an effective value of 0 to an
-input smaller than total system loss for a given slot, which is expected
-behaviour, not a bug.
+  clearly flagged in the `history` package's docstring for whoever maintains
+  this integration through a future HA core upgrade.

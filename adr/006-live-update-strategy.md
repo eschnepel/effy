@@ -1,10 +1,10 @@
 # ADR-006 – Live Sensor Update Strategy
 
-**Date:** 2026-06-30 **Status:** Accepted
+**Date:** 2026-06-30 **Status:** Accepted; the live path it describes is
+disabled (`disabled/coordinator_live.py`) **Last updated:** 2026-12-25
 
-**See also:** ADR-010 (2026-07-07) adds a second, independent slot-aligned
-recalculation timer alongside the debounce timer described in this ADR's Option
-C — the *Flow* below should be read together with that amendment.
+**See also:** ADR-010 adds a second, independent slot-aligned recalculation
+timer beside the debounce timer of Option C.
 
 ---
 
@@ -59,10 +59,10 @@ if not self._refresh_pending:
 ### Option C – Shared coordinator with debouncing *(current implementation)*-
 
 A single `EffyCoordinator` (one per config entry) registers all listeners and
-holds the current cached state of every watched sensor. Each state-change event
-updates the cache. Recalculation is scheduled with debouncing (Option B logic)
-at the coordinator level. All `EffySensor` instances subscribe to the
-coordinator result.
+keeps one `LiveReading` accumulator per watched sensor (see *Coordinator
+cache*). Each state-change event updates the accumulator. Recalculation is
+scheduled with debouncing (Option B logic) at the coordinator level. All
+`EffySensor` instances subscribe to the coordinator result.
 
 ```
 state_change → coordinator updates cache → debounce timer → one recalculation
@@ -97,7 +97,7 @@ state-change event it re-reads all states, recomputes, and only calls
 ## Decision
 
 **Option C is implemented.** A single `EffyCoordinator` per config entry owns
-O(M+K) listeners (inputs + outputs), caches the latest reading per entity,
+O(M+K) listeners (inputs + outputs), accumulates a `LiveReading` per entity,
 debounces with a 0.3 s timer (`DEBOUNCE_SECONDS`), runs one `distribute_loss`
 call per burst, and pushes results to all N subscriber sensors via registered
 callbacks.
@@ -107,37 +107,21 @@ coordinator design. Option D is not worth implementing independently.
 
 ---
 
-## Consequences
+## Coordinator cache
 
-- **Pro:** Current implementation is minimal and correct.
-- **Pro:** Clear upgrade path to Option C documented here.
-- **Con:** Burst recalculations are wasteful in multi-sensor poll scenarios, but
-  invisible to users at residential scale.
-- **Neutral:** On HA restart, all states are replayed, triggering an initial
-  recalculation per sensor – correct behaviour for first-load initialisation.
-
----
-
-## Amendment – 2026-07-01: LiveReading accumulator replaces the raw-value cache
-
-The original ADR described the coordinator cache as
-`dict[str, SensorReading | None]` holding the latest raw state value per entity.
-This has been replaced by a `dict[str, LiveReading]` accumulator cache. See
-ADR-007 for the full algorithm; the coordinator-level consequences are
-summarised here.
-
-### Why the raw-value cache was insufficient
+The cache is a `dict[str, LiveReading]` of accumulators; ADR-007 has the full
+algorithm. Caching only the latest raw value per entity is not enough:
 
 1. **Energy sensors (TOTAL_INCREASING / TOTAL-as-energy):** passing the absolute
-   counter total to `distribute_loss` produced numerically meaningless results
+   counter total to `distribute_loss` gives numerically meaningless results
    (effective value ≈ lifetime total).
-1. **No Wh→W conversion:** even after reducing to a slot delta, Wh and W values
-   were fed to `distribute_loss` without normalisation, producing systematically
-   wrong loss shares (ADR-008).
-1. **No time-weighted averaging for power sensors:** the last raw value before a
-   recalculation was used, ignoring all intermediate events.
+1. **Wh→W conversion:** even as a slot delta, Wh must be converted before it
+   meets W values in `distribute_loss`, or loss shares are systematically wrong
+   (ADR-008).
+1. **Time-weighted averaging for power sensors:** the last raw value before a
+   recalculation would ignore all intermediate events.
 
-### `LiveReading` cache structure
+### `LiveReading`
 
 Each watched entity has one `LiveReading` instance, mutated in-place on every
 event. Two families exist (see ADR-007 and ADR-008):
@@ -156,7 +140,7 @@ else:
     live.update_energy(value, event_ts)
 ```
 
-No separate `_slot_anchor` dict or `_delta_reading` method exists.
+There is no separate `_slot_anchor` dict or `_delta_reading` method.
 
 ### `_do_refresh` cache reset
 
@@ -169,22 +153,14 @@ accumulators forward:
 The next window begins exactly at the end of the previous one — no gap, no
 overlap.
 
-**Amendment – 2026-07-03:** `_reset_all_cache` resets *every* watched entity on
-*every* debounce cycle, not just the entity(ies) that changed during the burst
-which triggered that cycle. An earlier version of this reset zeroed `avg` for
-POWER-family sensors. Since a single sensor's state change is enough to trigger
-`_do_refresh` (ADR-006 Option C), any sensor that did not happen to emit an
-event within that particular 0.3 s debounce window — i.e. most sensors, most
-cycles, when update intervals are staggered — had its `avg` wiped to 0 before
-its own next event arrived. This made live effective values read as ~0 W the
-large majority of the time, even though the underlying sensors held valid
-non-zero readings. `avg` is now carried forward across the reset (mirroring the
-ENERGY family's `raw_start = raw_last` carry-forward) so that a sensor's last
-known average is used as the best estimate until it next reports a change. This
-is safe: `update_power` always fully re-seeds `avg` on the first real event of a
-new window regardless of the carried-forward value (`old_elapsed` is 0 right
-after a reset), so the carry-forward only takes effect when no new event arrives
-before the next recalculation.
+`_reset_all_cache` resets *every* watched entity on *every* debounce cycle, not
+just those that changed during the burst which triggered the cycle. This is why
+`avg` must be carried forward: zeroing it wipes every power sensor that did not
+emit an event within that 0.3 s window — most sensors, most cycles, when update
+intervals are staggered — and makes live effective values read ~0 W most of the
+time. Carrying it is safe: `update_power` fully re-seeds `avg` on the first real
+event of a new window (`old_elapsed` is 0 right after a reset), so the carried
+value only counts when no new event arrives before the next recalculation.
 
 ### `force_refresh` semantics
 
@@ -200,3 +176,14 @@ state attributes (unit, state_class) but does *not* seed any values. The first
 real `_on_state_change` event seeds the accumulator. Until then
 `to_sensor_reading` returns `None` and the entity is excluded from the
 distribution — the correct conservative behaviour at startup.
+
+---
+
+## Consequences
+
+- **Pro:** Current implementation is minimal and correct.
+- **Pro:** Clear upgrade path to Option C documented here.
+- **Con:** Burst recalculations are wasteful in multi-sensor poll scenarios, but
+  invisible to users at residential scale.
+- **Neutral:** On HA restart, all states are replayed, triggering an initial
+  recalculation per sensor – correct behaviour for first-load initialisation.
