@@ -52,20 +52,22 @@ def _coordinator(pv: list[str] | None = None, *, switch: bool = False) -> EffyCo
     entry = _FakeEntry([PV_A, PV_B] if pv is None else pv, ["sensor.export"])
     entry.options["pv_noise_deduction"] = switch
     coord = EffyCoordinator(_FakeHass(), entry)
-    coord._probe_interval = timedelta(milliseconds=1)
+    coord.trigger.probe_interval = timedelta(milliseconds=1)
     _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
     return coord
 
 
 async def _job(coord: EffyCoordinator, now: datetime = NOW, slot: datetime | None = None) -> None:
-    coord._now = lambda: now  # type: ignore[method-assign]
+    coord.clock = lambda: now
     await coord._async_recalculate_recent_and_report(slot)
 
 
 class TestTheSlotJob:
     async def test_it_is_called_with_the_options_the_levels_and_the_lock_held(self) -> None:
         coord = _coordinator()
-        coord._noise = _calc_mod.NoiseLearned(levels=LEVELS, discovered=NOW.date(), complete=True)
+        coord.noise.preset(
+            _calc_mod.NoiseLearned(levels=LEVELS, discovered=NOW.date(), complete=True)
+        )
         await _job(coord)
         [(options, levels, now, lock_held)] = _noise_deducted_calls
         assert (options, levels, now, lock_held) == (coord._entry.options, LEVELS, NOW, True)
@@ -180,7 +182,9 @@ class TestTheHourRewrite:
 
 def _held(coord: EffyCoordinator, *, complete: bool = True, on: datetime = NOW) -> None:
     """The levels are kept and today's discovery is made: the daily refit is not due."""
-    coord._noise = _calc_mod.NoiseLearned(levels=LEVELS, discovered=on.date(), complete=complete)
+    coord.noise.preset(
+        _calc_mod.NoiseLearned(levels=LEVELS, discovered=on.date(), complete=complete)
+    )
 
 
 class TestThePastSeries:
@@ -225,7 +229,7 @@ class TestThePastSeries:
 
     async def test_with_the_switch_on_the_levels_are_frozen_and_nothing_is_forced(self) -> None:
         coord = _coordinator(switch=True)
-        coord._noise = _calc_mod.NoiseLearned(levels=LEVELS, discovered=None, complete=False)
+        coord.noise.preset(_calc_mod.NoiseLearned(levels=LEVELS, discovered=None, complete=False))
         _noise_return[0] = ({}, False)
         await _job(coord)
         await _job(coord, NOW + timedelta(days=1))

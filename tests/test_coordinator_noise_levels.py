@@ -61,7 +61,7 @@ def _stored(coord: EffyCoordinator) -> Any:
 
 async def _job(coord: EffyCoordinator, now: datetime = NOW) -> None:
     async with coord._recorder_job_lock():
-        await coord._async_update_noise_levels(now)
+        await coord.noise.update_levels(now)
 
 
 class TestDailyRefit:
@@ -77,9 +77,11 @@ class TestDailyRefit:
 
     async def test_the_cached_burst_slots_of_the_standby_machine_are_handed_on(self) -> None:
         coord = _coordinator()
-        coord._bms_input_ids = ["sensor.discharge"]
+        coord.roles.bms_input_ids = ["sensor.discharge"]
         burst = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
-        coord._standby_state = _calc_mod.DrainState(estimate=12.5, bursts=((burst, burst),))
+        coord.estimates.preset(
+            standby=_calc_mod.DrainState(estimate=12.5, bursts=((burst, burst),))
+        )
         await _job(coord)
         assert _noise_calls[0][2] == frozenset({burst})
 
@@ -283,10 +285,10 @@ class TestTheMachinesAreGivenTheLevels:
 
     async def _run(self, coord: EffyCoordinator) -> None:
         async with coord._recorder_job_lock():
-            await coord._async_update_standby(NOW)
-            await coord._async_update_efficiency(NOW)
-            await coord._async_rebuild_standby()
-            await coord._async_rebuild_efficiency()
+            await coord.estimates.update_standby(NOW)
+            await coord.estimates.update_efficiency(NOW)
+            await coord.estimates.rebuild_standby()
+            await coord.estimates.rebuild_efficiency()
 
     async def test_the_feeds_and_the_rebuilds_pass_the_kept_levels(self) -> None:
         coord = self._machines({KEY: STORED})
@@ -347,9 +349,11 @@ class TestTheButtonRelearnsTheLevels:
 
     async def test_the_button_learns_with_the_cached_burst_slots(self) -> None:
         coord = _coordinator({KEY: STORED})
-        coord._bms_input_ids = ["sensor.discharge"]
+        coord.roles.bms_input_ids = ["sensor.discharge"]
         burst = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
-        coord._standby_state = _calc_mod.DrainState(estimate=12.5, bursts=((burst, burst),))
+        coord.estimates.preset(
+            standby=_calc_mod.DrainState(estimate=12.5, bursts=((burst, burst),))
+        )
         await coord.async_recalculate_history_and_report()
         assert _noise_calls[0][2] == frozenset({burst})
 

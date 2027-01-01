@@ -988,12 +988,12 @@ class _SlotCoordinatorBase:
     def _coordinator(self) -> EffyCoordinator:
         _reset_slot_job_fakes()
         coord = EffyCoordinator(_FakeHass(), _FakeEntry(["sensor.pv"], ["sensor.grid_export"]))
-        coord._probe_interval = timedelta(milliseconds=1)
+        coord.trigger.probe_interval = timedelta(milliseconds=1)
         return coord
 
     @staticmethod
     async def _drain(coord: EffyCoordinator) -> None:
-        task = getattr(coord, "_slot_job_task", None)
+        task = coord.trigger._slot_job_task
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
         else:  # no slot job (pre-change code): just let the scheduled work run
@@ -1022,7 +1022,7 @@ class _BatteryBase(_SlotCoordinatorBase):
         entry.options["soc_sensor"] = "sensor.soc"
         entry.options.update(options)
         coord = EffyCoordinator(_FakeHass(), entry)
-        coord._probe_interval = timedelta(milliseconds=1)
+        coord.trigger.probe_interval = timedelta(milliseconds=1)
         coord.restore_standby(None)
         if restored:
             coord.restore_battery(None)
@@ -1032,6 +1032,6 @@ class _BatteryBase(_SlotCoordinatorBase):
         return coord
 
     async def _job(self, coord: EffyCoordinator, at: datetime) -> None:
-        coord._now = lambda: at  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: at
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)

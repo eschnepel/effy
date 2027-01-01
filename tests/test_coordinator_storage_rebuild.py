@@ -58,8 +58,8 @@ class TestTheCoordinatorOwnsOneStorage(_SlotCoordinatorBase):
             {"sensor.effy_x"},
             {"sensor.effy_x": (1.0, "kW")},
         )
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         names = [name for name, _ in _storage_seen]
         for expected in (
@@ -84,8 +84,8 @@ class TestTheCoordinatorOwnsOneStorage(_SlotCoordinatorBase):
     @pytest.mark.asyncio
     async def test_the_slot_job_does_not_clear_it(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert "clear" not in _storage_events
 
@@ -194,14 +194,14 @@ class TestTheDebugExportOfTheButton(_BatteryBase):
         coord._hass.config.directory = str(tmp_path)
         # the button relearns the levels before the run: what the file holds is what it learned
         _noise_return[0] = ({"sensor.pv": _calc_mod.NoiseLevels(gate=5.0, offset=2.0)}, True)
-        assert coord._standby_state is not None
-        coord._standby_state = replace(coord._standby_state, estimate=3.5)
+        assert coord.estimates._standby_state is not None
+        coord.estimates.preset(standby=replace(coord.estimates._standby_state, estimate=3.5))
         await coord.async_recalculate_history_and_report()
         [path] = (tmp_path / "effy_debug").glob("effy-export-*.json")
         inputs = debug_export.loads(path.read_bytes())["inputs"]
         # the held estimate, not the 7.0 the rebuild then left
         assert inputs["standby_reference"] == 3.5 == _rebuild_standby_references[-1]
-        assert inputs["noise_levels"] == _calc_mod.noise_learned_to_data(coord._noise)
+        assert inputs["noise_levels"] == _calc_mod.noise_learned_to_data(coord.noise.learned)
         assert inputs["noise_levels"]["levels"]["sensor.pv"]["gate"] == 5.0
 
     @pytest.mark.asyncio
@@ -236,14 +236,14 @@ class TestTheDebugExportOfTheButton(_BatteryBase):
                 await release.wait()
 
         _job_hook[0] = hook
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await started.wait()
         press = asyncio.ensure_future(coord.async_recalculate_history_and_report())
         await asyncio.sleep(0.01)
         assert order == ["recent"] and "clear" not in _storage_events  # waiting, nothing cleared
         release.set()
-        await asyncio.gather(press, coord._slot_job_task)  # type: ignore[arg-type]
+        await asyncio.gather(press, coord.trigger._slot_job_task)  # type: ignore[arg-type]
         assert order == ["recent", "history"]
         assert _storage_events.index("clear") < _storage_events.index("history")
         assert len(_export_outcomes) == 1
@@ -315,7 +315,7 @@ class TestRecoveryOfLostEstimates(_BatteryBase):
         coord.subscribe_efficiency(lambda _s: told.append("efficiency"))
         coord.subscribe_battery(lambda _s: told.append("battery"))
         _recorded_means[0] = dict(self._MEANS)
-        await coord._async_recover_estimates(_ts(9, 0))
+        await coord.estimates.recover(_ts(9, 0))
         assert coord.standby_state is not None and coord.standby_state.estimate == 1.7
         assert coord.efficiency_state is not None
         assert coord.efficiency_state.charge.value == pytest.approx(0.93)
@@ -326,17 +326,17 @@ class TestRecoveryOfLostEstimates(_BatteryBase):
     @pytest.mark.asyncio
     async def test_an_estimate_that_is_there_is_never_replaced(self) -> None:
         coord = self._battery_coordinator()
-        coord._standby_state = _calc_mod.DrainState(estimate=5.0, count=3)
+        coord.estimates.preset(standby=_calc_mod.DrainState(estimate=5.0, count=3))
         _recorded_means[0] = dict(self._MEANS)
-        await coord._async_recover_estimates(_ts(9, 0))
+        await coord.estimates.recover(_ts(9, 0))
         assert coord.standby_state is not None and coord.standby_state.estimate == 5.0
         assert coord.efficiency_state is not None and coord.efficiency_state.charge.value
 
     @pytest.mark.asyncio
     async def test_it_looks_once_and_again_after_the_history_button(self) -> None:
         coord = self._battery_coordinator()
-        await coord._async_recover_estimates(_ts(9, 0))
-        await coord._async_recover_estimates(_ts(9, 5))
+        await coord.estimates.recover(_ts(9, 0))
+        await coord.estimates.recover(_ts(9, 5))
         assert len(_recorded_means_calls) == 1  # the recorder had nothing: not asked every job
         _recorded_means[0] = dict(self._MEANS)
         _history_full_return_value[0] = (
@@ -353,13 +353,15 @@ class TestRecoveryOfLostEstimates(_BatteryBase):
     @pytest.mark.asyncio
     async def test_nothing_is_read_when_nothing_is_missing(self) -> None:
         coord = self._battery_coordinator()
-        coord._standby_state = _calc_mod.DrainState(estimate=5.0)
-        coord._efficiency_state = _calc_mod.RunState(
-            charge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
-            discharge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
+        coord.estimates.preset(standby=_calc_mod.DrainState(estimate=5.0))
+        coord.estimates.preset(
+            efficiency=_calc_mod.RunState(
+                charge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
+                discharge=_calc_mod.EffEstimate(ratio=_calc_mod.DecayedRatio(1.0, 1.0)),
+            )
         )
-        coord._battery_state = _calc_mod.BatteryState()
-        await coord._async_recover_estimates(_ts(9, 0))
+        coord.estimates.preset(battery=_calc_mod.BatteryState())
+        await coord.estimates.recover(_ts(9, 0))
         assert _recorded_means_calls == []
 
     @pytest.mark.asyncio
@@ -369,8 +371,8 @@ class TestRecoveryOfLostEstimates(_BatteryBase):
         coord = self._battery_coordinator()
         _recorded_means_raise_next[0] = True
         with caplog.at_level(logging.ERROR):
-            await coord._async_recover_estimates(_ts(9, 0))
+            await coord.estimates.recover(_ts(9, 0))
         assert "reading the last recorded estimates failed" in caplog.text
         _recorded_means[0] = dict(self._MEANS)
-        await coord._async_recover_estimates(_ts(9, 5))
+        await coord.estimates.recover(_ts(9, 5))
         assert coord.standby_state is not None and coord.standby_state.estimate == 1.7

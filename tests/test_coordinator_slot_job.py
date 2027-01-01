@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from collections.abc import Callable
 from typing import Any
 import pytest
+from tests.harness.loader import set_in_package
 from tests.harness.coordinator_slot import (
     EffyCoordinator,
     _FakeEntry,
@@ -43,7 +44,7 @@ class TestSlotJob(_SlotCoordinatorBase):
     async def test_probes_until_the_slot_is_readable_then_runs_the_body_once(self) -> None:
         coord = self._coordinator()
         _probe_results[:] = [False, False, True]
-        coord._on_recorder_statistics(None)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert len(_probe_calls) == 3
         assert len(_history_calls) == 1
@@ -52,26 +53,26 @@ class TestSlotJob(_SlotCoordinatorBase):
     async def test_runs_the_body_anyway_after_max_probes(self) -> None:
         coord = self._coordinator()
         _probe_results[:] = [False]
-        coord._on_recorder_statistics(None)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
-        assert len(_probe_calls) == 1 + coord._max_probes  # first read + retries
+        assert len(_probe_calls) == 1 + coord.trigger.max_probes  # first read + retries
         assert len(_history_calls) == 1  # a sensor that never delivers never blocks
 
     @pytest.mark.asyncio
     async def test_a_failing_probe_does_not_stop_the_body(self) -> None:
         coord = self._coordinator()
         _probe_raise_next[0] = True
-        coord._on_recorder_statistics(None)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert len(_history_calls) == 1
 
     @pytest.mark.asyncio
     async def test_duplicate_trigger_for_the_same_slot_runs_the_body_once(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(10, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
-        coord._on_recorder_statistics(None)  # duplicate event
-        coord._on_slot_timer(_ts(10, 0, 15))  # watchdog right after an event
+        coord.clock = lambda: _ts(10, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
+        coord.trigger._on_recorder_statistics(None)  # duplicate event
+        coord.trigger._on_slot_timer(_ts(10, 0, 15))  # watchdog right after an event
         await self._drain(coord)
         assert len(_history_calls) == 1
 
@@ -79,13 +80,13 @@ class TestSlotJob(_SlotCoordinatorBase):
     async def test_a_newer_event_ends_a_still_probing_job_without_its_body(self) -> None:
         coord = self._coordinator()
         _probe_results[:] = [False, False, False, False, False, False, True]
-        coord._probe_interval = timedelta(milliseconds=20)
-        coord._now = lambda: _ts(10, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
-        first = coord._slot_job_task
+        coord.trigger.probe_interval = timedelta(milliseconds=20)
+        coord.clock = lambda: _ts(10, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
+        first = coord.trigger._slot_job_task
         await asyncio.sleep(0.005)  # the first job is probing
-        coord._now = lambda: _ts(10, 5, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)  # the next slot arrived
+        coord.clock = lambda: _ts(10, 5, 10)
+        coord.trigger._on_recorder_statistics(None)  # the next slot arrived
         assert first is not None
         await asyncio.gather(first, return_exceptions=True)
         await self._drain(coord)
@@ -102,12 +103,12 @@ class TestSlotJob(_SlotCoordinatorBase):
             await release.wait()
 
         _job_hook[0] = hook
-        coord._now = lambda: _ts(10, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
-        first = coord._slot_job_task
+        coord.clock = lambda: _ts(10, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
+        first = coord.trigger._slot_job_task
         await started.wait()
-        coord._now = lambda: _ts(10, 5, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(10, 5, 10)
+        coord.trigger._on_recorder_statistics(None)
         release.set()
         assert first is not None
         await asyncio.gather(first, return_exceptions=True)
@@ -120,29 +121,29 @@ class TestWatchdog(_SlotCoordinatorBase):
     @pytest.mark.asyncio
     async def test_starts_a_job_when_none_was_ever_started(self) -> None:
         coord = self._coordinator()
-        coord._on_slot_timer(_ts(10, 0, 5))
+        coord.trigger._on_slot_timer(_ts(10, 0, 5))
         await self._drain(coord)
         assert len(_history_calls) == 1
 
     @pytest.mark.asyncio
     async def test_does_not_start_a_job_while_the_event_keeps_arriving(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(10, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(10, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
-        coord._on_slot_timer(_ts(10, 5, 5))  # 4 min 55 s after the job: < WATCHDOG
-        coord._on_slot_timer(_ts(10, 5, 5))
+        coord.trigger._on_slot_timer(_ts(10, 5, 5))  # 4 min 55 s after the job: < WATCHDOG
+        coord.trigger._on_slot_timer(_ts(10, 5, 5))
         await self._drain(coord)
         assert len(_history_calls) == 1
 
     @pytest.mark.asyncio
     async def test_starts_a_job_when_the_event_has_been_silent_for_the_watchdog(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(10, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(10, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
-        coord._now = lambda: _ts(10, 10, 5)  # type: ignore[method-assign]
-        coord._on_slot_timer(_ts(10, 10, 5))  # 9 min 55 s of silence
+        coord.clock = lambda: _ts(10, 10, 5)
+        coord.trigger._on_slot_timer(_ts(10, 10, 5))  # 9 min 55 s of silence
         await self._drain(coord)
         assert len(_history_calls) == 2
 
@@ -151,7 +152,7 @@ class TestWatchdog(_SlotCoordinatorBase):
         coord = self._coordinator()
         coord.async_setup()
         before = _coord_mod.async_call_later.call_count
-        coord._on_slot_timer(_ts(10, 0, 5))
+        coord.trigger._on_slot_timer(_ts(10, 0, 5))
         await self._drain(coord)
         assert _coord_mod.async_call_later.call_count == before + 1
 
@@ -170,7 +171,9 @@ class TestSimulatedRecorderCompileTiming(_SlotCoordinatorBase):
     @pytest.mark.asyncio
     async def test_body_runs_only_once_the_last_slot_is_readable(self) -> None:
         coord = self._coordinator()
-        coord._probe_interval = timedelta(milliseconds=4)  # 5 retries outlast the 10 ms commit
+        coord.trigger.probe_interval = timedelta(
+            milliseconds=4
+        )  # 5 retries outlast the 10 ms commit
         readable = {"slot": False}
         seen_at_body: list[bool] = []
 
@@ -183,7 +186,7 @@ class TestSimulatedRecorderCompileTiming(_SlotCoordinatorBase):
 
         _job_hook[0] = hook
         _history_stub.async_probe_last_slot_ready = probe  # type: ignore[attr-defined]
-        _coord_mod.async_probe_last_slot_ready = probe  # type: ignore[attr-defined]
+        set_in_package(_coord_mod, "async_probe_last_slot_ready", probe)
         try:
 
             async def recorder_commits_later() -> None:
@@ -191,12 +194,14 @@ class TestSimulatedRecorderCompileTiming(_SlotCoordinatorBase):
                 readable["slot"] = True
 
             commit = asyncio.ensure_future(recorder_commits_later())
-            coord._on_recorder_statistics(None)  # the event fires before the commit
+            coord.trigger._on_recorder_statistics(None)  # the event fires before the commit
             await self._drain(coord)
             await commit
         finally:
             _history_stub.async_probe_last_slot_ready = _fake_async_probe_last_slot_ready  # type: ignore[attr-defined]
-            _coord_mod.async_probe_last_slot_ready = _fake_async_probe_last_slot_ready  # type: ignore[attr-defined]
+            set_in_package(
+                _coord_mod, "async_probe_last_slot_ready", _fake_async_probe_last_slot_ready
+            )
         assert seen_at_body == [True]
 
     @pytest.mark.asyncio
@@ -204,7 +209,9 @@ class TestSimulatedRecorderCompileTiming(_SlotCoordinatorBase):
         """The pre-change timer at boundary + 5 s ran the body at once, while
         the slot was not yet compiled."""
         coord = self._coordinator()
-        coord._probe_interval = timedelta(milliseconds=4)  # 5 retries outlast the 10 ms commit
+        coord.trigger.probe_interval = timedelta(
+            milliseconds=4
+        )  # 5 retries outlast the 10 ms commit
         readable = {"slot": False}
         seen_at_body: list[bool] = []
 
@@ -215,7 +222,7 @@ class TestSimulatedRecorderCompileTiming(_SlotCoordinatorBase):
             seen_at_body.append(readable["slot"])
 
         _job_hook[0] = hook
-        _coord_mod.async_probe_last_slot_ready = probe  # type: ignore[attr-defined]
+        set_in_package(_coord_mod, "async_probe_last_slot_ready", probe)
         try:
 
             async def recorder_commits_later() -> None:
@@ -223,11 +230,13 @@ class TestSimulatedRecorderCompileTiming(_SlotCoordinatorBase):
                 readable["slot"] = True
 
             commit = asyncio.ensure_future(recorder_commits_later())
-            coord._on_slot_timer(_ts(10, 0, 5))
+            coord.trigger._on_slot_timer(_ts(10, 0, 5))
             await self._drain(coord)
             await commit
         finally:
-            _coord_mod.async_probe_last_slot_ready = _fake_async_probe_last_slot_ready  # type: ignore[attr-defined]
+            set_in_package(
+                _coord_mod, "async_probe_last_slot_ready", _fake_async_probe_last_slot_ready
+            )
         assert seen_at_body == [True]
 
 
@@ -319,41 +328,41 @@ class TestFirstJobWaitsForTheRecorder(_SlotCoordinatorBase):
         self,
     ) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(10, 0, 0)  # type: ignore[method-assign]
+        coord.clock = lambda: _ts(10, 0, 0)
         coord.async_setup()
-        coord._on_slot_timer(_ts(10, 0, 5))  # the first boundary timer after a restart
-        coord._on_slot_timer(_ts(10, 5, 5))  # 5 min 5 s: still < WATCHDOG
+        coord.trigger._on_slot_timer(_ts(10, 0, 5))  # the first boundary timer after a restart
+        coord.trigger._on_slot_timer(_ts(10, 5, 5))  # 5 min 5 s: still < WATCHDOG
         await self._drain(coord)
         assert _history_calls == [] and _probe_calls == []
 
     @pytest.mark.asyncio
     async def test_the_watchdog_starts_the_first_job_once_the_recorder_stayed_silent(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(10, 0, 0)  # type: ignore[method-assign]
+        coord.clock = lambda: _ts(10, 0, 0)
         coord.async_setup()
-        coord._on_slot_timer(_ts(10, 6, 5))  # 6 min 5 s after setup, no event ever
+        coord.trigger._on_slot_timer(_ts(10, 6, 5))  # 6 min 5 s after setup, no event ever
         await self._drain(coord)
         assert len(_history_calls) == 1
 
     @pytest.mark.asyncio
     async def test_the_first_recorder_event_starts_the_first_job_at_once(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(10, 0, 0)  # type: ignore[method-assign]
+        coord.clock = lambda: _ts(10, 0, 0)
         coord.async_setup()
-        coord._now = lambda: _ts(10, 5, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)  # the first compile event after startup
+        coord.clock = lambda: _ts(10, 5, 10)
+        coord.trigger._on_recorder_statistics(None)  # the first compile event after startup
         await self._drain(coord)
         assert len(_history_calls) == 1
 
     @pytest.mark.asyncio
     async def test_after_a_job_the_watchdog_counts_from_the_job_not_from_setup(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(10, 0, 0)  # type: ignore[method-assign]
+        coord.clock = lambda: _ts(10, 0, 0)
         coord.async_setup()
-        coord._now = lambda: _ts(10, 5, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(10, 5, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
-        coord._on_slot_timer(_ts(10, 10, 5))  # 4 min 55 s after the job: < WATCHDOG
+        coord.trigger._on_slot_timer(_ts(10, 10, 5))  # 4 min 55 s after the job: < WATCHDOG
         await self._drain(coord)
         assert len(_history_calls) == 1
 
@@ -379,8 +388,8 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
     @pytest.mark.asyncio
     async def test_rewrites_the_hour_when_the_last_completed_slot_starts_at_minute_55(self) -> None:
         coord = self._prepare()
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]  # slot 11:55 done
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)  # slot 11:55 done
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert len(_history_calls) == 1
         assert _hourly_calls == [(self.UNITS, _ts(11, 0), True)]  # hour 11:00, under the lock
@@ -390,8 +399,8 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
         """TASK-0046: the PV share of the hour is recomputed over the whole hour, which needs
         the formula's options (the stored 5-minute shares cannot give the weights back)."""
         coord = self._prepare()
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert _options_seen == [coord._entry.options]
 
@@ -400,11 +409,11 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
         """ADR-030 decision 8: the hour of the share follows the noise-deducted values too."""
         coord = self._prepare()
         coord._entry.options["pv_noise_deduction"] = True  # the levels are frozen: no refit
-        coord._noise = _calc_mod.NoiseLearned(
-            levels={"sensor.pv": _calc_mod.NoiseLevels(17.0, 12.0)}
+        coord.noise.preset(
+            _calc_mod.NoiseLearned(levels={"sensor.pv": _calc_mod.NoiseLevels(17.0, 12.0)})
         )
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert _noise_seen == [("recent", coord.noise_levels), ("hourly", coord.noise_levels)]
 
@@ -417,8 +426,8 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
             order.append(which)
 
         _job_hook[0] = hook
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert order == ["recent", "hourly"]
 
@@ -427,9 +436,9 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
         coord = self._prepare()
         for minute in (5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55):  # last completed != :55
             _hourly_calls.clear()
-            coord._slot_job_slot = None
-            coord._now = _clock_at(11, minute, 10)  # type: ignore[method-assign]
-            coord._on_recorder_statistics(None)
+            coord.trigger._slot_job_slot = None
+            coord.clock = _clock_at(11, minute, 10)
+            coord.trigger._on_recorder_statistics(None)
             await self._drain(coord)
             assert _hourly_calls == [], minute
 
@@ -439,25 +448,25 @@ class TestHourlyRewriteInTheSlotJob(_SlotCoordinatorBase):
     ) -> None:
         coord = self._prepare()
         _hourly_raise_next[0] = True
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
+        coord.clock = lambda: _ts(12, 0, 10)
         with caplog.at_level(logging.ERROR):
-            coord._on_recorder_statistics(None)
+            coord.trigger._on_recorder_statistics(None)
             await self._drain(coord)
-        task = coord._slot_job_task
+        task = coord.trigger._slot_job_task
         assert task is not None and task.done() and task.exception() is None
         assert len(_hourly_calls) == 1  # not retried
         assert any("hour" in r.getMessage().lower() for r in caplog.records)
         # the lock is free again and the next job runs normally
-        coord._now = lambda: _ts(12, 5, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 5, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert len(_history_calls) == 2
 
     @pytest.mark.asyncio
     async def test_nothing_touched_means_no_rewrite(self) -> None:
         coord = self._coordinator()  # the stub returns no touched entities
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert _hourly_calls == []
 
@@ -479,7 +488,7 @@ class TestClosingStep(_SlotCoordinatorBase):
             _FakeHass(),
             _FakeEntry(["sensor.pv"], ["sensor.grid_export"], ["sensor.bms_discharge"]),
         )
-        coord._probe_interval = timedelta(milliseconds=1)
+        coord.trigger.probe_interval = timedelta(milliseconds=1)
         coord.restore_standby(None)
         return coord
 
@@ -504,8 +513,8 @@ class TestClosingStep(_SlotCoordinatorBase):
             {"sensor.effy_x"},
             {"sensor.effy_x": (1.0, "W")},
         )
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]  # slot 11:55: hour ends
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)  # slot 11:55: hour ends
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert order == ["recent", "notify", "hourly", "standby", "closing"]
         assert coord.recalculated_from == _ts(11, 55)
@@ -516,8 +525,8 @@ class TestClosingStep(_SlotCoordinatorBase):
     ) -> None:
         coord = self._bms()
         coord._entry.options["charge_sensor"] = "sensor.charge"
-        coord._charge_id = "sensor.charge"
-        coord._grid_import_id = "sensor.bms_discharge"  # a complete pair: grid import + charge
+        coord.roles.charge_id = "sensor.charge"
+        coord.roles.grid_import_id = "sensor.bms_discharge"  # a complete pair: grid import + charge
         coord.restore_efficiency(None)
         order = self._record_order(coord)
         _history_return_value[0] = (
@@ -526,8 +535,8 @@ class TestClosingStep(_SlotCoordinatorBase):
             {"sensor.effy_x"},
             {"sensor.effy_x": (1.0, "W")},
         )
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert order == ["recent", "notify", "hourly", "standby", "efficiency", "closing"]
 
@@ -557,8 +566,8 @@ class TestClosingStep(_SlotCoordinatorBase):
             {"sensor.effy_x"},
             {"sensor.effy_x": (1.0, "W")},
         )
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert order == ["recent", "notify", "hourly", "standby", "closing"]
 
@@ -567,8 +576,8 @@ class TestClosingStep(_SlotCoordinatorBase):
         coord = self._bms()
         order = self._record_order(coord)
         _history_raise_next[0] = True
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert "closing" not in order
         assert coord.recalculated_from is None
@@ -578,8 +587,8 @@ class TestClosingStep(_SlotCoordinatorBase):
         coord = self._bms()
         order = self._record_order(coord)
         _history_return_value[0] = (0, None, set(), {})
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert "closing" not in order
         assert coord.recalculated_from is None
@@ -601,8 +610,8 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
     @pytest.mark.asyncio
     async def test_a_watchdog_job_works_thirty_seconds_in_the_past(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(12, 0, 5)  # type: ignore[method-assign]
-        coord._on_slot_timer(_ts(12, 0, 5))  # the timer fires 5 s after the boundary
+        coord.clock = lambda: _ts(12, 0, 5)
+        coord.trigger._on_slot_timer(_ts(12, 0, 5))  # the timer fires 5 s after the boundary
         await self._drain(coord)
         assert _probe_calls == [_ts(11, 59, 35)]
         assert [call[2] for call in _history_calls] == [_ts(11, 59, 35)]
@@ -618,8 +627,8 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
             {"sensor.effy_x"},
             {"sensor.effy_x": (1.0, "kW")},
         )
-        coord._now = lambda: _ts(12, 0, 5)  # type: ignore[method-assign]
-        coord._on_slot_timer(_ts(12, 0, 5))
+        coord.clock = lambda: _ts(12, 0, 5)
+        coord.trigger._on_slot_timer(_ts(12, 0, 5))
         await self._drain(coord)
         assert _hourly_calls == []  # the last compiled slot as of 11:59:35 is 11:50
 
@@ -634,8 +643,8 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
             {"sensor.effy_x"},
             {"sensor.effy_x": (1.0, "kW")},
         )
-        coord._now = lambda: _ts(12, 0, 35)  # type: ignore[method-assign]
-        coord._on_slot_timer(_ts(12, 0, 35))
+        coord.clock = lambda: _ts(12, 0, 35)
+        coord.trigger._on_slot_timer(_ts(12, 0, 35))
         await self._drain(coord)
         assert [call[1] for call in _hourly_calls] == [_ts(11, 0)]
         assert [call[2] for call in _history_calls] == [_ts(12, 0, 5)]
@@ -643,8 +652,8 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
     @pytest.mark.asyncio
     async def test_an_event_job_is_not_held_back(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: _ts(12, 0, 10)
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
         assert _probe_calls == [_ts(12, 0, 10)]
         assert [call[2] for call in _history_calls] == [_ts(12, 0, 10)]
@@ -653,12 +662,12 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
     async def test_an_event_job_that_waited_for_the_lock_serves_only_its_own_slot(self) -> None:
         """Its event proved slot 11:55 compiled; five minutes later 12:00 is not, maybe."""
         coord = self._coordinator()
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
+        coord.clock = lambda: _ts(12, 0, 10)
         async with coord._recorder_job_lock():
-            coord._on_recorder_statistics(None)
+            coord.trigger._on_recorder_statistics(None)
             for _ in range(5):
                 await asyncio.sleep(0)  # the job probes, then waits for the lock
-            coord._now = lambda: _ts(12, 5, 3)  # type: ignore[method-assign]
+            coord.clock = lambda: _ts(12, 5, 3)
         await self._drain(coord)
         # the slot at 12:00 is open for any ``now`` up to 12:04:59 and not yet compiled
         assert [call[2] for call in _history_calls] == [_ts(12, 4, 59)]
@@ -666,11 +675,11 @@ class TestAJobNeverWritesAheadOfTheRecorder(_SlotCoordinatorBase):
     @pytest.mark.asyncio
     async def test_an_event_job_that_waited_a_little_reads_current_data(self) -> None:
         coord = self._coordinator()
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
+        coord.clock = lambda: _ts(12, 0, 10)
         async with coord._recorder_job_lock():
-            coord._on_recorder_statistics(None)
+            coord.trigger._on_recorder_statistics(None)
             for _ in range(5):
                 await asyncio.sleep(0)
-            coord._now = lambda: _ts(12, 0, 40)  # type: ignore[method-assign]
+            coord.clock = lambda: _ts(12, 0, 40)
         await self._drain(coord)
         assert [call[2] for call in _history_calls] == [_ts(12, 0, 40)]

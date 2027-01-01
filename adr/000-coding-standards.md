@@ -116,6 +116,10 @@ foundation that ADR-001/002/005 build on.
 - `sensor/` is the sensor platform: `base` (the abstract `EffyEntity`, which
   every Effy sensor inherits), `series`, `integrals`, `estimates`,
   `diagnostics`, and `__init__` (setup, entity builders, registry cleanup).
+- `coordinator/` is `EffyCoordinator` (what the entities call, the recorder lock
+  and the order of the steps) and the collaborators it composes, each owning its
+  state: `publication`, `trigger`, `integrals`, `export`, `estimates`, `loss`,
+  `noise`. None imports the coordinator or touches another's private state.
 - `storage.py` is the `Storage` protocol and `cache.py` a `Storage` over another
   `Storage`; both are pure and sit at the layer of `calculation`.
 - `recorder_storage.py` is the only module that reads from the recorder

@@ -135,7 +135,7 @@ def _coordinator(
     if stored != "absent":
         entry.data = {SIGNATURE_KEY: stored, "other": "kept"}
     coord = EffyCoordinator(_FakeHass(), entry)
-    coord._now = lambda: NOW  # type: ignore[method-assign]
+    coord.clock = lambda: NOW
     _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
     return coord
 
@@ -171,7 +171,7 @@ def _sensors(
 
 
 def _state(coord: EffyCoordinator, entity_id: str) -> float | None:
-    integral = coord._delta_integrals.get(entity_id)
+    integral = coord.integrals._delta_integrals.get(entity_id)
     assert integral is not None
     return integral.state
 
@@ -234,18 +234,18 @@ class TestRestoreAndSkip:
     def test_the_series_is_skipped_until_one_of_its_sensors_has_a_base(self) -> None:
         coord = _coordinator([])
         _sensors(coord)
-        assert coord._delta_skip() == {SERIES}
+        assert coord.integrals.skip() == {SERIES}
         _sensors(coord, total=5.0)
-        assert coord._delta_skip() == frozenset()
+        assert coord.integrals.skip() == frozenset()
 
     def test_pv_inputs_and_the_series_are_skipped_independently(self) -> None:
         coord = _coordinator([PV_A])
         _sensors(coord, today=1.0)
-        assert coord._delta_skip() == {PV_A}  # the series has a base, the PV input has none
+        assert coord.integrals.skip() == {PV_A}  # the series has a base, the PV input has none
 
     def test_without_a_household_import_the_series_is_never_in_the_skip_set(self) -> None:
         coord = _coordinator([PV_A], household=False)
-        assert SERIES not in coord._delta_skip()
+        assert SERIES not in coord.integrals.skip()
 
 
 class TestBooking:
@@ -318,7 +318,7 @@ class TestMidnight:
         coord.async_setup()
         _fresh.assert_called_once()
         hass, callback, when = _fresh.call_args.args
-        assert hass is coord._hass and callback == coord._on_midnight
+        assert hass is coord._hass and callback == coord.integrals._on_midnight
         assert when == NEXT_MIDNIGHT.astimezone(UTC)
 
     def test_neither_a_pv_input_nor_a_household_import_schedules_nothing(self, _fresh: Any) -> None:
@@ -329,9 +329,9 @@ class TestMidnight:
         coord = _coordinator([])
         pushes = _sensors(coord, today=3.5, total=80.0)
         coord.async_setup()
-        coord._now = lambda: NEXT_MIDNIGHT.astimezone(UTC) + timedelta(milliseconds=40)  # type: ignore[method-assign]
-        coord._on_midnight(coord._now())
-        integral = coord._delta_integrals.get(TODAY)
+        coord.clock = lambda: NEXT_MIDNIGHT.astimezone(UTC) + timedelta(milliseconds=40)
+        coord.integrals._on_midnight(coord._now())
+        integral = coord.integrals._delta_integrals.get(TODAY)
         assert integral is not None
         assert (integral.state, integral.last_reset) == (0.0, NEXT_MIDNIGHT)
         assert pushes[TODAY] == [0.0]
@@ -341,25 +341,25 @@ class TestMidnight:
         coord = _coordinator([])
         pushes = _sensors(coord, total=80.0)
         coord.async_setup()
-        coord._on_midnight(coord._now())
+        coord.integrals._on_midnight(coord._now())
         assert _state(coord, TODAY) is None and TODAY not in pushes
 
     def test_the_timer_is_scheduled_again(self, _fresh: Any) -> None:
         coord = _coordinator([])
         _sensors(coord, today=1.0, total=1.0)
         coord.async_setup()
-        coord._now = lambda: NEXT_MIDNIGHT.astimezone(UTC)  # type: ignore[method-assign]
-        coord._on_midnight(coord._now())
+        coord.clock = lambda: NEXT_MIDNIGHT.astimezone(UTC)
+        coord.integrals._on_midnight(coord._now())
         assert _fresh.call_count == 2
         assert _fresh.call_args.args[2] == (NEXT_MIDNIGHT + timedelta(days=1)).astimezone(UTC)
 
     def test_shutdown_cancels_it(self) -> None:
         coord = _coordinator([])
         coord.async_setup()
-        unsub = coord._unsub_midnight
+        unsub = coord.integrals._unsub_midnight
         assert isinstance(unsub, _Unsub)
         coord.async_shutdown()
-        assert unsub.calls == 1 and coord._unsub_midnight is None
+        assert unsub.calls == 1 and coord.integrals._unsub_midnight is None
 
 
 class TestTheSteps:

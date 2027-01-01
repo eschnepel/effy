@@ -72,15 +72,15 @@ class TestEffyCoordinatorShell:
 
     def test_stores_input_and_output_ids(self) -> None:
         coord = self._coordinator()
-        assert coord._input_ids == ["sensor.pv"]
-        assert coord._output_ids == ["sensor.grid_export"]
+        assert coord.roles.input_ids == ["sensor.pv"]
+        assert coord.roles.output_ids == ["sensor.grid_export"]
 
     def test_exposes_the_two_input_roles_and_the_mixed_pool(self) -> None:
         entry = _FakeEntry(["sensor.pv_a", "sensor.pv_b"], ["sensor.out"], ["sensor.bms"])
         coord = EffyCoordinator(_FakeHass(), entry)
         assert coord.pv_input_ids == ["sensor.pv_a", "sensor.pv_b"]
         assert coord.bms_input_ids == ["sensor.bms"]
-        assert coord._input_ids == ["sensor.pv_a", "sensor.pv_b", "sensor.bms"]
+        assert coord.roles.input_ids == ["sensor.pv_a", "sensor.pv_b", "sensor.bms"]
         coord.pv_input_ids.append("sensor.other")  # a copy: the coordinator is unaffected
         assert coord.pv_input_ids == ["sensor.pv_a", "sensor.pv_b"]
 
@@ -96,8 +96,8 @@ class TestEffyCoordinatorShell:
         assert coord.charge_id == "sensor.charge"
         assert coord.grid_export_id == "sensor.export"
         assert coord.bms_input_ids == ["sensor.grid_in", "sensor.discharge"]
-        assert coord._output_ids == ["sensor.charge", "sensor.export"]
-        assert coord._input_ids == ["sensor.pv", "sensor.grid_in", "sensor.discharge"]
+        assert coord.roles.output_ids == ["sensor.charge", "sensor.export"]
+        assert coord.roles.input_ids == ["sensor.pv", "sensor.grid_in", "sensor.discharge"]
 
     def test_exposes_the_eps_sensor_and_it_is_the_last_input_only(self) -> None:
         entry = _FakeEntry(["sensor.pv"], ["sensor.charge"], ["sensor.grid_in"])
@@ -105,8 +105,8 @@ class TestEffyCoordinatorShell:
         entry.options["eps_sensor"] = "sensor.eps"
         coord = EffyCoordinator(_FakeHass(), entry)
         assert coord.eps_id == "sensor.eps"
-        assert coord._input_ids == ["sensor.pv", "sensor.grid_in", "sensor.eps"]
-        assert coord._output_ids == ["sensor.charge"]
+        assert coord.roles.input_ids == ["sensor.pv", "sensor.grid_in", "sensor.eps"]
+        assert coord.roles.output_ids == ["sensor.charge"]
         assert coord.bms_input_ids == ["sensor.grid_in"]  # no BMS input: the standby is unaffected
         assert coord.pv_input_ids == ["sensor.pv"]
 
@@ -119,8 +119,8 @@ class TestEffyCoordinatorShell:
         assert coord.additional_ids == ["sensor.house_grid", "sensor.house_power"]
         coord.additional_ids.append("sensor.x")
         assert coord.additional_ids == ["sensor.house_grid", "sensor.house_power"]
-        assert coord._input_ids == ["sensor.pv", "sensor.grid_in"]
-        assert coord._output_ids == ["sensor.charge"]
+        assert coord.roles.input_ids == ["sensor.pv", "sensor.grid_in"]
+        assert coord.roles.output_ids == ["sensor.charge"]
 
     def test_exposes_the_household_sensors_and_they_are_in_no_input_or_output_list(self) -> None:
         """ADR-029: a series each, no role in any formula. ``household_ids`` is a copy."""
@@ -136,8 +136,8 @@ class TestEffyCoordinatorShell:
         assert coord.household_ids == ["sensor.house_in", "sensor.house_out"]
         coord.household_ids.append("sensor.x")
         assert coord.household_ids == ["sensor.house_in", "sensor.house_out"]
-        assert coord._input_ids == ["sensor.pv", "sensor.grid_in"]
-        assert coord._output_ids == ["sensor.charge"]
+        assert coord.roles.input_ids == ["sensor.pv", "sensor.grid_in"]
+        assert coord.roles.output_ids == ["sensor.charge"]
         assert coord.additional_ids == []
 
     def test_a_household_export_without_an_import_is_no_household_sensor(self) -> None:
@@ -166,37 +166,39 @@ class TestEffyCoordinatorShell:
         coord = self._coordinator()
         calls: list[object] = []
         unsub = coord.subscribe("sensor.effy_pv", calls.append)
-        assert "sensor.effy_pv" in coord._subscribers
+        assert "sensor.effy_pv" in coord.publication._subscribers
         unsub()
-        assert "sensor.effy_pv" not in coord._subscribers
+        assert "sensor.effy_pv" not in coord.publication._subscribers
 
     def test_async_setup_schedules_slot_timer(self) -> None:
         coord = self._coordinator()
-        assert coord._unsub_slot_timer is None
+        assert coord.trigger._unsub_slot_timer is None
         coord.async_setup()
-        assert coord._unsub_slot_timer is not None
+        assert coord.trigger._unsub_slot_timer is not None
 
     def test_async_shutdown_cancels_slot_timer(self) -> None:
         coord = self._coordinator()
         coord.async_setup()
         cancelled: list[bool] = []
-        coord._unsub_slot_timer = lambda: cancelled.append(True)
+        coord.trigger._unsub_slot_timer = lambda: cancelled.append(True)
         coord.async_shutdown()
         assert cancelled == [True]
-        assert coord._unsub_slot_timer is None
+        assert coord.trigger._unsub_slot_timer is None
 
     def test_shutdown_without_a_setup_does_nothing(self) -> None:
         """Unloading an entry whose setup never ran (or failed) must not raise."""
         coord = self._coordinator()
         coord.async_shutdown()
-        assert coord._unsub_recorder_event is None and coord._unsub_slot_timer is None
-        assert coord._slot_job_task is None
+        assert (
+            coord.trigger._unsub_recorder_event is None and coord.trigger._unsub_slot_timer is None
+        )
+        assert coord.trigger._slot_job_task is None
 
     def test_a_second_shutdown_releases_nothing_twice(self) -> None:
         coord = self._coordinator()
         coord.async_setup()
         timer_calls: list[bool] = []
-        coord._unsub_slot_timer = lambda: timer_calls.append(True)
+        coord.trigger._unsub_slot_timer = lambda: timer_calls.append(True)
         coord.async_shutdown()
         coord.async_shutdown()
         assert timer_calls == [True]
@@ -207,9 +209,9 @@ class TestEffyCoordinatorShell:
             coord = self._coordinator()
             released: list[str] = []
             if held == "recorder_event":
-                coord._unsub_recorder_event = lambda: released.append("recorder_event")
+                coord.trigger._unsub_recorder_event = lambda: released.append("recorder_event")
             else:
-                coord._unsub_slot_timer = lambda: released.append("slot_timer")
+                coord.trigger._unsub_slot_timer = lambda: released.append("slot_timer")
             coord.async_shutdown()
             assert released == [held]
 
@@ -267,9 +269,9 @@ class TestEffyCoordinatorShell:
         coord = self._coordinator()
         coord.async_setup()
         call_count_before = _coord_mod.async_call_later.call_count
-        coord._on_slot_timer(None)  # the watchdog always reschedules itself
+        coord.trigger._on_slot_timer(None)  # the watchdog always reschedules itself
         await asyncio.sleep(0)  # let a scheduled task run
-        assert coord._unsub_slot_timer is not None
+        assert coord.trigger._unsub_slot_timer is not None
         assert _coord_mod.async_call_later.call_count == call_count_before + 1
 
     @pytest.mark.asyncio
@@ -283,7 +285,9 @@ class TestEffyCoordinatorShell:
         coord.async_setup()
 
         before = datetime.now(timezone.utc)
-        coord._on_recorder_statistics(None)  # the first job waits for the recorder (TASK-0007a)
+        coord.trigger._on_recorder_statistics(
+            None
+        )  # the first job waits for the recorder (TASK-0007a)
         await asyncio.sleep(0)  # let the scheduled task actually run
         after = datetime.now(timezone.utc)
 
@@ -302,7 +306,9 @@ class TestEffyCoordinatorShell:
         coord = self._coordinator()
         coord.async_setup()
 
-        coord._on_recorder_statistics(None)  # the first job waits for the recorder (TASK-0007a)
+        coord.trigger._on_recorder_statistics(
+            None
+        )  # the first job waits for the recorder (TASK-0007a)
         await asyncio.sleep(0)
 
         assert len(_history_calls) == 1
@@ -328,7 +334,9 @@ class TestEffyCoordinatorShell:
             received: list[datetime] = []
             coord.subscribe_recalculated_from(received.append)
 
-            coord._on_recorder_statistics(None)  # the first job waits for the recorder (TASK-0007a)
+            coord.trigger._on_recorder_statistics(
+                None
+            )  # the first job waits for the recorder (TASK-0007a)
             await asyncio.sleep(0)
 
             assert coord.recalculated_from == earliest
@@ -361,7 +369,9 @@ class TestEffyCoordinatorShell:
                 "sensor.effy_pv_roof_power", lambda v, u: untouched_pushes.append((v, u))
             )
 
-            coord._on_recorder_statistics(None)  # the first job waits for the recorder (TASK-0007a)
+            coord.trigger._on_recorder_statistics(
+                None
+            )  # the first job waits for the recorder (TASK-0007a)
             await asyncio.sleep(0)
 
             assert touched_pushes == [(123.456, "W")]
@@ -382,7 +392,9 @@ class TestEffyCoordinatorShell:
             pushes: list[tuple[float | None, str | None]] = []
             coord.subscribe_updates("sensor.effy_pv_roof", lambda v, u: pushes.append((v, u)))
 
-            coord._on_recorder_statistics(None)  # the first job waits for the recorder (TASK-0007a)
+            coord.trigger._on_recorder_statistics(
+                None
+            )  # the first job waits for the recorder (TASK-0007a)
             await asyncio.sleep(0)
 
             assert pushes == [(None, None)]
@@ -402,7 +414,9 @@ class TestEffyCoordinatorShell:
         coord.recalculated_from = _ts(9, 0, 0)  # pre-existing value
         coord.async_setup()
 
-        coord._on_recorder_statistics(None)  # the first job waits for the recorder (TASK-0007a)
+        coord.trigger._on_recorder_statistics(
+            None
+        )  # the first job waits for the recorder (TASK-0007a)
         await asyncio.sleep(0)
 
         assert coord.recalculated_from == _ts(9, 0, 0)  # unchanged
@@ -475,17 +489,17 @@ class TestRecorderEventSubscription(_SlotCoordinatorBase):
         coord.async_setup()
         bus = coord._hass.bus
         assert [e for e, _ in bus.listeners] == [_EVENT]
-        assert bus.listeners[0][1] == coord._on_recorder_statistics
+        assert bus.listeners[0][1] == coord.trigger._on_recorder_statistics
 
     def test_shutdown_unsubscribes_and_cancels_the_in_flight_job(self) -> None:
         async def run() -> None:
             coord = self._coordinator()
             _probe_results[:] = [False]  # the job keeps probing
-            coord._probe_interval = timedelta(seconds=30)
+            coord.trigger.probe_interval = timedelta(seconds=30)
             coord.async_setup()
-            coord._on_recorder_statistics(None)
+            coord.trigger._on_recorder_statistics(None)
             await asyncio.sleep(0)
-            task = coord._slot_job_task
+            task = coord.trigger._slot_job_task
             assert task is not None and not task.done()
             coord.async_shutdown()
             await asyncio.gather(task, return_exceptions=True)
@@ -499,9 +513,9 @@ class TestRecorderEventSubscription(_SlotCoordinatorBase):
         async def run() -> None:
             coord = self._coordinator()
             coord.async_setup()
-            result = coord._on_recorder_statistics(None)
+            result = coord.trigger._on_recorder_statistics(None)
             assert result is None  # not a coroutine
-            assert not asyncio.iscoroutinefunction(coord._on_recorder_statistics)
+            assert not asyncio.iscoroutinefunction(coord.trigger._on_recorder_statistics)
             assert _history_calls == [] and _probe_calls == []  # nothing ran inline
             await self._drain(coord)
             assert len(_history_calls) == 1

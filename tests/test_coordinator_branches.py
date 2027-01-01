@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from tests.harness.loader import patch_package
 from tests.harness.coordinator_slot import (
     EffyCoordinator,
     _coord_mod,
@@ -42,7 +43,7 @@ class _Base:
 def _coordinator() -> EffyCoordinator:
     _reset_slot_job_fakes()
     coord = EffyCoordinator(_FakeHass(), _FakeEntry([PV], ["sensor.export"]))
-    coord._now = lambda: MIDNIGHT  # type: ignore[method-assign]
+    coord.clock = lambda: MIDNIGHT
     return coord
 
 
@@ -91,7 +92,7 @@ class TestTheExportMeta:
     async def test_it_names_both_versions_when_home_assistant_can_be_asked(
         self, home_assistant: list[str]
     ) -> None:
-        meta = await _coordinator()._export_meta()
+        meta = await _coordinator().export._export_meta()
         assert meta["ha_version"] == "2026.11.0"
         assert meta["effy_version"] == "1.2.3"
         assert meta["time_zone"] == "Europe/Berlin"
@@ -106,7 +107,7 @@ class TestTheExportMeta:
             raise LookupError(domain)
 
         monkeypatch.setattr(sys.modules["homeassistant.loader"], "async_get_integration", missing)
-        meta = await _coordinator()._export_meta()
+        meta = await _coordinator().export._export_meta()
         assert meta["ha_version"] == "2026.11.0"
         assert meta["effy_version"] == "unknown"
 
@@ -141,13 +142,13 @@ class TestAFailingDebugExportDoesNotAffectTheRecalculation:
         def broken(*args: Any, **kwargs: Any) -> Any:
             raise OSError("disk full")
 
-        monkeypatch.setattr(_coord_mod, "export_to_file", broken)
+        patch_package(monkeypatch, _coord_mod, "export_to_file", broken)
         with caplog.at_level(logging.INFO, logger=_coord_mod.__name__):
             written = await coord.async_recalculate_history_and_report()
 
         assert written == 7
         assert coord.recalculated_from == RECALCULATED_FROM  # the closing step still ran
-        assert coord._pending_export is None
+        assert coord.export._pending_export is None
         assert not list(tmp_path.rglob("effy-export-*.json"))
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
@@ -167,14 +168,14 @@ class TestAFailingDebugExportDoesNotAffectTheRecalculation:
 
         coord = _coordinator()
         coord._hass.config.directory = str(tmp_path)
-        coord._pending_export = debug_export.ExportRecord()
+        coord.export._pending_export = debug_export.ExportRecord()
 
         def cancelled(*args: Any, **kwargs: Any) -> Any:
             raise asyncio.CancelledError
 
-        monkeypatch.setattr(_coord_mod, "export_to_file", cancelled)
+        patch_package(monkeypatch, _coord_mod, "export_to_file", cancelled)
         with caplog.at_level(logging.INFO, logger=_coord_mod.__name__):
             with pytest.raises(asyncio.CancelledError):
-                await coord._async_write_pending_export()
-        assert coord._pending_export is None
+                await coord.export.write()
+        assert coord.export._pending_export is None
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

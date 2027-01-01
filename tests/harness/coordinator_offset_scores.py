@@ -26,7 +26,7 @@ def _coordinator(
     )
     entry.options.update(options)
     coord = EffyCoordinator(_FakeHass(), entry)
-    coord._standby_state = STANDBY
-    coord._noise = _calc_mod.NoiseLearned(levels={PV: NoiseLevels(17.0, 12.0)})
+    coord.estimates.preset(standby=STANDBY)
+    coord.noise.preset(_calc_mod.NoiseLearned(levels={PV: NoiseLevels(17.0, 12.0)}))
     _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
     return coord

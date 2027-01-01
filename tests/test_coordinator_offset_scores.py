@@ -12,6 +12,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 import pytest
+from tests.harness.loader import patch_package
 from tests.harness.coordinator_slot import (
     EffyCoordinator,
     _calc_mod,
@@ -35,8 +36,8 @@ pytestmark = pytest.mark.usefixtures("fresh_slot_job")
 
 async def _score(coord: EffyCoordinator, now: datetime = NOW) -> None:
     async with coord._recorder_job_lock():
-        await coord._async_update_offset_scores(now)
-    await coord._async_score_offset_candidates()  # the search runs with the lock released
+        await coord.loss.update_offset_scores(now)
+    await coord.loss.score_offsets()  # the search runs with the lock released
 
 
 def _spy(monkeypatch: Any) -> list[tuple[Any, ...]]:
@@ -48,7 +49,7 @@ def _spy(monkeypatch: Any) -> list[tuple[Any, ...]]:
         calls.append((list(slots), algorithm, in_use, date, variant))
         return {"algorithm": algorithm, "call": len(calls)}
 
-    monkeypatch.setattr(_coord_mod, "noise_offset_published", published)
+    patch_package(monkeypatch, _coord_mod, "noise_offset_published", published)
     return calls
 
 
@@ -70,18 +71,18 @@ class TestSchedule:
         self, monkeypatch: Any
     ) -> None:
         coord = _coordinator()
-        coord._now = lambda: NOW  # type: ignore[method-assign]
+        coord.clock = lambda: NOW
         held: list[bool] = []
 
         def published(*_args: Any) -> dict[str, Any]:
             held.append(coord._recorder_job_lock().locked())
             return {"algorithm": "wider_gap"}
 
-        monkeypatch.setattr(_coord_mod, "noise_offset_published", published)
+        patch_package(monkeypatch, _coord_mod, "noise_offset_published", published)
         await coord._async_recalculate_recent_and_report()
         assert held == [False]
         assert [lock_held for *_rest, lock_held in _offset_slot_calls] == [True]
-        assert coord._offsets.result == {"algorithm": "wider_gap"}
+        assert coord.loss._offsets.result == {"algorithm": "wider_gap"}
 
     async def test_a_search_that_a_later_one_overtook_is_dropped(self, monkeypatch: Any) -> None:
         _spy(monkeypatch)
@@ -96,14 +97,14 @@ class TestSchedule:
 
         coord._hass.async_add_executor_job = executor
         async with coord._recorder_job_lock():
-            await coord._async_update_offset_scores(NOW)
-        first = asyncio.ensure_future(coord._async_score_offset_candidates())
+            await coord.loss.update_offset_scores(NOW)
+        first = asyncio.ensure_future(coord.loss.score_offsets())
         await started.wait()
         coord._entry.options["noise_offset_search"] = "two_best"
         await _score(coord, NOW + timedelta(minutes=5))  # the lock was free for it
         release.set()
         await first
-        assert coord._offsets.result == {"algorithm": "two_best", "call": 1}
+        assert coord.loss._offsets.result == {"algorithm": "two_best", "call": 1}
 
     async def test_it_is_scored_once_per_local_day(self, monkeypatch: Any) -> None:
         calls = _spy(monkeypatch)
@@ -192,7 +193,7 @@ class TestSchedule:
     ) -> None:
         calls = _spy(monkeypatch)
         coord = _coordinator()
-        coord._now = lambda: NOW  # type: ignore[method-assign]
+        coord.clock = lambda: NOW
         await coord._async_recalculate_recent_and_report()
         assert len(calls) == 1
         assert [lock_held for *_rest, lock_held in _offset_slot_calls] == [True]
@@ -206,8 +207,8 @@ class TestPublication:
         coord = _coordinator()
         seen: list[Any] = []
         coord.subscribe_loss(seen.append)
-        coord._loss_state = _calc_mod.LossState()
-        await coord._async_publish_loss(NOW)
+        coord.loss._loss_state = _calc_mod.LossState()
+        await coord.loss._async_publish_loss(NOW)
         assert "noise_offset_search" not in coord.loss_published.attributes  # type: ignore[union-attr]
         await _score(coord)
         attributes = coord.loss_published.attributes  # type: ignore[union-attr]
@@ -222,8 +223,8 @@ class TestPublication:
         coord = _coordinator()
         await _score(coord)
         assert coord.loss_published is None
-        coord._loss_state = _calc_mod.LossState()
-        await coord._async_publish_loss(NOW)
+        coord.loss._loss_state = _calc_mod.LossState()
+        await coord.loss._async_publish_loss(NOW)
         published: Any = coord.loss_published
         attributes = published.attributes
         assert attributes["noise_offset_search"]["call"] == 1
@@ -231,18 +232,18 @@ class TestPublication:
     async def test_a_new_publication_keeps_the_last_scoring(self, monkeypatch: Any) -> None:
         _spy(monkeypatch)
         coord = _coordinator()
-        coord._loss_state = _calc_mod.LossState()
+        coord.loss._loss_state = _calc_mod.LossState()
         await _score(coord)
-        await coord._async_publish_loss(NOW)  # a refit or a rebuild
-        await coord._async_publish_loss(NOW)
+        await coord.loss._async_publish_loss(NOW)  # a refit or a rebuild
+        await coord.loss._async_publish_loss(NOW)
         attributes = coord.loss_published.attributes  # type: ignore[union-attr]
         assert attributes["noise_offset_search"]["call"] == 1
 
     async def test_the_real_payload_has_every_candidate_as_a_pair_in_the_order_of_d(self) -> None:
         coord = _coordinator(noise_offset_percentile=20)
         _offset_slot_return[0] = _days(12)
-        coord._loss_state = _calc_mod.LossState()
-        await coord._async_publish_loss(NOW)
+        coord.loss._loss_state = _calc_mod.LossState()
+        await coord.loss._async_publish_loss(NOW)
         await _score(coord)
         payload = coord.loss_published.attributes["noise_offset_search"]  # type: ignore[union-attr]
         pairs = payload["candidates"]
@@ -258,7 +259,7 @@ class TestPublication:
         coord = _coordinator()
         _offset_slot_return[0] = _days(5)
         await _score(coord)
-        payload = coord._offsets.result
+        payload = coord.loss._offsets.result
         assert payload is not None
         assert payload["candidates"] == [] and payload["best"] is None and payload["days"] == 0
 
@@ -269,7 +270,7 @@ class TestNothingIsApplied:
         _offset_slot_return[0] = _days(12)
         levels = dict(coord.noise_levels)
         await _score(coord)
-        assert coord._offsets.result is not None  # a result, only reported
+        assert coord.loss._offsets.result is not None  # a result, only reported
         assert dict(coord.noise_levels) == levels
         assert coord._entry.options["noise_offset_percentile"] == 20
         assert coord._entry.data == {}
@@ -280,11 +281,11 @@ class TestCancellation:
         def cancelled(*_args: Any) -> Any:
             raise asyncio.CancelledError
 
-        monkeypatch.setattr(_coord_mod, "noise_offset_published", cancelled)
+        patch_package(monkeypatch, _coord_mod, "noise_offset_published", cancelled)
         coord = _coordinator()
         with pytest.raises(asyncio.CancelledError):
             await _score(coord)
-        assert coord._offsets.result is None
+        assert coord.loss._offsets.result is None
 
 
 class TestFailures:
@@ -295,7 +296,7 @@ class TestFailures:
         coord = _coordinator()
         _offset_slot_raise_next[0] = True
         await _score(coord)
-        assert calls == [] and coord._offsets.result is None
+        assert calls == [] and coord.loss._offsets.result is None
         await _score(coord, NOW + timedelta(minutes=5))
         assert len(_offset_slot_calls) == 1
         await _score(coord, NOW + timedelta(hours=14))  # tomorrow
@@ -305,12 +306,12 @@ class TestFailures:
         calls = _spy(monkeypatch)
         coord = _coordinator()
         await _score(coord)
-        assert coord._offsets.result == {"algorithm": "wider_gap", "call": 1}
+        assert coord.loss._offsets.result == {"algorithm": "wider_gap", "call": 1}
 
         def boom(*_args: Any) -> Any:
             raise RuntimeError("scoring exploded")
 
-        monkeypatch.setattr(_coord_mod, "noise_offset_published", boom)
+        patch_package(monkeypatch, _coord_mod, "noise_offset_published", boom)
         await _score(coord, NOW + timedelta(hours=14))
-        assert coord._offsets.result == {"algorithm": "wider_gap", "call": 1}
+        assert coord.loss._offsets.result == {"algorithm": "wider_gap", "call": 1}
         assert len(calls) == 1

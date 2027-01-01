@@ -80,7 +80,7 @@ def _coordinator(
 ) -> tuple[EffyCoordinator, dict[str, list[Any]]]:
     pv = [PV_A, PV_B] if pv is None else pv
     coord = EffyCoordinator(_FakeHass(), _FakeEntry(pv, ["sensor.export"]))
-    coord._now = lambda: now  # type: ignore[method-assign]
+    coord.clock = lambda: now
     pushes: dict[str, list[Any]] = {}
 
     def _recorder(e: str) -> Callable[[Any], None]:
@@ -114,7 +114,7 @@ def _restore_all(coord: EffyCoordinator, **values: float | None) -> None:
 
 
 def _state(coord: EffyCoordinator, entity_id: str) -> float | None:
-    integral = coord._delta_integrals.get(entity_id)
+    integral = coord.integrals._delta_integrals.get(entity_id)
     assert integral is not None
     return integral.state
 
@@ -218,7 +218,7 @@ class TestBookingAfterTheWrite:
 
     async def test_a_sensor_without_a_listener_is_booked_just_the_same(self) -> None:
         coord = EffyCoordinator(_FakeHass(), _FakeEntry([PV_A], ["sensor.export"]))
-        coord._now = lambda: NOW  # type: ignore[method-assign]
+        coord.clock = lambda: NOW
         coord.restore_delta_integral(TODAY_A, "today", PV_A, "Wh", 1.0, MIDNIGHT)
         _deltas_return[0] = {PV_A: (2.0, "Wh")}
         await coord._async_recalculate_recent_and_report()
@@ -262,7 +262,7 @@ class TestMidnight:
         _timer.assert_called_once()
         hass, callback, when = _timer.call_args.args
         assert hass is coord._hass
-        assert callback == coord._on_midnight
+        assert callback == coord.integrals._on_midnight
         assert when == NEXT_MIDNIGHT.astimezone(UTC)
         assert when.utcoffset() == timedelta(0)
 
@@ -274,10 +274,10 @@ class TestMidnight:
     def test_shutdown_cancels_the_timer(self, _timer: Any) -> None:
         coord, _ = _coordinator()
         coord.async_setup()
-        unsub = coord._unsub_midnight
+        unsub = coord.integrals._unsub_midnight
         assert isinstance(unsub, _Unsub)
         coord.async_shutdown()
-        assert unsub.calls == 1 and coord._unsub_midnight is None
+        assert unsub.calls == 1 and coord.integrals._unsub_midnight is None
         coord.async_shutdown()  # twice is harmless
         assert unsub.calls == 1
 
@@ -286,10 +286,10 @@ class TestMidnight:
         _restore_all(coord, a=12.0, b=3.0, today=3.5, total=80.0)
         coord.async_setup()
         # the timer fires a little late: the new last_reset is still the midnight itself
-        coord._now = lambda: NEXT_MIDNIGHT.astimezone(UTC) + timedelta(milliseconds=40)  # type: ignore[method-assign]
-        coord._on_midnight(coord._now())
+        coord.clock = lambda: NEXT_MIDNIGHT.astimezone(UTC) + timedelta(milliseconds=40)
+        coord.integrals._on_midnight(coord._now())
         for entity_id in (TODAY_A, TODAY_B, COMBINED_TODAY):
-            integral = coord._delta_integrals.get(entity_id)
+            integral = coord.integrals._delta_integrals.get(entity_id)
             assert integral is not None
             assert integral.state == 0.0 and integral.last_reset == NEXT_MIDNIGHT
             assert pushes[entity_id] == [0.0]
@@ -299,15 +299,15 @@ class TestMidnight:
         coord, pushes = _coordinator()
         _restore_all(coord, b=3.0)
         coord.async_setup()
-        coord._on_midnight(coord._now())
+        coord.integrals._on_midnight(coord._now())
         assert _state(coord, TODAY_A) is None and TODAY_A not in pushes
 
     def test_the_timer_is_scheduled_again_for_the_following_midnight(self, _timer: Any) -> None:
         coord, _ = _coordinator()
         _restore_all(coord, a=1.0)
         coord.async_setup()
-        coord._now = lambda: NEXT_MIDNIGHT.astimezone(UTC) + timedelta(seconds=1)  # type: ignore[method-assign]
-        coord._on_midnight(coord._now())
+        coord.clock = lambda: NEXT_MIDNIGHT.astimezone(UTC) + timedelta(seconds=1)
+        coord.integrals._on_midnight(coord._now())
         assert _timer.call_count == 2
         assert _timer.call_args.args[2] == datetime(2026, 11, 12, 0, 0, tzinfo=BERLIN).astimezone(
             UTC
@@ -326,12 +326,12 @@ class TestMidnight:
         coord.async_setup()
         first = _timer.call_args.args[2]
         assert first == datetime(2026, 3, 29, 0, 0, tzinfo=BERLIN).astimezone(UTC)
-        coord._now = lambda: first + timedelta(seconds=1)  # type: ignore[method-assign]
-        coord._on_midnight(coord._now())
+        coord.clock = lambda: first + timedelta(seconds=1)
+        coord.integrals._on_midnight(coord._now())
         second = _timer.call_args.args[2]
         assert second == datetime(2026, 3, 30, 0, 0, tzinfo=BERLIN).astimezone(UTC)
         assert second - first == timedelta(hours=23)  # the clock went forward that night
-        integral = coord._delta_integrals.get(TODAY_A)
+        integral = coord.integrals._delta_integrals.get(TODAY_A)
         assert integral is not None
         assert integral.last_reset == datetime(2026, 3, 29, 0, 0, tzinfo=BERLIN)
 
@@ -339,7 +339,7 @@ class TestMidnight:
         coord, _ = _coordinator()
         _restore_all(coord, a=50.0, b=1.0, today=2.0, total=9.0)
         coord.async_setup()
-        coord._on_midnight(NEXT_MIDNIGHT.astimezone(UTC))
+        coord.integrals._on_midnight(NEXT_MIDNIGHT.astimezone(UTC))
         _deltas_return[0] = {PV_A: (30.0, "Wh")}
         asyncio.run(coord._async_recalculate_recent_and_report())
         assert _state(coord, TODAY_A) == pytest.approx(30.0)
@@ -359,7 +359,7 @@ class TestHandOver:
             }
         )
         assert pushes == {TODAY_A: [12.5], COMBINED_TODAY: [0.0125], COMBINED_TOTAL: [7777.125]}
-        integral = coord._delta_integrals.get(TODAY_A)
+        integral = coord.integrals._delta_integrals.get(TODAY_A)
         assert integral is not None and integral.available and integral.last_reset == MIDNIGHT
 
     def test_a_sensor_without_a_base_stays_unavailable(self) -> None:
@@ -372,7 +372,7 @@ class TestHandOver:
         coord, _ = _coordinator()
         _restore_all(coord)
         coord.hand_over_delta_bases({TODAY_B: _Base(1.0, MIDNIGHT)}, units={TODAY_B: "Wh"})
-        integral = coord._delta_integrals.get(TODAY_B)
+        integral = coord.integrals._delta_integrals.get(TODAY_B)
         assert integral is not None and integral.unit == "Wh"
 
     async def test_after_the_hand_over_an_input_is_no_longer_skipped_and_books(self) -> None:

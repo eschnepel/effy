@@ -49,15 +49,15 @@ class TestStandbyInTheSlotJob(_SlotCoordinatorBase):
             _FakeHass(),
             _FakeEntry(["sensor.pv"], ["sensor.grid_export"], ["sensor.bms_discharge"]),
         )
-        coord._probe_interval = timedelta(milliseconds=1)
+        coord.trigger.probe_interval = timedelta(milliseconds=1)
         if restored:
             coord.restore_standby(None)
         _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
         return coord
 
     async def _job(self, coord: EffyCoordinator, at: datetime) -> None:
-        coord._now = lambda: at  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: at
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
 
     def test_the_standby_exists_only_with_a_bms_input(self) -> None:
@@ -139,7 +139,7 @@ class TestStandbyInTheSlotJob(_SlotCoordinatorBase):
         with caplog.at_level(logging.ERROR):
             await self._job(coord, _ts(12, 0, 10))
 
-        task = coord._slot_job_task
+        task = coord.trigger._slot_job_task
         assert task is not None and task.cancelled()
         assert seen == []
         assert coord.standby_state is not None and coord.standby_state.count == 0
@@ -155,7 +155,7 @@ class TestStandbyInTheSlotJob(_SlotCoordinatorBase):
         _standby_raise_next[0] = True
         with caplog.at_level(logging.ERROR):
             await self._job(coord, _ts(12, 0, 10))
-        task = coord._slot_job_task
+        task = coord.trigger._slot_job_task
         assert task is not None and task.done() and task.exception() is None
         assert seen == [] and coord.standby_state is not None and coord.standby_state.count == 0
         assert any("standby" in r.getMessage().lower() for r in caplog.records)
@@ -196,14 +196,14 @@ class TestStandbyInTheSlotJob(_SlotCoordinatorBase):
             _reset_slot_job_fakes()
             ids = ["sensor.bms_discharge"] if bms else None
             coord = EffyCoordinator(_FakeHass(), _FakeEntry(["sensor.pv"], ["sensor.out"], ids))
-            coord._probe_interval = timedelta(milliseconds=1)
+            coord.trigger.probe_interval = timedelta(milliseconds=1)
             coord.restore_standby(None)
             notified: list[Any] = []
 
             def record(entity_ids: Any, values: Any = None, sink: list[Any] = notified) -> None:
                 sink.append((set(entity_ids), dict(values or {})))
 
-            coord.notify_updated = record  # type: ignore[method-assign,assignment]
+            coord.publication.notify_updated = record  # type: ignore[method-assign,assignment]
             _history_return_value[0] = (
                 1,
                 _ts(11, 55),
@@ -230,7 +230,7 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
             entry.options["discharge_sensor"] = "sensor.discharge"
             entry.options["grid_export_sensor"] = "sensor.grid_out"
         coord = EffyCoordinator(_FakeHass(), entry)
-        coord._probe_interval = timedelta(milliseconds=1)
+        coord.trigger.probe_interval = timedelta(milliseconds=1)
         coord.restore_standby(None)  # a grid import counter is a BMS input: it has a standby sensor
         if restored:
             coord.restore_efficiency(None)
@@ -238,8 +238,8 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
         return coord
 
     async def _job(self, coord: EffyCoordinator, at: datetime) -> None:
-        coord._now = lambda: at  # type: ignore[method-assign]
-        coord._on_recorder_statistics(None)
+        coord.clock = lambda: at
+        coord.trigger._on_recorder_statistics(None)
         await self._drain(coord)
 
     def test_the_machine_needs_a_complete_pair(self) -> None:
@@ -247,10 +247,10 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
         assert self._eff_coordinator(discharge_pair=True).efficiency_enabled
         assert not self._coordinator().efficiency_enabled  # no counter at all
         alone = self._eff_coordinator()
-        alone._charge_id = None  # grid import without charge
+        alone.roles.charge_id = None  # grid import without charge
         assert not alone.efficiency_enabled
         mixed = self._eff_coordinator()
-        mixed._charge_id, mixed._grid_export_id = None, "sensor.grid_out"
+        mixed.roles.charge_id, mixed.roles.grid_export_id = None, "sensor.grid_out"
         assert not mixed.efficiency_enabled  # grid import with grid export is no pair
 
     @pytest.mark.asyncio
@@ -326,7 +326,7 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
         _job_hook[0] = cancel_in_the_feed
         with caplog.at_level(logging.ERROR):
             await self._job(coord, _ts(12, 0, 10))
-        task = coord._slot_job_task
+        task = coord.trigger._slot_job_task
         assert task is not None and task.cancelled()
         assert seen == []
         assert coord.efficiency_state is not None and coord.efficiency_state.last_slot is None
@@ -342,7 +342,7 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
         _efficiency_raise_next[0] = True
         with caplog.at_level(logging.ERROR):
             await self._job(coord, _ts(12, 0, 10))
-        task = coord._slot_job_task
+        task = coord.trigger._slot_job_task
         assert task is not None and task.done() and task.exception() is None
         assert seen == [] and coord.efficiency_state is not None
         assert coord.efficiency_state.last_slot is None
@@ -408,7 +408,7 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
             _reset_slot_job_fakes()
             bms = ["sensor.grid_in"]
             coord = EffyCoordinator(_FakeHass(), _FakeEntry(["sensor.pv"], ["sensor.charge"], bms))
-            coord._probe_interval = timedelta(milliseconds=1)
+            coord.trigger.probe_interval = timedelta(milliseconds=1)
             coord.restore_standby(None)
             if with_machine:
                 coord.restore_efficiency(None)
@@ -417,7 +417,7 @@ class TestEfficiencyInTheSlotJob(_SlotCoordinatorBase):
             def record(entity_ids: Any, values: Any = None, sink: list[Any] = notified) -> None:
                 sink.append((set(entity_ids), dict(values or {})))
 
-            coord.notify_updated = record  # type: ignore[method-assign,assignment]
+            coord.publication.notify_updated = record  # type: ignore[method-assign,assignment]
             _history_return_value[0] = (
                 1,
                 _ts(11, 55),
@@ -442,7 +442,7 @@ class TestEfficiencyRebuildAfterHistory(_SlotCoordinatorBase):
         coord = EffyCoordinator(
             _FakeHass(), _FakeEntry(["sensor.pv"], ["sensor.charge"], ["sensor.grid_in"])
         )
-        coord._probe_interval = timedelta(milliseconds=1)
+        coord.trigger.probe_interval = timedelta(milliseconds=1)
         if restored:
             coord.restore_efficiency(None)
         _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
@@ -600,8 +600,10 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         self,
     ) -> None:
         coord = self._battery_coordinator()
-        coord._standby_state = _calc_mod.DrainState(
-            estimate=12.5, count=40, last_value=11.0, last_source="sensor.grid_import"
+        coord.estimates.preset(
+            standby=_calc_mod.DrainState(
+                estimate=12.5, count=40, last_value=11.0, last_source="sensor.grid_import"
+            )
         )
         seen: list[Any] = []
         coord.subscribe_standby(seen.append)
@@ -619,7 +621,7 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         self,
     ) -> None:
         coord = self._battery_coordinator()
-        coord._standby_state = _calc_mod.DrainState(estimate=1.8, count=3)
+        coord.estimates.preset(standby=_calc_mod.DrainState(estimate=1.8, count=3))
         self._full_result()
         await coord.async_recalculate_history_and_report()
         assert _rebuild_standby_references == [1.8]
@@ -629,7 +631,7 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         self,
     ) -> None:
         coord = self._battery_coordinator()
-        coord._standby_state = _calc_mod.DrainState(estimate=1.8, count=3)
+        coord.estimates.preset(standby=_calc_mod.DrainState(estimate=1.8, count=3))
         _rebuild_standby_empty_next[0] = True  # the replay counts nothing: the held estimate stays
         self._full_result()
         await coord.async_recalculate_history_and_report()
@@ -640,7 +642,7 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         self,
     ) -> None:
         coord = self._battery_coordinator()
-        coord._standby_state = _calc_mod.DrainState()
+        coord.estimates.preset(standby=_calc_mod.DrainState())
         _rebuild_standby_empty_next[0] = True
         self._full_result()
         await coord.async_recalculate_history_and_report()
@@ -655,7 +657,7 @@ class TestStandbyRebuildAfterHistory(_BatteryBase):
         await plain.async_recalculate_history_and_report()
         assert _rebuild_standby_calls == []
         unrestored = self._battery_coordinator()
-        unrestored._standby_state = None
+        unrestored.estimates.preset(standby=None)
         self._full_result()
         await unrestored.async_recalculate_history_and_report()
         assert _rebuild_standby_calls == [] and unrestored.standby_state is None

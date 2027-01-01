@@ -122,11 +122,13 @@ class TestBatteryInTheSlotJob(_BatteryBase):
     @pytest.mark.asyncio
     async def test_the_feed_gets_the_resolution_the_efficiency_machine_learned(self) -> None:
         coord = self._battery_coordinator()
-        assert coord._efficiency_state is not None
+        assert coord.estimates._efficiency_state is not None
         learned = {"sensor.charge": 0.01, "sensor.discharge": 0.01}
-        coord._efficiency_state = replace(coord._efficiency_state, resolution=learned)
-        coord._now = lambda: _ts(12, 0, 10)  # type: ignore[method-assign]
-        await coord._async_update_battery(_ts(12, 0, 10))
+        coord.estimates.preset(
+            efficiency=replace(coord.estimates._efficiency_state, resolution=learned)
+        )
+        coord.clock = lambda: _ts(12, 0, 10)
+        await coord.estimates.update_battery(_ts(12, 0, 10))
         assert _battery_resolution_seen == [learned]
 
     @pytest.mark.asyncio
@@ -158,7 +160,7 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         coord = self._battery_coordinator()
         del coord._entry.options["soc_sensor"]
         coord = EffyCoordinator(_FakeHass(), coord._entry)
-        coord._probe_interval = timedelta(milliseconds=1)
+        coord.trigger.probe_interval = timedelta(milliseconds=1)
         coord.restore_standby(None)
         coord.restore_battery(None)
         coord.restore_efficiency(None)
@@ -250,7 +252,7 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         _job_hook[0] = cancel_in_the_feed
         with caplog.at_level(logging.ERROR):
             await self._job(coord, _ts(12, 0, 10))
-        task = coord._slot_job_task
+        task = coord.trigger._slot_job_task
         assert task is not None and task.cancelled()
         assert (
             seen == [] and coord.battery_state is not None and coord.battery_state.last_slot is None
@@ -267,7 +269,7 @@ class TestBatteryInTheSlotJob(_BatteryBase):
         _battery_raise_next[0] = True
         with caplog.at_level(logging.ERROR):
             await self._job(coord, _ts(12, 0, 10))
-        task = coord._slot_job_task
+        task = coord.trigger._slot_job_task
         assert task is not None and task.done() and task.exception() is None
         assert (
             seen == [] and coord.battery_state is not None and coord.battery_state.last_slot is None
@@ -324,7 +326,7 @@ class TestBatteryInTheSlotJob(_BatteryBase):
             def record(entity_ids: Any, values: Any = None, sink: list[Any] = notified) -> None:
                 sink.append((set(entity_ids), dict(values or {})))
 
-            coord.notify_updated = record  # type: ignore[method-assign,assignment]
+            coord.publication.notify_updated = record  # type: ignore[method-assign,assignment]
             _history_return_value[0] = (
                 1,
                 _ts(11, 55),
@@ -436,8 +438,10 @@ class TestBatteryRebuildAfterHistory(_BatteryBase):
     @pytest.mark.asyncio
     async def test_a_replay_with_no_capacity_for_a_band_keeps_the_one_from_before(self) -> None:
         coord = self._battery_coordinator()
-        coord._battery_state = self._with_capacity(
-            4.0, last_slot=_ts(0, 0), installed=2.0, installed_entity="sensor.installed"
+        coord.estimates.preset(
+            battery=self._with_capacity(
+                4.0, last_slot=_ts(0, 0), installed=2.0, installed_entity="sensor.installed"
+            )
         )
         # the replay saw the stack change that the live machine had seen too, and measured
         # nothing in the band: the earlier capacity stays, in the terms of the installed one
@@ -454,7 +458,7 @@ class TestBatteryRebuildAfterHistory(_BatteryBase):
     async def test_a_failing_rebuild_leaves_the_capacity_as_it_was(self) -> None:
         coord = self._battery_coordinator()
         before = self._with_capacity(4.0, last_slot=_ts(0, 0))
-        coord._battery_state = before
+        coord.estimates.preset(battery=before)
         _rebuild_battery_raise_next[0] = True
         self._full_result()
         assert await coord.async_recalculate_history_and_report() == 3
@@ -465,13 +469,15 @@ class TestBatteryRebuildAfterHistory(_BatteryBase):
         # a replay that learned no resolution (the fake returns none) must not lose the one the
         # machine had: the efficiency keeps it, and the battery rebuild gets it
         coord = self._battery_coordinator()
-        assert coord._efficiency_state is not None
+        assert coord.estimates._efficiency_state is not None
         learned = {"sensor.charge": 0.01, "sensor.discharge": 0.01}
-        coord._efficiency_state = replace(coord._efficiency_state, resolution=learned)
+        coord.estimates.preset(
+            efficiency=replace(coord.estimates._efficiency_state, resolution=learned)
+        )
         self._full_result()
         await coord.async_recalculate_history_and_report()
-        assert coord._efficiency_state is not None
-        assert dict(coord._efficiency_state.resolution) == learned
+        assert coord.estimates._efficiency_state is not None
+        assert dict(coord.estimates._efficiency_state.resolution) == learned
         assert _battery_resolution_seen == [learned]
 
     @pytest.mark.asyncio
@@ -484,10 +490,12 @@ class TestBatteryRebuildAfterHistory(_BatteryBase):
     @pytest.mark.asyncio
     async def test_the_rebuild_gets_the_resolution_the_efficiency_machine_has(self) -> None:
         coord = self._battery_coordinator()
-        assert coord._efficiency_state is not None
+        assert coord.estimates._efficiency_state is not None
         learned = {"sensor.charge": 0.01, "sensor.discharge": 0.01}
-        coord._efficiency_state = replace(coord._efficiency_state, resolution=learned)
-        await coord._async_rebuild_battery()
+        coord.estimates.preset(
+            efficiency=replace(coord.estimates._efficiency_state, resolution=learned)
+        )
+        await coord.estimates.rebuild_battery()
         assert _battery_resolution_seen == [learned]
 
     @pytest.mark.asyncio

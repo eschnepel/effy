@@ -69,7 +69,7 @@ def _coordinator(pv: list[str] | None = None, stored: Any = "absent") -> EffyCoo
     if stored != "absent":
         entry.data = {SIGNATURE_KEY: stored, "other": "kept"}
     coord = EffyCoordinator(_FakeHass(), entry)
-    coord._now = lambda: NOW  # type: ignore[method-assign]
+    coord.clock = lambda: NOW
     _lock_probe[0] = lambda: coord._recorder_job_lock().locked()
     return coord
 
@@ -99,7 +99,7 @@ def _sensors(coord: EffyCoordinator, **values: float | None) -> dict[str, list[A
 
 
 def _state(coord: EffyCoordinator, entity_id: str) -> float | None:
-    integral = coord._delta_integrals.get(entity_id)
+    integral = coord.integrals._delta_integrals.get(entity_id)
     assert integral is not None
     return integral.state
 
@@ -189,7 +189,7 @@ class TestWhoGetsWhichBase:
         assert _state(coord, TODAY_A) == 12.0  # exactly the base, the delta was not booked
         assert _state(coord, COMBINED_TOTAL) == 5.5
         assert pushes[TODAY_A] == [12.0]
-        integral = coord._delta_integrals.get(TODAY_B)
+        integral = coord.integrals._delta_integrals.get(TODAY_B)
         assert integral is not None and integral.unit == "kWh"
         assert _delta_flow.index("derive") > _delta_flow.index("recalculate")
 

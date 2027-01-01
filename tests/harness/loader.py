@@ -72,8 +72,8 @@ def source_files(name: str) -> list[Path]:
     return sorted(package.rglob("*.py")) if package.is_dir() else [SOURCE / f"{name}.py"]
 
 
-def patch_package(monkeypatch: Any, package: ModuleType, name: str, value: Any) -> None:
-    """Replace ``name`` in ``package`` and in every submodule that looks it up."""
+def _holders(package: ModuleType, name: str) -> list[ModuleType]:
+    """``package`` and those of its submodules that have ``name``."""
     modules = [package] + [
         module
         for module in vars(package).values()
@@ -81,5 +81,16 @@ def patch_package(monkeypatch: Any, package: ModuleType, name: str, value: Any) 
     ]
     holders = [module for module in modules if name in vars(module)]
     assert holders, f"no module of {package.__name__} has {name!r}"
-    for module in holders:
+    return holders
+
+
+def patch_package(monkeypatch: Any, package: ModuleType, name: str, value: Any) -> None:
+    """Replace ``name`` in ``package`` and in every submodule that looks it up."""
+    for module in _holders(package, name):
         monkeypatch.setattr(module, name, value)
+
+
+def set_in_package(package: ModuleType, name: str, value: Any) -> None:
+    """``patch_package`` for a test that restores the value itself."""
+    for module in _holders(package, name):
+        setattr(module, name, value)
