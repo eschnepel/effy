@@ -2,20 +2,20 @@
 
 **Date:** 2026-10-31 **Status:** Accepted 2026-10-31 (human: "Proceed" on the
 draft, read by the Lead Agent as confirmation with the recommendation of every
-open point; see "Answers to the open points" at the end, where each can be
-changed). Drafted by the Lead Agent in TASK-0036 Stage 1; the storage interface
-is the human's design. Terms follow `GLOSSARY.md`.
+open point; see "Choices" at the end, where each can be changed). Drafted by the
+Lead Agent in TASK-0036 Stage 1; the storage interface is the human's design.
+Terms follow `GLOSSARY.md`. **Last updated:** 2027-01-02
 
 ---
 
 ## Context
 
-Every recalculation reads its source data from the recorder again: the slot job
-every five minutes for a window of about twenty minutes (a day after a counter
-jump, ADR-014), the history recalculation for the whole configured range, and
-the standby, efficiency and battery machines for the slots they have not seen.
-ADR-015 keeps one answer in memory (the last valid reading of an energy-family
-sensor) and nothing else is kept.
+Without a cache, every recalculation reads its source data from the recorder
+again: the slot job every five minutes for a window of about twenty minutes (a
+day after a counter jump, ADR-014), the history recalculation for the whole
+configured range, and the standby, efficiency and battery machines for the slots
+they have not seen. When this was decided, only one answer was kept in memory
+(ADR-015: the last valid reading of an energy-family sensor).
 
 The human asked (2026-10-31) for a cache like Shady's, and for a debug export
 that writes down what a recalculation read (TASK-0037). Shady's `cache.py`
@@ -29,8 +29,7 @@ Findings. The facts this ADR rests on:
   1.37 s of that are the reads of Effy's *own* stored rows, which must stay
   fresh (ADR-024). The reads of source data (units, four raw-state reads, one
   power-family read) are about 1.6 s. A slot job cycle takes 0.19 s in total.
-  The case for the cache is **replay and equal results**, not speed (open point
-  1).
+  The case for the cache is **replay and equal results**, not speed (choice 1).
 - **A raw-state read depends on where it starts.** In Home Assistant 2026.10.4
   (`recorder/history/__init__.py`, `_state_changed_during_period_stmt`,
   `models/state.py`) `state_changes_during_period(start, end, entity)` returns
@@ -50,27 +49,30 @@ Findings. The facts this ADR rests on:
   anything** (`_validate_range`, "no valid data at all"). That is right for
   training and wrong here: TASK-0037 relies on the cache holding exactly what
   one recalculation read.
-- The reads are `await`ed on the event loop through `phases.recorder_job`
-  (`history`); Shady's cache is called from inside an executor job, which is why
-  it needs a lock (TASK-0042).
+- The reads are `await`ed on the event loop through `phases.recorder_job`;
+  Shady's cache is called from inside an executor job, which is why it needs a
+  lock (TASK-0042).
 
-## Decision (proposed)
+## Decision
 
 1. **A storage interface, and the cache implements it** (the human's design,
    2026-10-31). `custom_components/effy/storage.py` (pure) defines `Storage`, a
-   `Protocol` of the async reads `history` makes:
-   `raw_states(entity, start, end)`,
+   `Protocol` of the reads `history` makes: `raw_states(entity, start, end)`,
    `last_valid_state_before(entity, before, max_days)`,
-   `statistics(ids, start, end)`, `capacity_states(...)`,
-   `statistics_units(ids)` and `stored_rows(...)` (Effy's own rows, ADR-024),
-   each with the signature and the result of today's function of the same name.
+   `statistics(ids, start, end)` and `statistics_units(ids)` for source data;
+   `unchanged_rows(...)` (ADR-024), `stored_means(...)` and
+   `stored_integral(...)` (ADR-027) for Effy's own rows; `written(...)`
+   (decision 11); the live `unit(entity)`, `state_class(entity)` and
+   `retention_days()`; and `set_timing(...)`.
+
    Three things implement it:
 
    - `RecorderStorage` (HA-facing, `recorder_storage.py`): the **only** place
-     that calls the recorder's read APIs and `phases.recorder_job`. Today's
-     `_fetch_*` functions become its internals and are looked up at call time,
-     so the nine test files that patch them keep working while the call sites
-     move.
+     that calls the recorder's read APIs and `phases.recorder_job`. The
+     `_fetch_*` reader functions live in the same module and are looked up at
+     call time, so a test replaces a read there. A test over the syntax tree
+     also checks that no function of the `history` package names a recorder read
+     API or calls one of those readers.
    - `Cache` (`cache.py`, pure, no `hass`, no recorder import, no I/O): holds an
      injected inner `Storage`, a clock and the settle time, and **is** a
      `Storage`. A call it can answer from memory it answers; for the rest it
@@ -82,9 +84,11 @@ Findings. The facts this ADR rests on:
      read (TASK-0037).
 
    `history` functions take a `storage: Storage` and do not know which one it
-   is. The coordinator owns one `Cache` per config entry over one
-   `RecorderStorage` and passes the cache, as it passes `energy_reading_cache`
-   today.
+   is; given none, each defaults to a `RecorderStorage`.
+   `history.create_storage()` builds the cache over the recorder-backed storage;
+   the coordinator owns one per config entry and passes it to every history
+   function. The tests of single functions patch the readers rather than use a
+   fake storage.
 
 1. **Substitutable, and tested as such.** For any `Storage` S and any sequence
    of reads, `Cache(S)` returns what S returns (a model-based test over a fake
@@ -100,8 +104,8 @@ Findings. The facts this ADR rests on:
 1. **It fetches exactly what is asked.** A request for two hours reads two
    hours. A range is extended at its head or tail by the missing span only.
    There is no prefetch of the configured window. After a `clear()` and one
-   recalculation the cache therefore holds what that recalculation read (open
-   point 5 on what "read" includes).
+   recalculation the cache therefore holds what that recalculation read (choice
+   5 on what "read" includes).
 
 1. **Entry kinds.**
 
@@ -113,28 +117,36 @@ Findings. The facts this ADR rests on:
      events: the latest event strictly before `s` (or `base`), stamped `s`, then
      the events with `s < time < e`. Where a read cannot be answered from the
      span, the missing head or tail is read so that it **overlaps** the span by
-     a one-second seam (the tail starts at `to` minus the seam, and `to` already
-     lags the read by `RECORDER_SETTLE`), and the fetch's first row (stamped
-     with its own start) is dropped, so a state written exactly on a seam is not
-     lost and none is counted twice. `to` is the end of the read minus
+     a 0.5 s seam (the tail starts at `to` minus the seam, and `to` already lags
+     the read by `RECORDER_SETTLE`), and the fetch's first row (stamped with its
+     own start) is dropped, so a state written exactly on a seam is not lost and
+     none is counted twice. The first read of an entity also starts one seam
+     early, so that a state written exactly on the first instant asked about is
+     not lost (one written exactly a seam before that is invisible to the
+     recorder's own read too, and no read can ask for it). The start state is
+     recognised within 2 microseconds of the start asked for, because it comes
+     back through a float timestamp. `to` is the end of the read minus
      `RECORDER_SETTLE` (a state not yet committed is not an answer; Shady's
      ADR-007a Amendment 2026-10-07).
    - *Statistics rows* of a statistic id (the power-family sources, the SoC, the
-     standby ids, the efficiency sources; `types={"mean","change"}`): one entry
-     per slot, three states as in Shady (`row`; `None` not read yet; `MISSING` a
-     settled, stable absence), a validated span, and a trailing run of `None`
-     for slots that ended less than `RECORDER_SETTLE` ago is **not** validated.
+     standby ids, the efficiency sources; `types={"mean","change"}`, and `max`
+     for the PV inputs): one entry per slot, three states as in Shady (`row`;
+     `None` not read yet; `MISSING` a settled, stable absence), a validated
+     span, and a trailing run of `None` for slots that ended less than
+     `RECORDER_SETTLE` ago is **not** validated.
    - *Anchors*: the answer of `_fetch_last_valid_state_before` (a reading, or
      "none within the horizon"), keyed by entity and by the instant asked about.
-     ADR-015's `last_valid_energy_readings` becomes the `last_valid_reading`
-     accessor of the same cache with the same behaviour (open point 8).
+     ADR-015's `last_valid_energy_readings` is **not** folded into this cache:
+     `energy_reading_cache` is a parameter of the calls in many tests; it keeps
+     its behaviour and sits beside the cache, and a follow-up task folds it in
+     (choice 8).
    - *Observed* values: what Effy reads and must **not** reuse: the stored rows
      of its own statistics (ADR-024's comparison; the recorder may change a row
      the moment after Effy read it, and a wrongly skipped write is a wrong
      statistic) and the units, state classes and retention of the sources
      (cheap, from the state machine). They are recorded in the cache as they are
      read, so that `snapshot()` is complete, and every recalculation reads them
-     fresh (open point 5).
+     fresh (choice 5).
 
 1. **`clear()` and `snapshot()`** are methods of `Cache` beyond `Storage`.
    `clear()` empties every kind. `snapshot()` returns plain data (dicts, lists,
@@ -151,28 +163,28 @@ Findings. The facts this ADR rests on:
    start when it begins). Measured in Python 3.12: a raw state costs 160 bytes,
    so the Pi's 4,804 states are 0.8 MB, one counter that ticks every minute is
    6.5 MB for 28 days and 13.7 MB for 60; a statistics row 290 bytes, 2.3 MB for
-   28 days of one power sensor. A cap per entity (open point 7) keeps a
-   pathological sensor from growing without end; over it the entity is read
-   directly and not stored.
+   28 days of one power sensor. A cap per entity (choice 7) keeps a pathological
+   sensor from growing without end; over it the entity is read directly and not
+   stored.
 
 1. **What changes for a reader of the code.** `history` reads only through the
    `Storage` it is given, so no read can go around the cache; a test fails if a
-   recorder read API is named outside `recorder_storage.py`. The order of the
-   reads, what is computed and what is written do not change (ADR-020 Amendment
-   2026-10-30 and ADR-024 are untouched; the writer is not part of `Storage`). A
-   failing read leaves no half-filled entry. The timing record says how many
-   reads were served from the cache. The cache takes the settle time as a
-   parameter: `sensor_utils.RECORDER_SETTLE` lives in a module that imports Home
-   Assistant, which a pure module cannot do.
+   function of `history` names a recorder read API or calls a reader of
+   `recorder_storage.py` itself. The order of the reads, what is computed and
+   what is written do not change (ADR-020's settled rule and ADR-024 are
+   untouched; the writer is not part of `Storage`). A failing read leaves no
+   half-filled entry. The timing record says how many reads were served from the
+   cache. The cache takes the settle time as a parameter:
+   `sensor_utils.RECORDER_SETTLE` lives in a module that imports Home Assistant,
+   which a pure module cannot do.
 
-1. **The history button.** Recommended: it calls `clear()` first and reads
-   fresh, because the human uses it to repair, and it then fills the cache for
-   the slot jobs that follow (they extend the tail only). This also makes
-   TASK-0037's "the cache was clean before" true without a second mechanism
-   (open point 2).
+1. **The history button.** It calls `clear()` first and reads fresh, because the
+   human uses it to repair, and it then fills the cache for the slot jobs that
+   follow (they extend the tail only). This also makes TASK-0037's "the cache
+   was clean before" true without a second mechanism (choice 2).
 
 1. **Not persisted.** After a restart the first slot job reads its window as
-   today (open point 3).
+   today (choice 3).
 
 1. **Out of scope:** caching what Effy calculates or writes; any change to the
    loss model, the sensors, the options or what is published; a speed target.
@@ -187,7 +199,63 @@ Findings. The facts this ADR rests on:
    write-through. Found while building Stage 2 (2026-10-31); a test shows a read
    after a write returns the new rows.
 
-## Verification (what the build must show)
+## Timing
+
+The two public runs (`async_recalculate_history` and `async_recalculate_recent`)
+set the storage's timing record for exactly the run and reset it in `finally`;
+the history record's first line ends with
+`reads from the cache N, from the recorder M`.
+
+## The debug export
+
+The replay this ADR was written for is the debug export (TASK-0037). The human
+chose (2026-11-03): the switch is an **entry option**, default off (the option
+`debug_export`, in the options flow); **no pseudonymized entity ids**; **the
+slot job gets no export**, only the button's history run. *(The rest of this
+section was decided by the Lead Agent and is not yet confirmed.)*
+
+- With the option on, the coordinator hands `async_recalculate_history` an
+  `export` hook. Under the recorder-job lock the cache is cleared, the run reads
+  through it, and once it has written, the hook keeps its record. The file is
+  written after the standby, loss fit, efficiency and battery rebuilds, with the
+  lock still held, so the cache holds their reads too and `result` says what
+  they produced (TASK-0038). `Cache.snapshot()` is taken on the event loop and
+  the file is written in an executor job.
+- **The file** (`debug_export.py`, pure, no `hass`): plain JSON, `.json` (the
+  first build wrote gzip; a gzip file is still read), `format_version` 1 (the
+  literal `schema_version` is reserved to `effy_exports.py`). The small sections
+  have line breaks and two-space indentation; the bulk sections `cache` and
+  `written` are compact, one line each (indented, they passed the 50 MiB bound
+  on a real system and were left out), and `loads` reads both layouts. Sections:
+  `meta` (versions, time zone, `omitted`, `section_bytes`), `config`, `inputs`
+  (`ran_at`, `window_start`, the ADR-015 reading cache as the run started with
+  it, and the noise levels and standby estimate held before the rebuilds),
+  `result`, `cache` (the snapshot, with the observed units and the stored rows
+  that decided what was written) and `written` (the rows the writer scheduled,
+  per statistic and table). Datetimes are ISO 8601 in UTC with their offset;
+  states are the recorder's strings. The format version is checked on reading; a
+  file with another one, a damaged file, or one without `cache` is refused.
+- **Where and how many.**
+  `<config>/effy_debug/effy-export-<UTC time>-<8 characters of the entry id>.json`,
+  written to a temporary name and renamed. The newest 5 per entry are kept; only
+  names of exactly that shape are removed. A bound of 50 MiB of JSON as written:
+  a section that would exceed it (the `written` section first) is left out whole
+  and named in `meta.omitted` and in the log.
+- The export's outcome (path, size, time, left-out sections) or its failure is
+  logged; a failing export is logged once and never changes the run's result.
+- **The replay** (`tests/replay.py`) is `Cache.from_snapshot` over a storage
+  that raises, the clock frozen at `inputs.ran_at`, the real
+  `async_recalculate_history` and the real writer; the rows written must equal
+  `written` (slot keys exactly, values within ADR-022's tolerance).
+- The key of the stored-rows record is built from instants (`timestamp()`), not
+  from the `repr` of the datetimes: a replay does not share the `tzinfo` objects
+  of the recorded run.
+- **Known limit:** the slot job's probe reads through the cache outside the
+  lock. It can fill the cache between the clear and the dump, but only with two
+  slots of power sources that the history run reads over its whole window; the
+  cache merges them and the snapshot is the same (shown by a test).
+
+## Verification
 
 - *Equality.* For every kind, `read` equals a direct read for random spans,
   including a span assembled from several fetches, a state written exactly on a
@@ -200,7 +268,7 @@ Findings. The facts this ADR rests on:
 - *Freshness.* A slot the recorder has not compiled, and a state it has not
   committed, are not stored as answers.
 - *No bypass.* Structural (decision 7), plus a test over `history`'s source that
-  fails if a recorder read API is named outside `recorder_storage.py`.
+  fails if a function there names a recorder read API or calls a reader.
 - *Replay.* A cache loaded from a snapshot over a raising inner storage answers
   every read the recorded recalculation made, and raises on any other.
 
@@ -228,146 +296,32 @@ load.
   tests, the observed (never reused) stored rows and a button that reads fresh.
 - **Con:** the saving is small. The justification is replay and equal results.
 
-## Open points for the human
+## Choices
 
-1. **Purpose.** Speed saves about 1.6 s of 3.92 s on a repeated history run and
-   a fraction of 0.19 s per slot job. Is the cache built for the replay
-   (TASK-0037) and consistency, with that saving as a side effect? *Recommended:
-   yes.* If not, the cache is not worth its risk.
-1. **The history button:** `clear()` and read fresh (recommended), read through
-   the cache, or both.
-1. **Persistence** across a restart: none (recommended) or a stored copy.
-1. **Per config entry** (recommended) or shared.
-1. **Stored rows of Effy's own statistics and the metadata:** *observed, never
-   reused* (recommended: the snapshot is complete, the writes stay exact), or
-   kept out of the cache and written to the export by a separate record.
-1. **Settle:** `RECORDER_SETTLE` (30 s) for the freshest statistics and states
-   (recommended, one constant for the whole project), or Shady's ten minutes.
-1. **A cap per entity** for raw states, and its value (suggested: 200,000
-   entries, about 32 MB, over which the entity is read directly and a warning is
-   logged once).
-1. **ADR-015's reading cache** folded into this one (recommended; ADR-015 is
-   amended) or left beside it.
-1. **How the timing record reaches the recorder-backed storage.** Today `phases`
-   is passed down by hand and wraps each executor job. Recommended:
-   `RecorderStorage` has a `phases` attribute that the run holding the
-   recorder-job lock sets; a read outside the lock (the probe) is untimed, as it
-   is today. Alternative: a context argument on every `Storage` method.
-1. **The write side.** `Storage` here is read-only. A `Sink` interface for
-   `_write_recorder_statistics`, with a recording implementation, would let the
-   export also carry the rows a run wrote (the expected result of a replay) and
-   let the TASK-0035 rig become a storage. Recommended: TASK-0037's Stage 2, not
-   this task.
-
-## Answers to the open points
-
-Confirmed 2026-10-31 by the human's "Proceed", as the Lead Agent reads it:
-**every recommendation of the draft was adopted.** If one was not meant, say
-which and the change is made in TASK-0036 before it is `done`.
+Confirmed 2026-10-31 by the human's "Proceed", as the Lead Agent reads it: every
+recommendation of the draft was adopted. Each can be changed.
 
 1. Purpose: replay and equal results; the saving in time is a side effect.
-1. The history button calls `clear()` and reads fresh.
-1. Not persisted.
-1. One cache per config entry.
+   (Rejected: building it for speed, which is not worth its risk.)
+1. The history button calls `clear()` and reads fresh (rejected: reading through
+   the cache, or both).
+1. Not persisted (rejected: a stored copy).
+1. One cache per config entry (rejected: a shared one).
 1. Stored rows (`unchanged_rows`) and the source metadata are *observed*: read
    fresh every time, recorded in the snapshot.
-1. Settle: `RECORDER_SETTLE` (30 s), passed to the cache as a parameter.
-1. A cap of 200,000 raw entries per entity; over it the entity is read directly,
-   not stored, and a warning is logged once.
-1. ADR-015's reading cache is folded into this one (ADR-015 is amended). **Not
-   done in TASK-0036; see the Amendment 2026-10-31.**
+1. Settle: `RECORDER_SETTLE` (30 s), passed to the cache as a parameter
+   (rejected: Shady's ten minutes).
+1. A cap of 200,000 raw entries per entity (about 32 MB); over it the entity is
+   read directly, not stored, and a warning is logged once.
+1. ADR-015's reading cache stays beside this one (see the anchors entry of
+   decision 4). The draft recommended folding it in; that was not carried out,
+   and a follow-up task is to do it. *(Lead Agent, not yet confirmed.)*
 1. `RecorderStorage` has a `set_timing` hook that the run holding the lock calls
-   (the `phases` attribute of the draft, as a method so that the cache can
-   forward it); a read outside the lock is untimed.
-1. The write side as a `Sink` is not part of this task.
+   (a method, so that the cache can forward it; rejected: a context argument on
+   every `Storage` method); a read outside the lock is untimed.
+1. The write side is not part of `Storage`; a `Sink` interface for the writer
+   was left out.
 
-## Amendment — 2026-10-31
-
-**Reason:** TASK-0036 Stage 2 built the decisions above. Where the build differs
-from them, or found something the draft missed, it is recorded here.
-
-**Decision (as built):**
-
-1. `storage.py` (`Storage`), `cache.py` (`Cache`) and `recorder_storage.py`
-   (`RecorderStorage`) exist; `history.create_storage()` builds the cache over
-   the recorder-backed storage and the coordinator owns it, passes it to every
-   history function and clears it before the history button reads (decision 8).
-1. **The reader functions are in `recorder_storage.py`** (TASK-0070).
-   `RecorderStorage` looks them up in its own module at the moment of each call,
-   so a test replaces a read there. The guarantee of decision 7 is structural,
-   and a test over the syntax tree also checks it.
-1. **ADR-015's reading cache is not folded in** (answer 8 above is not carried
-   out here). `energy_reading_cache` is a parameter of the calls in many tests;
-   it keeps its behaviour and sits beside the cache. A follow-up task folds it.
-1. **Decision 11 was needed, as found:** `Storage.written()` is called by
-   `history._write_and_forget` after every write; the cache forgets those
-   statistic ids whole.
-1. **The seam is 0.5 s**, not a second, and the first read of an entity starts
-   one seam early, so that a state written exactly on the first instant asked
-   about is not lost. A state written exactly one seam before that start is
-   invisible to the recorder's own read as well and is not known to the cache;
-   no read can ask for it. The start state is recognised within 2 microseconds
-   of the start asked for (it comes back through a float timestamp).
-1. **Timing.** The two public runs (`async_recalculate_history` and
-   `async_recalculate_recent`) set the storage's timing record for exactly the
-   run and reset it in `finally`; the history record's first line ends with
-   `reads from the cache N, from the recorder M`.
-1. **The tests of single functions** are not moved to a fake storage; they patch
-   the readers by name in `recorder_storage`, and every function defaults to a
-   `RecorderStorage` when it is given no storage.
-
-**Decided by:** Lead Agent (not yet confirmed by the human)
-
-## Amendment — 2026-11-03
-
-**Reason:** TASK-0037 builds the replay this ADR was written for: the debug
-export. The human chose (2026-11-03): the switch is an **entry option**, default
-off (the option `debug_export`, in the options flow); **no pseudonymized entity
-ids**; **the slot job gets no export**, only the button's history run.
-
-**Decision:**
-
-1. With the option on, the coordinator hands `async_recalculate_history` an
-   `export` hook. Under the recorder-job lock the cache is cleared, the run
-   reads through it, and once the run has written, the hook takes
-   `Cache.snapshot()` on the event loop (no `await` between the end of the run
-   and the copy) and writes the file in an executor job. The rebuilds of the
-   standby, efficiency and battery machines that follow the run are not in the
-   file.
-1. **The file** (`debug_export.py`, pure, no `hass`): plain JSON, `.json` (it
-   was gzip in the first build; a gzip file is still read), `format_version` 1
-   (the literal `schema_version` is reserved to `effy_exports.py`). The small
-   sections have line breaks and two-space indentation; the bulk sections
-   `cache` and `written` are compact (one line, no spaces; amended 2026-12-18:
-   indented they passed the 50 MiB bound on a real system and were left out),
-   and `loads` reads both layouts. Sections: `meta` (versions, time zone,
-   `omitted`, `section_bytes`), `config`, `inputs` (`ran_at`, `window_start`,
-   the ADR-015 reading cache as the run started with it), `result`, `cache` (the
-   snapshot, with the observed units and the stored rows that decided what was
-   written) and `written` (the rows the writer scheduled, per statistic and
-   table). Datetimes are ISO 8601 in UTC with their offset; states are the
-   recorder's strings. The format version is checked on reading and a file with
-   another one, a damaged file, or one without `cache` is refused.
-1. **Where and how many.**
-   `<config>/effy_debug/effy-export-<UTC time>-<8 characters of the entry id>.json`,
-   written to a temporary name and renamed. The newest 5 per entry are kept;
-   only names of exactly that shape are removed. A bound of 50 MiB of JSON as
-   written: a section that would exceed it (the `written` section first) is left
-   out whole and named in `meta.omitted` and in the log.
-1. **The timing record** of the run carries the export (path, size, time,
-   left-out sections, or its failure); a failing export is logged once and never
-   changes the run's result.
-1. **The replay** (`tests/replay.py`) is `Cache.from_snapshot` over a storage
-   that raises, the clock frozen at `inputs.ran_at`, the real
-   `async_recalculate_history` and the real writer; the rows written must equal
-   `written` (slot keys exactly, values within ADR-022's tolerance).
-1. **The key of the stored-rows record is built from instants** (`timestamp()`),
-   not from the `repr` of the datetimes: a replay does not share the `tzinfo`
-   objects of the recorded run.
-1. **Known limit:** the slot job's probe reads through the cache outside the
-   lock. It can fill the cache between the clear and the dump, but only with two
-   slots of power sources that the history run reads over its whole window; the
-   cache merges them and the snapshot is the same (shown by a test).
-
-**Decided by:** the human (the three choices above); Lead Agent (the rest, not
-yet confirmed)
+*(Where the build went beyond the draft, as now written in the decisions and in
+the sections on timing and the export, the Lead Agent decided; not yet confirmed
+by the human.)*

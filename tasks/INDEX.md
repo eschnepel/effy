@@ -90,7 +90,7 @@
 | TASK-0073-coordinator-collaborators | Coordinator deepened into collaborators behind the same interface | done (2026-12-25) | TASK-0068-shared-test-harness | — |
 | TASK-0074-adr-amendment-merge-rule | Rule for merging ADR amendments, proven on ADR-000 | done (2026-12-24) | — | — |
 | TASK-0075-merge-amendments-slot-pipeline | Merge amendments: ADR-002, 003, 006, 007, 010 to 016 | done (2027-01-02) | TASK-0074-adr-amendment-merge-rule | — |
-| TASK-0076-merge-amendments-recorder-and-storage | Merge amendments: ADR-004, 017, 020, 024, 025 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
+| TASK-0076-merge-amendments-recorder-and-storage | Merge amendments: ADR-004, 017, 020, 024, 025 | review (2027-01-01) | TASK-0074-adr-amendment-merge-rule | — |
 | TASK-0077-merge-amendments-standby-and-efficiencies | Merge amendments: ADR-018, 023 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
 | TASK-0078-merge-amendments-published-contract | Merge amendments: ADR-019, 021, 027, 028, 029 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
 | TASK-0079-merge-amendments-adr-030 | Merge amendments: ADR-030 | todo — pending Gate 1 | TASK-0074-adr-amendment-merge-rule | — |
@@ -338,6 +338,7 @@ so merge 0074 before the code tasks touch it.
 | 2026-12-25 | TASK-0072 | done: `EffyEntity` base and `sensor/` package; same entities and restored values on HA 2026.3.4 and 2026.12.3 | maintainer: "Continue", current HA 2026.12.3 |
 | 2026-12-25 | TASK-0073 | done: approved design implemented as the `coordinator/` package; same behaviour on HA 2026.3.4 and 2026.12.3 | human: "Agreed. Continue" |
 | 2026-12-25 | TASK-0075 | amendments of ADR-002, 003, 006, 007, 010–016 merged; awaiting review | maintainer: "Continue" |
+| 2027-01-01 | TASK-0076 | amendments of ADR-004, 017, 020, 024, 025 merged; awaiting review | human: "Fix both and proceed" |
 | 2027-01-02 | TASK-0075 | done: reviewed; five outdated or missing statements fixed in ADR-003, 011, 014 and 016 | maintainer: "review changes and then close 75" |
 
 ## Audit Groups

@@ -1,7 +1,7 @@
 # ADR-020 – Effy Entities Are Recorded; the Exclusion Requirement of ADR-017 Is Retired
 
 **Date:** 2026-10-16 **Status:** Accepted 2026-10-17 (human). Supersedes
-ADR-017. Terms follow `GLOSSARY.md`.
+ADR-017. Terms follow `GLOSSARY.md`. **Last updated:** 2027-01-02
 
 ---
 
@@ -15,15 +15,15 @@ human decided (2026-10-13) that the exclusion is no longer needed once Effy's
 trigger is synchronized with the recorder, and that the planned standby power
 sensor (ADR-018) is born recorded.
 
-What makes the race impossible is now built:
+What keeps the two writers apart:
 
-- **TASK-0006 / ADR-011 Amendment 2026-10-16:** the recorder's own 5-minute
-  event starts the work, which waits until the slot is readable, and the history
-  recalculation and the slot job never overlap.
-- **TASK-0007a / ADR-016 and ADR-011 Amendments 2026-10-16:** Effy writes no
-  statistic for the open slot, holds its first job after a restart until the
-  first recorder event, and rewrites an hour's long-term row after the
-  recorder's roll-up. Effy only ever *updates* a row the recorder inserted.
+- The recorder's own 5-minute event starts the slot job, which waits until the
+  slot is readable, and the history recalculation and the slot job never overlap
+  (ADR-011).
+- Effy writes no statistic for the open slot (ADR-016), holds its first job
+  after a restart until the first recorder event, and rewrites an hour's
+  long-term row after the recorder's roll-up (ADR-011).
+- Effy inserts no row the recorder has yet to insert (the settled rule below).
 
 ## Decision
 
@@ -40,57 +40,17 @@ What makes the race impossible is now built:
    last value Effy reported); the following slots stay empty. No delete path
    (human, 2026-10-16).
 
-## What was verified, and what was not
+## The settled rule
 
-Verified by reading the source of Home Assistant **2025.1.4** (the newest
-version the sandbox's package mirror offers; the pinned version is 2026.3):
-
-- The recorder's compile inserts each slot's row with a plain `session.add`,
-  guarded only by the `StatisticsRuns` check, against a unique index on
-  `(metadata_id, start_ts)`.
-- `async_import_statistics` does update-or-insert, and the update replaces every
-  column, so an Effy update of a native row leaves `min`/`max` NULL.
-- The 5-minute event is fired inside the compile before the session commits, and
-  the hourly roll-up for the hour just ended runs earlier in the same call, when
-  the compiled slot starts at minute 55.
-- The catch-up compile of missed slots is queued at recorder start and re-queues
-  itself; imports run on the recorder's queue after the compile task that is
-  running when they are queued.
-
-**Not verified:** Home Assistant 2026.3 itself, and any live instance. Shady,
-the sibling project whose TASK-0041 this follows, writes no statistics through
-the recorder's import and has no exclusion, so nothing it validated carries over
-to this ADR; the repository holds no record of what was validated there. The
-first live check is the human's: remove the exclusion from `configuration.yaml`,
-restart, and watch the Home Assistant log across a few slot boundaries and one
-full hour for `UNIQUE constraint failed: statistics_short_term`.
-
-## Consequences
-
-- `sensor.effy_*` entities have a state history and native statistics; the
-  standby sensor of ADR-018 can be recorded (TASK-0005 Stage 2).
-- Residual race, accepted for now and not part of the decisions above: a history
-  recalculation started by the button in the seconds between a slot boundary and
-  the recorder's compile (boundary + 10 s) still writes the last completed slot
-  before the recorder has inserted it. A job whose probe ran out of retries can
-  do the same. Either would make the recorder's insert for that one slot fail.
-- ADR-017's check and repair are gone; the recorder-exclusion section of the
-  README is replaced by a short "Recorder" section.
-
-## Amendment — 2026-10-30
-
-**Reason:** The first live check (the human, 2026-10-30, after removing the
-exclusion) found a failed compile, not a one-slot race: the recorder's compile
-of the slot 13:55 UTC failed at 15:02:33 local with
+A history recalculation can run at any moment, and an early version inserted the
+row of the open hour: the first live check (the human, 2026-10-30, after
+removing the exclusion) found the recorder's compile of the slot 13:55 UTC
+failing at 15:02:33 local with
 `UNIQUE constraint failed: statistics.metadata_id, statistics.start_ts` on the
-hourly row of one Effy entity for 13:00 UTC (TASK-0035). The "residual race" of
-the Consequences was believed to last seconds. It is not: a history
-recalculation started **anywhere in an hour** inserted the hourly row of that
-open hour, and the recorder's roll-up of the hour then failed. The same is true
-for the 5-minute row of a slot that ended less than ten seconds ago. What the
-recorder does on such a failure (read in `homeassistant/components/recorder` of
-2026.10.4, the human's version, and reproduced in the strict recorder fake of
-`tests/support.py`):
+hourly row of one Effy entity for 13:00 UTC. The same holds for the 5-minute row
+of a slot that ended less than ten seconds ago. What the recorder does on such a
+failure (read in `homeassistant/components/recorder` of 2026.10.4, the human's
+version then, and reproduced in the strict recorder fake of `tests/support.py`):
 
 - The compile of a slot inserts its 5-minute rows and, for the slot starting at
   minute 55, the hour's roll-up, all with plain inserts and in one session. A
@@ -106,24 +66,23 @@ recorder does on such a failure (read in `homeassistant/components/recorder` of
   compile tasks. The catch-up is queued once, at recorder start, before any
   integration is set up.
 
-**Decision:**
+So:
 
-1. Effy inserts no row the recorder has yet to insert. A 5-minute slot is
-   **settled** when it ended at least 30 s ago (`sensor_utils.RECORDER_SETTLE`;
-   the recorder queues the compile at boundary + 10 s, the rest is margin for a
-   late timer and an inexact clock); an hour is settled when its last slot is.
-   `sensor_utils.settled_before(now)` is the start of the first slot that is
-   not.
-1. The history recalculation computes every slot (the live push of ADR-016 is
-   unchanged) but writes only the 5-minute rows of settled slots and the hourly
-   rows of settled hours. The rest, normally the open hour, is left to the slot
-   job, which updates it after the recorder's compile and rewrites the hour
-   after the roll-up (ADR-011 Amendment 2026-10-16), so the stored hourly row
+1. A 5-minute slot is **settled** when it ended at least 30 s ago
+   (`sensor_utils.RECORDER_SETTLE`; the recorder queues the compile at boundary
+   \+ 10 s, the rest is margin for a late timer and an inexact clock); an hour is
+   settled when its last slot is. `sensor_utils.settled_before(now)` is the
+   start of the first slot that is not.
+1. The history recalculation computes every slot (the live push of ADR-016 does
+   not depend on this) but writes only the 5-minute rows of settled slots and
+   the hourly rows of settled hours. The rest, normally the open hour, is left
+   to the slot job, which updates it after the recorder's compile and rewrites
+   the hour after the roll-up (ADR-011 Decision 2), so the stored hourly row
    equals what a full recalculation writes. Hours and slots the recorder has
-   finished with are written as before, whether or not the recorder ever
-   compiled them natively, so older history is not lost. The timing record says
-   how many hourly rows were left (`hourly rows left for the slot job N`), and
-   what was left is neither a change nor skipped for `recalculated_from`.
+   finished with are written, whether or not the recorder ever compiled them
+   natively, so older history is not lost. The timing record says how many
+   hourly rows were left (`hourly rows left for the slot job N`), and what was
+   left is neither a change nor skipped for `recalculated_from`.
 1. A job the recorder's event started is behind the compile by construction (the
    event is fired from inside it, and Effy's imports queue after the event). A
    job the watchdog started has no such proof and works as of 30 s earlier, and
@@ -144,10 +103,43 @@ age (does not say when the recorder is done after a restart).
 decision of ADR-024 and is open):** a live schema migration at startup can let
 an Effy import precede the catch-up; a catch-up that the recorder re-queues
 after a database error goes to the end of the queue; and a history run decides
-an hour is unchanged from its 5-minute rows (ADR-024 Amendment 2026-10-26, point
-2), so an hour left by one run and not rewritten by the slot job (Home Assistant
-stopped in the hour's last minutes) keeps the recorder's roll-up until a
-5-minute row of it changes. Reading the stored hourly rows of the last two
-settled hours would close that; awaiting the human.
+an hour is unchanged from its 5-minute rows (ADR-024, "Hourly rows"), so an hour
+left by one run and not rewritten by the slot job (Home Assistant stopped in the
+hour's last minutes) keeps the recorder's roll-up until a 5-minute row of it
+changes. Reading the stored hourly rows of the last two settled hours would
+close that; awaiting the human.
 
-**Decided by:** Lead Agent (not yet confirmed by the human)
+*(The settled rule, this section, was decided by the Lead Agent and is not yet
+confirmed by the human.)*
+
+## What was verified, and what was not
+
+Verified by reading the source of Home Assistant **2025.1.4** (when the decision
+was taken):
+
+- The recorder's compile inserts each slot's row with a plain `session.add`,
+  guarded only by the `StatisticsRuns` check, against a unique index on
+  `(metadata_id, start_ts)`.
+- `async_import_statistics` does update-or-insert, and the update replaces every
+  column, so an Effy update of a native row leaves `min`/`max` NULL.
+- The 5-minute event is fired inside the compile before the session commits, and
+  the hourly roll-up for the hour just ended runs earlier in the same call, when
+  the compiled slot starts at minute 55.
+- The catch-up compile of missed slots is queued at recorder start and re-queues
+  itself; imports run on the recorder's queue after the compile task that is
+  running when they are queued.
+
+Shady, the sibling project whose TASK-0041 this follows, writes no statistics
+through the recorder's import and has no exclusion, so nothing it validated
+carries over to this ADR; the repository holds no record of what was validated
+there.
+
+**Not verified:** any of this on Home Assistant 2026.3, the pinned minimum, or
+on a live instance.
+
+## Consequences
+
+- `sensor.effy_*` entities have a state history and native statistics; the
+  standby sensor of ADR-018 can be recorded (TASK-0005 Stage 2).
+- ADR-017's check and repair are gone; the recorder-exclusion section of the
+  README is replaced by a short "Recorder" section.

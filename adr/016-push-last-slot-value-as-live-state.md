@@ -121,10 +121,9 @@ aligned to a slot boundary.
   (ADR-012). Only an entity for which a recalculation computes no completed slot
   gets no push: its previous live value simply persists until a later cycle
   computes one.
-- `EntityUpdateCallback`'s signature change is breaking for any future
-  subscriber of `subscribe_updates`; all three current subscribers
-  (`EffySensor`, `EffyDerivedPowerSensor`, `EffySmoothedSensor`) were updated
-  alongside it.
+- `EntityUpdateCallback` passes the value and its unit, so every subscriber of
+  `subscribe_updates` takes both: the series sensors and the push sensors of
+  `sensor/series.py`.
 - No change to what's written to the recorder's statistics tables, to
   `async_recalculate_history`/`async_recalculate_recent`'s recomputation logic,
   or to the "recalculated from" tracking (ADR-012) — this is purely an

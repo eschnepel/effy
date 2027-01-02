@@ -181,9 +181,5 @@ distribution — the correct conservative behaviour at startup.
 
 ## Consequences
 
-- **Pro:** Current implementation is minimal and correct.
-- **Pro:** Clear upgrade path to Option C documented here.
-- **Con:** Burst recalculations are wasteful in multi-sensor poll scenarios, but
-  invisible to users at residential scale.
 - **Neutral:** On HA restart, all states are replayed, triggering an initial
   recalculation per sensor – correct behaviour for first-load initialisation.

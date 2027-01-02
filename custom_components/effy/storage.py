@@ -11,7 +11,7 @@ Pure: no Home Assistant import, so ``cache.py`` and the tests load it by file pa
 
 Each method has the signature and the result of the function of ``history.py`` it
 replaces, so that a ``Cache`` can be substituted for any ``Storage``. The writer is
-not part of it (ADR-025 open point 10).
+not part of it (ADR-025 choice 10).
 """
 
 from __future__ import annotations
