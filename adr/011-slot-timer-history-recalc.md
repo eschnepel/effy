@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-10 **Status:** Accepted — extends ADR-010 (slot timer),
 ADR-006 (`EffyCoordinator` lifecycle), and the history path (ADR-003/004/008).
-**Last updated:** 2026-12-25
+**Last updated:** 2027-01-02
 
 **See also:** ADR-012 owns the range of the recent recalculation and the
 "recalculated from" value, ADR-016 the live push and which slots are written,
@@ -75,11 +75,11 @@ A *slot job* runs the recent recalculation, triggered by the recorder's
 `EVENT_RECORDER_5MIN_STATISTICS_GENERATED`.
 
 The recorder compiles each slot about 10 s after its boundary and fires the
-event from inside the compile, before its session commits. A wall-clock trigger
-shortly after the boundary (rejected: 5 s after it) therefore cannot read the
-last completed slot's power-family `mean`; the timer of ADR-010, 5 s *before*
-the boundary and two slots back, trades freshness for almost a whole slot of
-margin.
+event from inside the compile, before its session commits. Two wall-clock
+triggers of the recalculation are rejected: 5 s *after* the boundary cannot read
+the last completed slot's power-family `mean`, and 5 s *before* the boundary,
+two slots back (ADR-010's original timing), trades freshness for almost a whole
+slot of margin.
 
 - The job probes (`history.async_probe_last_slot_ready`: the slot before the
   last completed one has a `mean` and the last completed one has none, for any
@@ -89,7 +89,8 @@ margin.
 - Two triggers for the same last completed slot run the job once; a newer event
   ends a still-probing job without its recalculation.
 - A wall-clock **watchdog** starts a job only if none was started for `WATCHDOG`
-  = 6 min.
+  = 6 min. It is ADR-010's timer, which fires `SLOT_TIMER_LAG_SECONDS` = 5 s
+  after each 5-minute boundary and checks this condition there.
 - The first job after a restart is held until the first recorder event, because
   HA queues its catch-up compile of the slots missed during downtime at recorder
   start and may re-queue it in chunks: a job at the next boundary could insert a

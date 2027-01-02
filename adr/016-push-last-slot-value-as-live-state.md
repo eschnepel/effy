@@ -1,6 +1,6 @@
 # ADR-016 – Push the Last Recalculated Slot's Value as a Live State
 
-**Date:** 2026-07-16 **Last updated:** 2026-12-25 **Status:** Accepted —
+**Date:** 2026-07-16 **Last updated:** 2027-01-02 **Status:** Accepted —
 implements the "additive live push" ADR-011 Decision 4 concluded was possible;
 supersedes the "unknown"-only push described there (and in effect since, in
 `EffyCoordinator.notify_updated` / `EffySensor._on_updated` and its siblings).
@@ -117,11 +117,10 @@ aligned to a slot boundary.
   cycle corrects it — a history/statistics-graph card is unaffected either way,
   since those read the recorder's statistics tables directly, which this ADR
   does not change.
-- If a recalculation cycle writes nothing for an entity (e.g. the recorder
-  hasn't compiled the relevant slot yet, ADR-011 Decision 3, or the sensor is
-  genuinely offline), no push happens for it that cycle either — its previous
-  live value (correct or provisionally wrong) simply persists until the next
-  successful cycle, same as before.
+- The push follows what was computed, whether or not a row was written
+  (ADR-012). Only an entity for which a recalculation computes no completed slot
+  gets no push: its previous live value simply persists until a later cycle
+  computes one.
 - `EntityUpdateCallback`'s signature change is breaking for any future
   subscriber of `subscribe_updates`; all three current subscribers
   (`EffySensor`, `EffyDerivedPowerSensor`, `EffySmoothedSensor`) were updated

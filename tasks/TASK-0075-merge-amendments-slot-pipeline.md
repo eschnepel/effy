@@ -1,7 +1,6 @@
 # Task: Merge amendments: statistics, slot timer and derived power
 
-- **Status:** review (2026-12-25, Lead Agent) — merged; wants a read by the
-  human
+- **Status:** done (2027-01-02, closed by the maintainer after review)
 - **Capability:** none (cross-cutting maintenance; human request 2026-12-23)
 - **Related ADRs:** ADR-002, 003, 006, 007, 010, 011, 012, 013, 014, 015, 016
 - **Dependencies:** TASK-0074-adr-amendment-merge-rule
@@ -67,5 +66,11 @@ Left as found (the merge changes no decision):
 - ADR-006's consequences still speak of a "clear upgrade path to Option C",
   which the same ADR says is implemented.
 
-No separate reviewer pass was run. The acceptance criterion "a reviewer finds
-every removed statement" is therefore not yet met; hence "review".
+Review of commit `e4f10c9` (2027-01-01): the merge is largely sound. Fixed
+since: the watchdog's firing time was lost (ADR-011); ADR-014 named only the
+full recalculation for hourly values and denied that the larger cap rewrites
+more rows; ADR-016 tied the live push to writing; ADR-003's table read `mean`
+for every `TOTAL`.
+
+Review of the fixes (2027-01-02): they hold against the code. Closed by the
+maintainer.

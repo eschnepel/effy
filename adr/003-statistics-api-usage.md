@@ -1,6 +1,6 @@
 # ADR-003 – Statistics API Usage for History Recalculation
 
-**Date:** 2026-06-30 **Status:** Accepted **Last updated:** 2026-12-25
+**Date:** 2026-06-30 **Status:** Accepted **Last updated:** 2027-01-02
 
 **See also:** ADR-012 owns where the per-slot energy of TOTAL_INCREASING and
 energy-family sensors comes from, ADR-004 the overwrite mechanics, ADR-016 which
@@ -79,7 +79,8 @@ which carry a `sum`, are the exception):
 | Source state class | Field read | Written as |
 | -- | -- | -- |
 | `TOTAL_INCREASING` | `change` (ADR-012) | `mean=val`, `state=val` |
-| `TOTAL` | `mean` | `mean=val`, `state=val` |
+| `TOTAL` with W/kW | `mean` | `mean=val`, `state=val` |
+| `TOTAL` with Wh/kWh | `change` (ADR-012) | `mean=val`, `state=val` |
 | `MEASUREMENT` | `mean` | `mean=val`, `state=val` |
 
 `sum` is intentionally omitted: a running cumulative total would require Effy to

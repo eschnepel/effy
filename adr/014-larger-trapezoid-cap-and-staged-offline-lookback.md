@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-13 **Status:** Accepted — amends ADR-012
 (`TRAPEZOID_MAX_MINUTES`) and ADR-013 Decision 5 (`RECENT_RECALC_WINDOW`,
-`_fetch_last_valid_state_before`). **Last updated:** 2026-12-25
+`_fetch_last_valid_state_before`). **Last updated:** 2027-01-02
 
 **See also:** ADR-015 refines Decision 3: the lookback is skipped when the fetch
 window has no recovery in it, and a coordinator-level cache answers most
@@ -142,8 +142,9 @@ the correct series, so only the rewrite range was too narrow. So:
 the "last completed cycle" rule were decided by the Lead Agent and are not yet
 confirmed by the human.)*
 
-Only short-term statistics are written this way (ADR-011 Decision 2); hourly
-values come from a full recalculation. The base start is not aligned to a slot
+The recent recalculation writes only short-term statistics. Hourly values come
+from a full recalculation and, for the hour that just closed, from the slot
+job's rewrite (ADR-011 Decision 2). The base start is not aligned to a slot
 boundary, so the effective base range is 15 minutes of closed slots.
 
 ---
@@ -191,10 +192,10 @@ arrives.
 - The regular per-cycle raw-history read grows from ~20 minutes to ~2 hours of
   one entity's history — a single bounded, indexed range query, not the kind of
   cost this ADR is otherwise reducing.
-- `RECENT_RECALC_WINDOW` (slot-timer write volume per cycle) is unchanged at 20
-  minutes — Decision 1 does not increase how many statistics rows get rewritten
-  every ~5 minutes, only how far back a single transition's *rate* can
-  legitimately be computed from.
+- `RECENT_RECALC_WINDOW` is unchanged at 20 minutes, so an idle cycle writes no
+  more than before. The larger cap does raise the rows rewritten on a cycle
+  where a jump arrived, because the rewrite reaches back over the jump's
+  distribution window (Decision 2).
 - The `_fetch_last_valid_state_before` lookback — previously capable of
   triggering a Home Assistant bootstrap timeout when many sensors hit it
   simultaneously — now resolves the overwhelming majority of real-world cases (a
@@ -206,9 +207,10 @@ arrives.
   this lookback on every single cycle for the whole duration — only once, on the
   cycle its first post-outage reading actually arrives (Decision 3's
   refinement).
-- On a cycle where a jump arrived, up to ~28 slots per sensor per series are
-  rewritten instead of 4 (a jump stays inside the 20-minute trigger window for
-  ~4 consecutive cycles). Idle cycles cost the same.
+- On a cycle where a normal jump arrived, up to ~28 slots per sensor per series
+  are rewritten instead of 4 (a jump stays inside the 20-minute trigger window
+  for ~4 consecutive cycles); an offline recovery can reach back up to a day
+  (Decision 2). Idle cycles cost the same.
 - The first cycle after every Home Assistant start reads up to one day (plus
   margin) of raw history per energy sensor and rewrites back to the earliest
   jump or outage of that day if any sensor had one — up to ~288 slots per sensor
